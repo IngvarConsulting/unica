@@ -8,6 +8,7 @@ mod joining;
 pub mod ports;
 pub mod response;
 mod retirement_facts;
+mod waiters;
 use crate::invocation::TASK_RECONCILIATION_BUDGET;
 use crate::invocation_store::EpochMillisClock;
 use crate::invocation_store_v5::{
@@ -99,7 +100,7 @@ const AUTHORITY_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
 // origin: коммит 33e880a19 (feat(d0): enforce independent receipt and task capacities)
 // problem: неизвестно
 // on-reach: старт рантайма завершается ошибкой срока
-const STARTUP_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(30);
+pub const STARTUP_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 // resource-limit: receipt.task-terminal-publication-timeout
 // class: deadline
@@ -250,6 +251,7 @@ pub struct V5ReceiptRuntime<H: InvocationHost> {
     /// worker runs: such a Task is ended by its attempt, not
     /// by a cancel that names it (#1399).
     live_attempts: V5LiveAttempts,
+    task_waiters: waiters::TaskWaiters,
 }
 
 /// The Task ids of the attempts this process is running.
@@ -317,7 +319,7 @@ impl V5ActiveTaskCancellations {
                 "Task already owns an active cancellation token",
             ));
         }
-        let token = CancellationToken::new();
+        let token = CancellationToken::new().with_task_progress();
         tokens.insert(task_id, token.clone());
         Ok((
             token,
@@ -2508,7 +2510,7 @@ fn task_bound_matches_record(
     Ok(exact_projection || one_step_successor)
 }
 
-fn task_terminal_bound_matches_record(
+pub(crate) fn task_terminal_bound_matches_record(
     expected: &TaskTerminalBoundReceipt,
     record: &V5StoredInvocationRecord,
 ) -> Result<bool, V5TaskProjectionFailure> {
@@ -2528,7 +2530,7 @@ fn task_terminal_bound_matches_record(
         ))
 }
 
-fn task_retirement_pending_matches_record(
+pub(crate) fn task_retirement_pending_matches_record(
     expected: &TaskRetirementPendingReceipt,
     record: &V5StoredInvocationRecord,
 ) -> Result<bool, V5TaskProjectionFailure> {
@@ -2867,6 +2869,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             receipt_handles: ReceiptHandles::default(),
             submit_fences: SubmitFences::default(),
             live_attempts: V5LiveAttempts::default(),
+            task_waiters: waiters::TaskWaiters::default(),
         };
         if config.reconcile_startup {
             let bound_handoffs =
@@ -3451,6 +3454,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         )?;
         self.hooks
             .terminal_bound_task(&terminal_record, &terminal_link);
+        self.task_waiters.completed(terminal_record.task_id);
         self.hooks.event(
             V5ReceiptRuntimeEventKind::TaskTerminalBoundCommitted,
             epoch_ms,
@@ -3563,12 +3567,18 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
     /// Fail-stop delivers its closed answer and nothing more: every attempt
     /// still running is asked to stop, whichever call latched it.
     pub fn cancel_active_attempts_after_fail_stop(&self) {
+        self.task_waiters.fail_stop();
         self.active_task_cancellations.cancel_all();
+    }
+
+    fn latch_external_fail_stop(&self) {
+        self.external_store_fail_stop.store(true, Ordering::Release);
+        self.task_waiters.fail_stop();
     }
 
     fn project_task_failure(&self, failure: V5TaskProjectionFailure) -> ReceiptLedgerError {
         if failure.fail_stop {
-            self.external_store_fail_stop.store(true, Ordering::Release);
+            self.latch_external_fail_stop();
         }
         failure.error
     }
@@ -3614,6 +3624,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                 .ok_or(ReceiptLedgerError::ReceiptNotFound)?,
             None => self.joins.cancel_holder(task_id, epoch_ms),
         };
+        self.task_waiters.released(task_id);
         if holder_context
             .as_ref()
             .is_some_and(|read| read.leader != task_id)
@@ -3740,6 +3751,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                                 self.active_task_cancellations.cancel(reserved_task_id);
                                 self.hooks.receipt_backed_terminal(&committed)?;
                                 self.hooks.release_pre_actor_pauses();
+                                self.task_waiters.completed(reserved_task_id);
                                 self.hooks.event(
                                     V5ReceiptRuntimeEventKind::ReceiptTerminalCommitted,
                                     epoch_ms,
@@ -3981,7 +3993,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     }
                 })
                 .map_err(|_| {
-                    self.external_store_fail_stop.store(true, Ordering::Release);
+                    self.latch_external_fail_stop();
                     ReceiptLedgerError::StoreUnavailable
                 })?
         };
@@ -4267,7 +4279,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             .receipt_ledger
             .recover(reservation.key().clone(), deadline)
         else {
-            self.external_store_fail_stop.store(true, Ordering::Release);
+            self.latch_external_fail_stop();
             self.hooks.restart_requested();
             return;
         };
@@ -4286,14 +4298,14 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     )
                 });
                 if published.is_err() {
-                    self.external_store_fail_stop.store(true, Ordering::Release);
+                    self.latch_external_fail_stop();
                     self.hooks.restart_requested();
                 }
             }
             ReceiptState::TaskPromisedActorBound(_)
             | ReceiptState::TaskHandoffActorBound(_)
             | ReceiptState::TaskReceiptOwnedActorBound(_) => {
-                self.external_store_fail_stop.store(true, Ordering::Release);
+                self.latch_external_fail_stop();
                 self.hooks.restart_requested();
             }
             _ => {}
@@ -4826,7 +4838,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     runtime.run_inline_worker(actor_bound, slot, cancellation, invocation_id)
                 })
                 .map_err(|_| {
-                    self.external_store_fail_stop.store(true, Ordering::Release);
+                    self.latch_external_fail_stop();
                     ReceiptLedgerError::StoreUnavailable
                 })?
         };
@@ -5122,7 +5134,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             )
             .map(|_| ());
         if publication.is_err() {
-            self.external_store_fail_stop.store(true, Ordering::Release);
+            self.latch_external_fail_stop();
         }
         drop(guard);
     }
@@ -5444,6 +5456,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                 V5ReceiptRuntimeEventKind::TaskStoreTerminalReadback,
                 epoch_ms,
             );
+            self.task_waiters.completed(terminal_record.task_id);
             self.hooks.event(
                 V5ReceiptRuntimeEventKind::TaskTerminalBoundCommitted,
                 epoch_ms,
@@ -5638,14 +5651,12 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     )
                     .map(|_| ());
                 if publication.is_err() {
-                    runtime
-                        .external_store_fail_stop
-                        .store(true, Ordering::Release);
+                    runtime.latch_external_fail_stop();
                 }
                 drop(cancellation_guard);
             })
             .map_err(|_| {
-                self.external_store_fail_stop.store(true, Ordering::Release);
+                self.latch_external_fail_stop();
                 ReceiptLedgerError::StoreUnavailable
             })?;
         let finished = {
@@ -5788,6 +5799,8 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             terminal,
             deadline,
         )?;
+        self.task_waiters
+            .completed(reservation.key().reserved_task_id());
         self.hooks.event(
             V5ReceiptRuntimeEventKind::ReceiptTerminalCommitted,
             epoch_ms,
@@ -5830,6 +5843,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             V5ReceiptRuntimeEventKind::TaskStoreTerminalReadback,
             epoch_ms,
         );
+        self.task_waiters.completed(terminal_record.task_id);
         self.hooks.event(
             V5ReceiptRuntimeEventKind::TaskTerminalBoundCommitted,
             epoch_ms,
@@ -6004,6 +6018,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                 &terminal_link,
             )?;
         }
+        self.task_waiters.completed(terminal_record.task_id);
         self.hooks.event(
             V5ReceiptRuntimeEventKind::TaskTerminalBoundCommitted,
             epoch_ms,
@@ -6032,7 +6047,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         let reply = self.publish_pre_actor_terminal(reservation, epoch_ms, terminal, deadline);
         if fail_stop {
             self.hooks.restart_requested();
-            self.external_store_fail_stop.store(true, Ordering::Release);
+            self.latch_external_fail_stop();
         }
         match (fail_stop, reply) {
             (true, Ok(ReceiptReply::Prepared(frame))) => Ok(ReceiptReply::PreparedFailStop(frame)),
@@ -6103,6 +6118,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     deadline,
                 )?;
                 self.hooks.receipt_backed_terminal(&receipt)?;
+                self.task_waiters.completed(task_id);
                 self.hooks.event(
                     V5ReceiptRuntimeEventKind::ReceiptTerminalCommitted,
                     epoch_ms,
@@ -6144,6 +6160,8 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     intent.terminal().clone(),
                     deadline,
                 )?;
+                self.task_waiters
+                    .completed(intent.reservation().key().reserved_task_id());
                 self.hooks.event(
                     V5ReceiptRuntimeEventKind::ReceiptTerminalCommitted,
                     epoch_ms,
@@ -6474,6 +6492,22 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                 .active_task_cancellations
                 .awaits_interrupted_work(*task_id);
         }
+        if let response::V5DaemonTaskSnapshot::Working {
+            task_id, progress, ..
+        } = &mut snapshot
+        {
+            if let Some((revision, mut value)) = self
+                .active_task_cancellations
+                .tokens
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(task_id)
+                .and_then(CancellationToken::task_progress)
+            {
+                value["revision"] = serde_json::json!(revision);
+                *progress = Some(value);
+            }
+        }
         snapshot
     }
 
@@ -6488,6 +6522,15 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         let Some(key) = self.receipt_handles.get(task_id) else {
             return Err(ReceiptLedgerError::ReceiptNotFound);
         };
+        self.resolve_handle_for_key(key, deadline)
+    }
+
+    fn resolve_handle_for_key(
+        &self,
+        key: ReceiptKey,
+        deadline: Instant,
+    ) -> Result<response::V5DaemonTaskSnapshot, ReceiptLedgerError> {
+        let task_id = key.reserved_task_id();
         let digest = crate::receipt_ledger::receipt_key_digest(&key);
         let queued = |created_at_epoch_ms: u64, cancel_requested: bool| {
             response::V5DaemonTaskSnapshot::Queued {
@@ -6502,7 +6545,10 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                 cancel_requested,
             }
         };
-        match self.receipt_ledger.recover(key.clone(), deadline) {
+        match self
+            .receipt_ledger
+            .recover_at(key.clone(), self.epoch_ms(), deadline)
+        {
             Ok(ReceiptState::Reserved(reserved)) => Ok(queued(
                 reserved.original_cutoff().accepted_epoch_ms(),
                 reserved.cancel_requested(),
@@ -6512,6 +6558,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             }
             Ok(ReceiptState::DirectTerminalUnacked(receipt)) => Ok(terminal_task_snapshot(
                 TerminalSnapshotIdentity {
+                    choice_request: Some((key.tool(), key.normalized_arguments_hash().clone())),
                     task_id,
                     invocation_id: key.invocation_id(),
                     receipt_key_digest: digest.clone(),
@@ -6557,8 +6604,28 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         {
             return Ok(task_store_snapshot(&record));
         }
-        let state = self.receipt_ledger.resolve_task(task_id, deadline)?;
+        self.hooks
+            .pause(V5PausePoint::BeforeTaskLedgerRead, deadline)?;
+        let state = match self.receipt_ledger.resolve_task(task_id, deadline) {
+            // The receipt row leaves the ledger only once its Task link stands
+            // (`complete_bound_task_handoff`): a Task missed by both reads moved
+            // in between and is read once more, not answered as unknown (#2992).
+            Err(ReceiptLedgerError::ReceiptNotFound) => {
+                return match self
+                    .task_projection
+                    .read_bound_task(task_id, deadline)
+                    .map_err(|failure| self.project_task_failure(failure))?
+                {
+                    Some(record) => Ok(task_store_snapshot(&record)),
+                    None => Err(ReceiptLedgerError::ReceiptNotFound),
+                };
+            }
+            other => other?,
+        };
         let receipt = match state {
+            ReceiptState::DirectTerminalUnacked(receipt) => {
+                return self.resolve_handle_for_key(receipt.key().clone(), deadline);
+            }
             ReceiptState::TaskPromisedUnbound(receipt) => {
                 return Ok(queued_receipt_task_snapshot(
                     receipt.task(),
@@ -6616,6 +6683,12 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     cancel_requested: common.8,
                     terminal_epoch_ms: receipt.terminal_epoch_ms(),
                     terminal_digest: receipt.terminal().digest().clone(),
+                    choice_request: result.human_choice.as_ref().map(|_| {
+                        (
+                            receipt.key().tool(),
+                            receipt.key().normalized_arguments_hash().clone(),
+                        )
+                    }),
                     result: result.clone(),
                 }
             }
@@ -6664,14 +6737,23 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             .checked_add(Duration::from_millis(wait_ms))
             .unwrap_or(deadline)
             .min(deadline);
-        loop {
-            let snapshot = self.resolve_task(task_id, deadline)?;
-            if task_snapshot_is_terminal(&snapshot) || Instant::now() >= wait_deadline {
-                return Ok(snapshot);
-            }
-            let remaining = wait_deadline.saturating_duration_since(Instant::now());
-            thread::sleep(remaining.min(Duration::from_millis(10)));
-        }
+        self.task_waiters.wait(
+            task_id,
+            wait_deadline,
+            || {
+                self.joins
+                    .capture_reply(task_id)
+                    .read()
+                    .map_or(task_id, |read| read.leader)
+            },
+            || {
+                if self.restart_required() {
+                    return Err(ReceiptLedgerError::StoreUnavailable);
+                }
+                self.resolve_task(task_id, deadline)
+            },
+            task_snapshot_is_terminal,
+        )
     }
 
     /// Cancel one holder's interest. The work itself is cancelled only when
@@ -6702,6 +6784,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         deadline: Instant,
     ) -> Result<response::V5DaemonTaskSnapshot, ReceiptLedgerError> {
         let decision = self.joins.cancel_holder(task_id, self.epoch_ms());
+        self.task_waiters.released(task_id);
         self.cancel_task_with_decision(task_id, decision, deadline)
     }
 
@@ -6757,6 +6840,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             return Ok(Some(digest));
         }
         let key = match self.receipt_ledger.resolve_task(task_id, deadline) {
+            Ok(ReceiptState::DirectTerminalUnacked(receipt)) => receipt.key().clone(),
             Ok(ReceiptState::TaskPromisedUnbound(receipt)) => receipt.key().clone(),
             Ok(ReceiptState::TaskPromisedActorBound(receipt)) => receipt.key().clone(),
             Ok(ReceiptState::TaskHandoffActorBound(receipt)) => receipt.key().clone(),
@@ -6853,6 +6937,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                             V5ReceiptRuntimeEventKind::TaskStoreTerminalReadback,
                             self.epoch_ms(),
                         );
+                        self.task_waiters.completed(terminal_record.task_id);
                         self.hooks.event(
                             V5ReceiptRuntimeEventKind::TaskTerminalBoundCommitted,
                             self.epoch_ms(),
@@ -6867,6 +6952,9 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         }
         let state = self.receipt_ledger.resolve_task(task_id, deadline)?;
         let (expected, terminalize_without_started_attempt) = match state {
+            ReceiptState::DirectTerminalUnacked(receipt) => {
+                return self.resolve_handle_for_key(receipt.key().clone(), deadline);
+            }
             ReceiptState::TaskPromisedUnbound(receipt) => {
                 (TaskCancellationReceipt::PromisedUnbound(receipt), true)
             }
@@ -6909,6 +6997,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             self.active_task_cancellations.cancel(task_id);
             self.hooks.receipt_backed_terminal(&committed)?;
             self.hooks.release_pre_actor_pauses();
+            self.task_waiters.completed(task_id);
             self.hooks.event(
                 V5ReceiptRuntimeEventKind::ReceiptTerminalCommitted,
                 self.epoch_ms(),
@@ -7093,6 +7182,8 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     receipt.terminal().clone(),
                     deadline,
                 )?;
+                self.task_waiters
+                    .completed(receipt.key().reserved_task_id());
                 self.hooks
                     .direct_publication(&publication, response_kind, origin, None);
                 Ok(ReceiptReply::Prepared(publication.into_parts().1))
@@ -7229,7 +7320,7 @@ fn queued_receipt_task_snapshot(
     }
 }
 
-fn receipt_state_task_snapshot(
+pub(crate) fn receipt_state_task_snapshot(
     state: ReceiptState,
 ) -> Result<response::V5DaemonTaskSnapshot, ReceiptLedgerError> {
     let receipt = match state {
@@ -7289,6 +7380,12 @@ fn receipt_state_task_snapshot(
             cancel_requested: common.8,
             terminal_epoch_ms: receipt.terminal_epoch_ms(),
             terminal_digest: receipt.terminal().digest().clone(),
+            choice_request: result.human_choice.as_ref().map(|_| {
+                (
+                    receipt.key().tool(),
+                    receipt.key().normalized_arguments_hash().clone(),
+                )
+            }),
             result: result.clone(),
         },
         ReceiptTerminalOutcome::Failed { reason } => response::V5DaemonTaskSnapshot::Failed {
@@ -7321,7 +7418,9 @@ fn receipt_state_task_snapshot(
     })
 }
 
-fn task_store_snapshot(record: &V5StoredInvocationRecord) -> response::V5DaemonTaskSnapshot {
+pub(crate) fn task_store_snapshot(
+    record: &V5StoredInvocationRecord,
+) -> response::V5DaemonTaskSnapshot {
     let common = (
         record.task_id,
         record.invocation_id,
@@ -7356,6 +7455,7 @@ fn task_store_snapshot(record: &V5StoredInvocationRecord) -> response::V5DaemonT
             version: common.7,
             cancel_requested: common.8,
             awaits_interrupted_work: false,
+            progress: None,
         },
         V5StoredTask::Completed {
             terminal_epoch_ms,
@@ -7373,6 +7473,10 @@ fn task_store_snapshot(record: &V5StoredInvocationRecord) -> response::V5DaemonT
             cancel_requested: common.8,
             terminal_epoch_ms: *terminal_epoch_ms,
             terminal_digest: terminal_digest.clone(),
+            choice_request: result
+                .human_choice
+                .as_ref()
+                .map(|_| (record.tool, record.normalized_arguments_hash.clone())),
             result: result.clone(),
         },
         V5StoredTask::Failed {
@@ -7454,6 +7558,10 @@ fn pending_reserved_response(receipt: &crate::receipt_ledger::ReservedReceipt) -
 
 /// Identity and times of a Task snapshot built from a terminal.
 struct TerminalSnapshotIdentity {
+    choice_request: Option<(
+        crate::receipt_ledger::V5ToolIdentity,
+        unica_execution_contract::invocation::NormalizedArgumentsHash,
+    )>,
     task_id: unica_execution_contract::invocation::TaskId,
     invocation_id: unica_execution_contract::invocation::InvocationId,
     receipt_key_digest: ReceiptKeyDigest,
@@ -7471,6 +7579,7 @@ fn terminal_task_snapshot(
     terminal: &crate::receipt_ledger::V5CanonicalTerminal,
 ) -> response::V5DaemonTaskSnapshot {
     let TerminalSnapshotIdentity {
+        choice_request,
         task_id,
         invocation_id,
         receipt_key_digest,
@@ -7496,6 +7605,7 @@ fn terminal_task_snapshot(
             cancel_requested,
             terminal_epoch_ms,
             terminal_digest,
+            choice_request: result.human_choice.as_ref().and(choice_request),
             result: result.clone(),
         },
         ReceiptTerminalOutcome::Failed { reason } => response::V5DaemonTaskSnapshot::Failed {
@@ -7541,6 +7651,7 @@ fn joined_task_snapshot(
             .expect("the canonical cancelled terminal has a fixed encoding");
         return terminal_task_snapshot(
             TerminalSnapshotIdentity {
+                choice_request: None,
                 task_id: holder.task_id,
                 invocation_id: holder.invocation_id,
                 receipt_key_digest: holder.receipt_key_digest.clone(),

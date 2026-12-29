@@ -1,0 +1,146 @@
+{
+  "id": "S-3154-configuration-purpose-writes",
+  "issue": 3154,
+  "area": "Свойства конфигурации",
+  "workspace": "tests/fixtures/acceptance/workspace-configuration-remove-references",
+  "task": "Задать назначения конфигурации и роли по умолчанию, проверить сохранение порядка и файлов ролей, затем очистить списки. Удаление назначенной роли блокируется до снятия назначения.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {"at":"main:Configuration"},
+      "expect": ["ok"],
+      "assertions": [{"pointer":"/data/props/properties/defaultRoles","eq":["main:Role.SalesReader"]}],
+      "captures": {"original":{"file":"src/Configuration.xml","kind":"sha256"},"reader":{"file":"src/Roles/Reader.xml","kind":"sha256"},"rights":{"file":"src/Roles/Reader/Ext/Rights.xml","kind":"sha256"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at":"main:Configuration.Can.props.set"},
+      "expect": ["ok"],
+      "assertions": [{"pointer":"/data/props/contract/argsSchema/properties/values/properties/usePurposes/items/enum","eq":["PlatformApplication","MobilePlatformApplication"]},{"pointer":"/data/props/contract/argsSchema/properties/values/properties/defaultRoles/type","eq":"array"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:Configuration","ops":[{"op":"props.set","args":{"values":{"usePurposes":["UnsupportedPurpose"]}}}]},
+      "expect": ["refused"],
+      "refusal": "bad_value: `UnsupportedPurpose` is not a value of `UsePurposes`; expected one of: PlatformApplication, MobilePlatformApplication",
+      "assertions": [{"pointer":"/diagnostics/0/code","eq":"bad_value"}],
+      "fileAssertions": [{"kind":"sha256","path":"src/Configuration.xml","eq":"$capture.original"},{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:Configuration","ops":[{"op":"props.set","args":{"values":{"defaultRoles":["other:Role.Reader"]}}}]},
+      "expect": ["refused"],
+      "refusal": "bad_value: DefaultRoles expects an object in source set `main` of kind Role",
+      "assertions": [{"pointer":"/diagnostics/0/code","eq":"bad_value"}],
+      "fileAssertions": [{"kind":"sha256","path":"src/Configuration.xml","eq":"$capture.original"},{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:Configuration","ops":[{"op":"props.set","args":{"values":{"defaultRoles":["main:Role.Missing"]}}}]},
+      "expect": ["refused"],
+      "refusal": "not_found: `main:Role.Missing` is not registered in Configuration.xml",
+      "assertions": [{"pointer":"/diagnostics/0/code","eq":"not_found"}],
+      "fileAssertions": [{"kind":"sha256","path":"src/Configuration.xml","eq":"$capture.original"},{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:Configuration","ops":[{"op":"props.set","args":{"values":{"UsePurposes":["MobilePlatformApplication","PlatformApplication"],"defaultRoles":["main:Role.Reader","main:Role.SalesReader"]}}}]},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"preview"}],
+      "captures": {"assign":{"pointer":"/data/executionToken"}},
+      "fileAssertions": [{"kind":"sha256","path":"src/Configuration.xml","eq":"$capture.original"},{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken":"$capture.assign"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"published"}],
+      "fileAssertions": [{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at":"main:Configuration"},
+      "expect": ["ok"],
+      "assertions": [{"pointer":"/data/props/properties/usePurposes","eq":["MobilePlatformApplication","PlatformApplication"]},{"pointer":"/data/props/properties/defaultRoles","eq":["main:Role.Reader","main:Role.SalesReader"]}],
+      "captures": {"assigned":{"file":"src/Configuration.xml","kind":"sha256"}},
+      "fileAssertions": [{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:Role.Reader","ops":[{"op":"object.remove"}]},
+      "expect": ["refused"],
+      "refusal": "invalid_state: `main:Role.Reader` is referenced by other metadata: `main:Configuration` → DefaultRoles; remove these references first",
+      "assertions": [{"pointer":"/diagnostics/0/code","eq":"invalid_state"},{"pointer":"/diagnostics/0/message","contains":"`main:Configuration` → DefaultRoles"}],
+      "fileAssertions": [{"kind":"sha256","path":"src/Configuration.xml","eq":"$capture.assigned"},{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:Configuration","ops":[{"op":"props.set","args":{"values":{"DefaultRoles":[]}}}]},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"preview"}],
+      "captures": {"clearRoles":{"pointer":"/data/executionToken"}},
+      "fileAssertions": [{"kind":"sha256","path":"src/Configuration.xml","eq":"$capture.assigned"},{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken":"$capture.clearRoles"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"published"}],
+      "fileAssertions": [{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at":"main:Configuration"},
+      "expect": ["ok"],
+      "assertions": [{"pointer":"/data/props/properties/usePurposes","eq":["MobilePlatformApplication","PlatformApplication"]},{"pointer":"/data/props/properties/defaultRoles","eq":[]}],
+      "captures": {"cleared":{"file":"src/Configuration.xml","kind":"sha256"}},
+      "fileAssertions": [{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:Configuration","ops":[{"op":"props.set","args":{"values":{"usePurposes":[]}}}]},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"preview"}],
+      "captures": {"clearPurposes":{"pointer":"/data/executionToken"}},
+      "fileAssertions": [{"kind":"sha256","path":"src/Configuration.xml","eq":"$capture.cleared"},{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken":"$capture.clearPurposes"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"published"}],
+      "fileAssertions": [{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at":"main:Configuration"},
+      "expect": ["ok"],
+      "assertions": [{"pointer":"/data/props/properties/usePurposes","eq":[]},{"pointer":"/data/props/properties/defaultRoles","eq":[]}],
+      "captures": {"bothCleared":{"file":"src/Configuration.xml","kind":"sha256"}},
+      "fileAssertions": [{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at":"main:Role.Reader","ops":[{"op":"object.remove"}]},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"preview"}],
+      "captures": {"removeReader":{"pointer":"/data/executionToken"}},
+      "fileAssertions": [{"kind":"sha256","path":"src/Configuration.xml","eq":"$capture.bothCleared"},{"kind":"sha256","path":"src/Roles/Reader.xml","eq":"$capture.reader"},{"kind":"sha256","path":"src/Roles/Reader/Ext/Rights.xml","eq":"$capture.rights"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken":"$capture.removeReader"},
+      "expect": ["ok"],
+      "awaitTask": true,
+      "assertions": [{"pointer":"/data/mode","eq":"published"}],
+      "fileAssertions": [{"kind":"exists","path":"src/Roles/Reader.xml","eq":false},{"kind":"exists","path":"src/Roles/Reader/Ext/Rights.xml","eq":false},{"kind":"exists","path":"src/Roles/SalesReader.xml","eq":true}]
+    }
+  ]
+}

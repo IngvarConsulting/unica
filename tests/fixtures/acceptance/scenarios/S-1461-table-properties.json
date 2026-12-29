@@ -222,7 +222,7 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Catalog.Валюты.Form.ФормаЭлемента.Item.ReportTable.Item.ReportLabel"
+        "at": "main:Catalog.Валюты.Form.ФормаЭлемента.Item.ReportLabel"
       },
       "expect": [
         "ok"

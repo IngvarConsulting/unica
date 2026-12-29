@@ -4,6 +4,12 @@
   "area": "Подсистемы",
   "task": "Обнаружить корневую и вложенную подсистемы по возвращённым адресам; отличить пустоту, отсутствие и повреждение свойств с сохранением ветвей и исходников.",
   "workspace": "tests/fixtures/acceptance/workspace-subsystem-presence",
+  "journey": {
+    "client": "agent",
+    "request": "Сравни пояснения у подсистемы Parent и двух уровней её вложенных подсистем.",
+    "outcome": "У первых двух уровней пояснения нет. У последнего задано «Пояснение».",
+    "last": 6
+  },
   "wire": [
     {
       "tool": "unica.view",
@@ -72,7 +78,7 @@
         },
         {
           "pointer": "/data/props/Explanation",
-          "eq": ""
+          "absent": true
         }
       ],
       "captures": {
@@ -184,7 +190,7 @@
         },
         {
           "pointer": "/data/props/Explanation",
-          "eq": ""
+          "absent": true
         }
       ],
       "captures": {
@@ -222,7 +228,7 @@
         },
         {
           "pointer": "/data/props/Explanation",
-          "eq": "Пояснение"
+          "eq": "ru = 'Пояснение'"
         }
       ]
     },
@@ -241,7 +247,7 @@
         },
         {
           "pointer": "/data/props/Explanation",
-          "eq": null
+          "absent": true
         }
       ]
     },
@@ -260,7 +266,7 @@
         },
         {
           "pointer": "/data/props/Explanation",
-          "eq": null
+          "absent": true
         },
         {
           "pointer": "/data/limits/0",

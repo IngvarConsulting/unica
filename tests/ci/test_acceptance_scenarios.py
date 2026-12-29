@@ -434,6 +434,9 @@ def apply_operation_cases(scenarios, registry) -> dict[tuple[str, str], list[str
                     # not known statically; the step address names the target.
                     args = operation.get("args")
                     target = (args.get("at") if isinstance(args, dict) else None) or step["args"]["at"]
+                    if name == "field.add":
+                        external = target.split(":", 1)[-1].startswith("ExternalDataSource.")
+                        candidates = [row for row in candidates if (row[0] == "Metadata") == external]
                     on_form = names_form(target)
                     candidates = [row for row in candidates if (
                         row[1] == "Form" and on_form is True
@@ -843,6 +846,7 @@ class AcceptanceCorpusRunTests(unittest.TestCase):
         rule: INV.ANALYSIS.METADATA-DIAGNOSTIC-VERDICT
         rule: INV.APP.SUPPORT-STATE
         rule: INV.SOURCE.BORROWED-OBJECT-INHERITED-CONTENT
+        rule: INV.SOURCE.COMMAND-GROUP-REMOVAL
         rule: INV.SOURCE.EVENT-IMPLEMENTATION-PAIR
         rule: INV.SOURCE.FORM-EVENT-HANDLER-PARAMETERS
         rule: INV.SOURCE.MODULE-EVENT-STATE
@@ -972,6 +976,28 @@ def packed_json_strings(value, path=""):
     return []
 
 
+def legacy_localized_values(value, path="/data"):
+    """Recognize old translation structures in the public view payload."""
+    if isinstance(value, dict):
+        if value.get("kind") == "localizedString":
+            yield f"{path}: localizedString must be a string in NStr form"
+            return
+        for key, item in value.items():
+            yield from legacy_localized_values(item, f"{path}/{key}")
+    elif isinstance(value, list):
+        if value and all(
+            isinstance(item, dict)
+            and set(item) == {"language", "content"}
+            and isinstance(item["language"], str)
+            and isinstance(item["content"], str)
+            for item in value
+        ):
+            yield f"{path}: a translation array must be a string in NStr form"
+            return
+        for index, item in enumerate(value):
+            yield from legacy_localized_values(item, f"{path}/{index}")
+
+
 def call_step(server, step, arguments, label, *, delivery=False):
     if step.get("awaitTask"):
         return completed_delivery_call(server, step["tool"], arguments, label, retry_pending_index=False)
@@ -1094,6 +1120,7 @@ def run_corpus(test_case, corpus, plugin=None, scenario_driver=None, fixture_cle
                     failures = content_mismatches(step, structured, actual, note, server.workspace, context)
                     if step["tool"] == "unica.view":
                         failures.extend(packed_json_strings(structured))
+                        failures.extend(legacy_localized_values(structured.get("data")))
                     if not failures:
                         try:
                             candidate["captures"] = capture_values(step, structured, server.workspace, context)

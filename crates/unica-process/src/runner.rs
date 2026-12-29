@@ -100,6 +100,15 @@ pub trait ProcessRunner {
         self.run(command).map_err(ProcessStreamFailure::Run)
     }
 
+    /// Run a protected start without a Windows console interrupt group.
+    /// Adapters that create such a group must override this route.
+    fn run_staged_without_windows_interrupt(
+        &self,
+        command: &ProcessCommand,
+    ) -> Result<ProcessOutput, ProcessStreamFailure> {
+        self.run_staged(command)
+    }
+
     /// [`ProcessRunner::run_streaming`] that keeps whether the process was
     /// ever started. A runner that cannot tell reports a failure after start.
     fn run_streaming_staged(
@@ -123,6 +132,18 @@ pub trait ProcessRunner {
     ) -> Result<ProcessStreamOutput, ProcessStreamFailure> {
         Err(ProcessStreamFailure::Run(
             "process_failed: process runner does not support controlled streaming".into(),
+        ))
+    }
+
+    /// Live replies with mandatory LF framing, including the final record.
+    fn run_jsonl_staged(
+        &self,
+        _command: &ProcessCommand,
+        _max_line_bytes: usize,
+        _consumer: &mut dyn JsonlConsumer,
+    ) -> Result<ProcessOutput, ProcessStreamFailure> {
+        Err(ProcessStreamFailure::Run(
+            "process runner does not support live JSONL".into(),
         ))
     }
 
@@ -311,6 +332,17 @@ impl ProcessRunner for BreakawayProcessRunner {
         run_staged_in(command, JobPolicy::AllowsBreakaway, CancelPolicy::Interrupt)
     }
 
+    fn run_staged_without_windows_interrupt(
+        &self,
+        command: &ProcessCommand,
+    ) -> Result<ProcessOutput, ProcessStreamFailure> {
+        run_staged_in(
+            command,
+            JobPolicy::AllowsBreakaway,
+            CancelPolicy::without_windows_interrupt(),
+        )
+    }
+
     fn run_pending_handoff(
         &self,
         command: &ProcessCommand,
@@ -325,6 +357,73 @@ impl ProcessRunner for BreakawayProcessRunner {
     ) -> Result<(ProcessOutput, PendingProcessHandoff), ProcessStreamFailure> {
         run_pending_handoff_staged_in(command, JobPolicy::AllowsBreakaway)
     }
+
+    fn run_streaming_staged(
+        &self,
+        command: &ProcessCommand,
+        max_line_bytes: usize,
+        on_line: &mut dyn FnMut(usize, &[u8]) -> StreamControl,
+    ) -> Result<ProcessStreamOutput, ProcessStreamFailure> {
+        #[cfg(any(test, feature = "test-support"))]
+        process_launch_probe::record(&command.cwd, command.program.as_ref());
+        let mut child = ManagedChild::spawn_staged_in(
+            managed_command(command),
+            JobPolicy::AllowsBreakaway,
+            CancelPolicy::Interrupt,
+        )
+        .map_err(ProcessStreamFailure::from_spawn)?;
+        let output = child
+            .wait_for_line_output(max_line_bytes, on_line)
+            .map_err(ProcessStreamFailure::Run)?;
+        Ok(map_managed_line_output(output))
+    }
+
+    /// The runner's line protocol in the same group and with the same cancel
+    /// as its other commands: a live agent it starts may leave the group, and
+    /// a cancel interrupts the runner instead of ending the tree at once.
+    fn run_controlled_streaming_staged(
+        &self,
+        command: &ProcessCommand,
+        max_line_bytes: usize,
+        on_line: &mut dyn FnMut(usize, &[u8]) -> ProcessLineReply,
+    ) -> Result<ProcessStreamOutput, ProcessStreamFailure> {
+        let mut child = spawn_controlled(command)?;
+        let output = child
+            .wait_for_controlled_line_output(max_line_bytes, on_line)
+            .map_err(ProcessStreamFailure::Run)?;
+        Ok(map_managed_line_output(output))
+    }
+
+    fn run_jsonl_staged(
+        &self,
+        command: &ProcessCommand,
+        max_line_bytes: usize,
+        consumer: &mut dyn JsonlConsumer,
+    ) -> Result<ProcessOutput, ProcessStreamFailure> {
+        let mut child = spawn_controlled(command)?;
+        let output = child
+            .wait_for_jsonl_output(max_line_bytes, &mut |_, line| consumer.on_line(line))
+            .map_err(ProcessStreamFailure::Run)?;
+        Ok(consumer.finish(map_managed_line_output(output)))
+    }
+}
+
+/// The protocol owner returns the validated final answer to the same
+/// process owner that handles cancellation and live-session receipts.
+pub trait JsonlConsumer {
+    fn on_line(&mut self, line: &[u8]) -> ProcessLineReply;
+    fn finish(&mut self, stream: ProcessStreamOutput) -> ProcessOutput;
+}
+
+fn spawn_controlled(command: &ProcessCommand) -> Result<ManagedChild, ProcessStreamFailure> {
+    #[cfg(any(test, feature = "test-support"))]
+    process_launch_probe::record(&command.cwd, command.program.as_ref());
+    ManagedChild::spawn_staged_in(
+        managed_command(command),
+        JobPolicy::AllowsBreakaway,
+        CancelPolicy::Interrupt,
+    )
+    .map_err(ProcessStreamFailure::from_spawn)
 }
 
 fn run_staged_in(

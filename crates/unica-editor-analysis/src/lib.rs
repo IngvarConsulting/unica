@@ -9,6 +9,7 @@ mod completion;
 mod diagnostics;
 #[allow(dead_code)]
 mod document;
+mod document_symbols;
 #[allow(dead_code)]
 mod documents;
 mod host;
@@ -19,7 +20,10 @@ mod symbols;
 #[allow(dead_code)]
 mod uri;
 
-pub use completion::{LspCompletion, LspCompletionAnswer, LspCompletionRequest};
+pub use completion::{
+    HoverDocumentation, LspCompletion, LspCompletionAnswer, LspCompletionRequest,
+    ResolvedDocumentation, SemanticToken,
+};
 pub use diagnostics::{
     LspAnalysis, LspAnalysisProgress, LspDiagnosticGap, LspDiagnostics, LspFinding, LspSeverity,
 };

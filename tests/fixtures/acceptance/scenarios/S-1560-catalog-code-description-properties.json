@@ -4,6 +4,12 @@
   "area": "Метаданные",
   "task": "Прочитать свойства Code и Description справочника через выданные адреса коллекции и деталей, сохранив локализацию и исходный XML",
   "workspace": "tests/fixtures/acceptance/workspace-standard-attributes",
+  "journey": {
+    "client": "agent",
+    "request": "В карточке Items вижу два кода валюты. Какой из них обязательно заполнять?",
+    "outcome": "Для цифрового кода задана проверка заполнения с ошибкой. Для символьного кода проверка отключена.",
+    "last": 4
+  },
   "wire": [
     {
       "tool": "unica.view",
@@ -64,25 +70,11 @@
         },
         {
           "pointer": "/data/items/0/props/Synonym",
-          "eq": [
-            {
-              "language": "ru",
-              "content": "Цифровой код"
-            },
-            {
-              "language": "en",
-              "content": "Numeric code"
-            }
-          ]
+          "eq": "ru = 'Цифровой код'; en = 'Numeric code'"
         },
         {
           "pointer": "/data/items/0/props/ToolTip",
-          "eq": [
-            {
-              "language": "ru",
-              "content": "Цифровой код валюты"
-            }
-          ]
+          "eq": "ru = 'Цифровой код валюты'"
         },
         {
           "pointer": "/data/items/0/props/FillChecking",
@@ -90,21 +82,11 @@
         },
         {
           "pointer": "/data/items/1/props/Synonym",
-          "eq": [
-            {
-              "language": "ru",
-              "content": "Символьный код"
-            }
-          ]
+          "eq": "ru = 'Символьный код'"
         },
         {
           "pointer": "/data/items/1/props/ToolTip",
-          "eq": [
-            {
-              "language": "ru",
-              "content": "Символьный код валюты"
-            }
-          ]
+          "eq": "ru = 'Символьный код валюты'"
         },
         {
           "pointer": "/data/items/1/props/FillChecking",
@@ -134,25 +116,11 @@
         },
         {
           "pointer": "/data/props/Synonym",
-          "eq": [
-            {
-              "language": "ru",
-              "content": "Цифровой код"
-            },
-            {
-              "language": "en",
-              "content": "Numeric code"
-            }
-          ]
+          "eq": "ru = 'Цифровой код'; en = 'Numeric code'"
         },
         {
           "pointer": "/data/props/ToolTip",
-          "eq": [
-            {
-              "language": "ru",
-              "content": "Цифровой код валюты"
-            }
-          ]
+          "eq": "ru = 'Цифровой код валюты'"
         },
         {
           "pointer": "/data/props/FillChecking",
@@ -182,21 +150,11 @@
         },
         {
           "pointer": "/data/props/Synonym",
-          "eq": [
-            {
-              "language": "ru",
-              "content": "Символьный код"
-            }
-          ]
+          "eq": "ru = 'Символьный код'"
         },
         {
           "pointer": "/data/props/ToolTip",
-          "eq": [
-            {
-              "language": "ru",
-              "content": "Символьный код валюты"
-            }
-          ]
+          "eq": "ru = 'Символьный код валюты'"
         },
         {
           "pointer": "/data/props/FillChecking",

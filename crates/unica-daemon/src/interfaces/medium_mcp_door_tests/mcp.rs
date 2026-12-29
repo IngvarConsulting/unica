@@ -117,13 +117,13 @@ async fn compatibility_daemon_restart_case() {
         daemon.owner(),
         workspace_hint.clone(),
     ));
+    first.initialize().await;
     first
         .send(json!({
             "jsonrpc":"2.0", "id":1, "method":"tools/call",
             "params":{
                 "name":"unica.run",
                 "arguments":{"op": "test.long-work", "args": {}},
-                "_meta":modern_meta()
             }
         }))
         .await;
@@ -140,7 +140,6 @@ async fn compatibility_daemon_restart_case() {
             "jsonrpc":"2.0", "id":2, "method":"tools/call",
             "params":{
                 "name":"unica.task.result", "arguments":{"taskId":task_id_text},
-                "_meta":modern_meta()
             }
         }))
         .await;
@@ -154,7 +153,6 @@ async fn compatibility_daemon_restart_case() {
             "jsonrpc":"2.0", "id":3, "method":"tools/call",
             "params":{
                 "name":"unica.task.get", "arguments":{"taskId":task_id.to_string()},
-                "_meta":modern_meta()
             }
         }))
         .await;
@@ -172,12 +170,12 @@ async fn compatibility_daemon_restart_case() {
         daemon.owner(),
         workspace_hint,
     ));
+    second.initialize().await;
     second
         .send(json!({
             "jsonrpc":"2.0", "id":4, "method":"tools/call",
             "params":{
                 "name":"unica.task.get", "arguments":{"taskId":task_id.to_string()},
-                "_meta":modern_meta()
             }
         }))
         .await;
@@ -191,7 +189,6 @@ async fn compatibility_daemon_restart_case() {
             "jsonrpc":"2.0", "id":5, "method":"tools/call",
             "params":{
                 "name":"unica.task.result", "arguments":{"taskId":task_id.to_string()},
-                "_meta":modern_meta()
             }
         }))
         .await;
@@ -269,6 +266,188 @@ impl Drop for ManualRunnerRelease {
         let _ = std::fs::write(&self.0, "finish mutation");
     }
 }
+
+/// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
+/// rule: INV.SOURCE.REVISION-PROJECTION-CAPTURE-EQUALITY
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn object_remove_scan_progress_is_read_by_the_same_public_task_id() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::{
+        canonical_v13_service, LiveV5Daemon,
+    };
+    use crate::infrastructure::daemon::server::{
+        ActorBoundExecution, ActorBoundInvocation, CanonicalInvocationService,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use unica_execution::receipt_runtime::ports::ExecutionClass;
+    use unica_execution_contract::invocation::{DomainResult, InvocationFailure};
+
+    struct HoldAfterPlanning {
+        inner: Arc<dyn CanonicalInvocationService>,
+        armed: Arc<AtomicBool>,
+        prepared: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl CanonicalInvocationService for HoldAfterPlanning {
+        fn prepare(
+            &self,
+            invocation: &ActorBoundInvocation,
+        ) -> Result<ExecutionClass, Box<DomainResult>> {
+            self.inner.prepare(invocation)
+        }
+
+        fn execute(
+            &self,
+            invocation: &ActorBoundExecution,
+            cancellation: CancellationToken,
+        ) -> Result<DomainResult, InvocationFailure> {
+            let result = self.inner.execute(invocation, cancellation)?;
+            if result.ok && self.armed.swap(false, Ordering::AcqRel) {
+                self.prepared.send(()).unwrap();
+                self.release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("the test releases the held apply preview");
+            }
+            Ok(result)
+        }
+    }
+
+    async fn call(client: &mut McpClient, id: u64, tool: &str, arguments: Value) -> Value {
+        client
+            .send(json!({"jsonrpc":"2.0", "id":id, "method":"tools/call",
+                         "params":{"name":tool,"arguments":arguments}}))
+            .await;
+        client.receive().await["result"]["structuredContent"].clone()
+    }
+
+    async fn settle(client: &mut McpClient, reply: Value, from: u64) -> Value {
+        if let Some(task_id) = reply["data"]["task"]["taskId"].as_str() {
+            completed(client, task_id, from).await
+        } else {
+            reply
+        }
+    }
+
+    async fn completed(client: &mut McpClient, task_id: &str, from: u64) -> Value {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            read_task_result(client, task_id, from),
+        )
+        .await
+        .expect("the test receives a terminal task result")["result"]["structuredContent"]
+            .clone()
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = std::fs::canonicalize(root.path()).unwrap();
+    let source = workspace.join("src");
+    std::fs::write(
+        workspace.join("v8project.yaml"),
+        "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(source.join("Documents/Second/Ext")).unwrap();
+    std::fs::create_dir_all(source.join("Languages")).unwrap();
+    std::fs::write(source.join("Configuration.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration><Properties><Name>Main</Name><DefaultLanguage>Language.Русский</DefaultLanguage></Properties><ChildObjects><Language>Русский</Language><Document>First</Document><Document>Second</Document></ChildObjects></Configuration></MetaDataObject>"#).unwrap();
+    std::fs::write(source.join("Languages/Русский.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Language uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Русский</Name><LanguageCode>ru</LanguageCode></Properties></Language></MetaDataObject>"#).unwrap();
+    for (name, uuid) in [("First", "1"), ("Second", "2")] {
+        std::fs::write(source.join(format!("Documents/{name}.xml")), format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Document uuid="{uuid}1111111-1111-4111-8111-111111111111"><Properties><Name>{name}</Name></Properties></Document></MetaDataObject>"#)).unwrap();
+    }
+    std::fs::write(
+        source.join("Documents/Second/Ext/ObjectModule.bsl"),
+        "Value = Type(\"DocumentRef.First\");\n",
+    )
+    .unwrap();
+
+    let (prepared, prepared_wait) = mpsc::channel();
+    let (release_tx, wait) = mpsc::channel();
+    let armed = Arc::new(AtomicBool::new(false));
+    let daemon = ManualCanonicalDaemonOwner(Some(LiveV5Daemon::start_with_owned_stop(Arc::new(
+        HoldAfterPlanning {
+            inner: canonical_v13_service(),
+            armed: Arc::clone(&armed),
+            prepared,
+            release: Mutex::new(wait),
+        },
+    ))));
+    let release_after_handoff = release_tx;
+    let owner = daemon.owner();
+    let (mut client, _) = spawn_unica_server(UnicaServer::with_canonical_daemon(
+        daemon.owner(),
+        workspace.to_string_lossy().into_owned(),
+    ));
+    client.initialize().await;
+    let arguments = json!({"at":"main:Document.First", "ops":[{"op":"object.remove","args":{}}]});
+    let initial = call(&mut client, 1, "unica.apply", arguments.clone()).await;
+    let baseline = settle(&mut client, initial, 100).await;
+    assert_eq!(baseline["ok"], true, "{baseline}");
+    assert!(baseline["data"].get("progress").is_none(), "{baseline}");
+    assert_eq!(
+        baseline["warnings"][0]["code"], "code_references",
+        "{baseline}"
+    );
+
+    armed.store(true, Ordering::Release);
+    let handoff = call(&mut client, 2, "unica.apply", arguments).await;
+    let task_id = handoff["data"]["task"]["taskId"]
+        .as_str()
+        .expect("Task handoff");
+    prepared_wait.recv_timeout(Duration::from_secs(20)).unwrap();
+    let working = call(
+        &mut client,
+        3,
+        "unica.task.result",
+        json!({"taskId":task_id, "waitMs":0}),
+    )
+    .await;
+    assert_eq!(working["data"]["task"]["status"], "working", "{working}");
+    let progress = &working["data"]["progress"];
+    assert_eq!(progress["taskId"], task_id);
+    assert_eq!(progress["phase"]["id"], "scan_references");
+    assert!(progress.get("stepIndex").is_none(), "{progress}");
+    assert_eq!(
+        progress["count"],
+        json!({"done":3,"total":3,"unit":"files"})
+    );
+    assert!(progress["revision"]
+        .as_u64()
+        .is_some_and(|revision| revision > 1));
+
+    release_after_handoff.send(()).unwrap();
+    let plan = completed(&mut client, task_id, 5).await;
+    assert_eq!(plan["ok"], true, "{plan}");
+    assert!(plan["data"]["planHash"].is_string(), "{plan}");
+    assert_eq!(plan["data"]["planHash"], baseline["data"]["planHash"]);
+    assert_eq!(plan["rev"], baseline["rev"]);
+    assert_eq!(plan["warnings"], baseline["warnings"]);
+    assert!(plan["data"].get("progress").is_none(), "{plan}");
+
+    std::fs::write(
+        source.join("Documents/Second/Ext/NewModule.bsl"),
+        "// added after preview\n",
+    )
+    .unwrap();
+    let stale = call(
+        &mut client,
+        50,
+        "unica.apply",
+        json!({"executionToken":plan["data"]["executionToken"]}),
+    )
+    .await;
+    let stale = settle(&mut client, stale, 200).await;
+    assert_eq!(stale["diagnostics"][0]["code"], "stale_revision", "{stale}");
+    assert!(source.join("Documents/First.xml").is_file());
+    tokio::time::timeout(Duration::from_secs(20), client.shutdown())
+        .await
+        .expect("MCP frontend shuts down after the final receipt");
+    daemon.finish(owner);
+}
+
 struct ManualFlushRelease(Arc<ManualFlushGate>);
 impl Drop for ManualFlushRelease {
     fn drop(&mut self) {
@@ -301,7 +480,7 @@ async fn protected_create_cancel_case(manual: bool) {
             client
                     .send(json!({
                         "jsonrpc":"2.0", "id":request_id, "method":"tools/call",
-                        "params":{"name":"unica.task.result", "arguments":{"taskId":task_id,"waitMs":1000}, "_meta":modern_meta()}
+                        "params":{"name":"unica.task.result", "arguments":{"taskId":task_id,"waitMs":1000}}
                     }))
                     .await;
             let result = client.receive().await;
@@ -339,10 +518,11 @@ async fn protected_create_cancel_case(manual: bool) {
     } else {
         spawn_unica_server(server)
     };
+    client.initialize().await;
     client
             .send(json!({
                 "jsonrpc":"2.0", "id":1, "method":"tools/call",
-                "params":{"name":"unica.run", "arguments":{"op":"infobase.create","args":{},"dryRun":true}, "_meta":modern_meta()}
+                "params":{"name":"unica.run", "arguments":{"op":"infobase.create","args":{},"dryRun":true}}
             }))
             .await;
     let preview = client.receive().await;
@@ -372,7 +552,7 @@ async fn protected_create_cancel_case(manual: bool) {
     client
             .send(json!({
                 "jsonrpc":"2.0", "id":3, "method":"tools/call",
-                "params":{"name":"unica.run", "arguments":{"op":"infobase.create","args":{},"dryRun":false}, "_meta":modern_meta()}
+                "params":{"name":"unica.run", "arguments":{"op":"infobase.create","args":{},"dryRun":false}}
             }))
             .await;
     let apply = client.receive().await;
@@ -410,7 +590,7 @@ async fn protected_create_cancel_case(manual: bool) {
         }
         flush.release();
     } else {
-        client.send(json!({"jsonrpc":"2.0", "id":4, "method":"tools/call", "params":{"name":"unica.task.cancel", "arguments":{"taskId":task_id}, "_meta":modern_meta()}})).await;
+        client.send(json!({"jsonrpc":"2.0", "id":4, "method":"tools/call", "params":{"name":"unica.task.cancel", "arguments":{"taskId":task_id}}})).await;
         let cancelled = client.receive().await;
         assert_eq!(
             cancelled["result"]["structuredContent"]["data"]["task"]["status"], "working",
@@ -520,11 +700,11 @@ async fn public_native_cancel_waits_for_slow_job_attach_before_answering() {
     client
             .send(json!({
                 "jsonrpc":"2.0", "id":3, "method":"tools/call",
-                "params":{"name":"unica.run", "arguments":{"op":"infobase.create","args":{},"dryRun":false}, "_meta":modern_meta()}
+                "params":{"name":"unica.run", "arguments":{"op":"infobase.create","args":{},"dryRun":false}, "_meta":modern_tasks_meta()}
             }))
             .await;
     let apply = client.receive().await;
-    let task_id = apply["result"]["structuredContent"]["data"]["task"]["taskId"]
+    let task_id = apply["result"]["taskId"]
         .as_str()
         .unwrap_or_else(|| panic!("apply did not return a task: {apply}"))
         .to_owned();
@@ -578,32 +758,10 @@ async fn public_native_cancel_waits_for_slow_job_attach_before_answering() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     std::fs::write(workspace.join("release.marker"), "finish mutation").unwrap();
-    let result_deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        assert!(Instant::now() < result_deadline, "task did not settle");
-        client
-                .send(json!({
-                    "jsonrpc":"2.0", "id":6, "method":"tools/call",
-                    "params":{"name":"unica.task.result", "arguments":{"taskId":task_id,"waitMs":1000}, "_meta":modern_meta()}
-                }))
-                .await;
-        let result = client.receive().await;
-        if matches!(
-            result["result"]["structuredContent"]["data"]["task"]["status"].as_str(),
-            Some("queued" | "working")
-        ) {
-            continue;
-        }
-        assert_eq!(
-            result["result"]["structuredContent"]["ok"], true,
-            "{result}"
-        );
-        assert_eq!(
-            result["result"]["structuredContent"]["data"]["state"], "created",
-            "{result}"
-        );
-        break;
-    }
+    let done = settled_task(&mut client, &task_id, 6).await;
+    let result = &done["result"]["result"]["structuredContent"];
+    assert_eq!(result["ok"], true, "{done}");
+    assert_eq!(result["data"]["state"], "created", "{done}");
     assert!(workspace.join("created.marker").exists());
     client.shutdown().await;
     daemon.finish(owner);
@@ -1130,11 +1288,8 @@ fn spawn_manual_flush_server(
     let in_flight = server.in_flight_registry();
     let server = tokio::spawn(async move {
         let (read, writer) = tokio::io::split(server_io);
-        let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(
-            read,
-            ManualFlushWriter { writer, gate },
-        );
-        let transport = DiscoveryProbeTransport::new(transport, &server);
+        let transport =
+            DiscoveryProbeTransport::new(read, ManualFlushWriter { writer, gate }, &server);
         match ObservedServer(server).serve(transport).await {
             Ok(running) => {
                 let _ = running.waiting().await;
@@ -1840,8 +1995,9 @@ async fn canonical_manual_cancellation_stdio_drain_does_not_cancel_held_daemon_a
         .lock()
         .unwrap()
         .running
-        .first()
-        .map(|(_, token)| token.clone());
+        .values()
+        .next()
+        .cloned();
     let McpClient {
         mut writer,
         reader,
@@ -2472,7 +2628,7 @@ fn main() {
     let digest = format!("{:x}", Sha256::digest(&bytes));
     let mut core_targets = serde_json::Map::new();
     let mut runner_targets = serde_json::Map::new();
-    let runner_version = "0.17.1"; // Fixture pin must match the production runner contract.
+    let runner_version = crate::application::v13::tool_catalog::PINNED_RUNNER.version;
     for host in HostTarget::ALL {
         let target = host.as_str();
         let suffix = if target == "win-x64" { ".exe" } else { "" };
@@ -2525,7 +2681,7 @@ fn main() {
     let (mut client, _) = spawn_manual_flush_server(server, flush.clone());
     client.initialize().await;
     flush.arm().await;
-    client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unica.run","arguments":{"op":"extensions.list","args":{},"dryRun":true},"_meta":modern_meta()}})).await;
+    client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unica.dependencies.install","arguments":{"components":["v8-runner"]},"_meta":modern_meta()}})).await;
     let response = client.receive().await;
     let task_id = response["result"]["structuredContent"]["data"]["task"]["taskId"]
         .as_str()
@@ -2546,7 +2702,7 @@ fn main() {
     .is_ok();
     assert!(
         started,
-        "the sole real run must reach its pinned engine downloader"
+        "the explicit install must reach its pinned engine downloader"
     );
     cancel_manual_daemon_call(&mut client, 1).await;
     let terminal = daemon.wait_terminal(&owner, task_id, TEST_STEP);
@@ -2764,13 +2920,14 @@ async fn compatibility_long_producer_survives_7000_and_100_ms_observations_once(
             daemon.owner(),
             daemon.workspace_hint.clone(),
         ));
-        client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unica.run","arguments":{"op":"test.long-work","args":{}},"_meta":modern_meta()}})).await;
+        client.initialize().await;
+        client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unica.run","arguments":{"op":"test.long-work","args":{}}}})).await;
         let initial = client.receive().await;
         let id = initial["result"]["structuredContent"]["data"]["task"]["taskId"]
             .as_str()
             .unwrap()
             .to_owned();
-        client.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"unica.task.result","arguments":{"taskId":id,"waitMs":wait_ms},"_meta":modern_meta()}})).await;
+        client.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"unica.task.result","arguments":{"taskId":id,"waitMs":wait_ms}}})).await;
         let working = client.receive().await;
         assert_eq!(
             working["result"]["structuredContent"]["data"]["task"]["taskId"], id,
@@ -2782,7 +2939,7 @@ async fn compatibility_long_producer_survives_7000_and_100_ms_observations_once(
         );
         let mut recovered = false;
         for observation_id in 3..=5 {
-            client.send(json!({"jsonrpc":"2.0","id":observation_id,"method":"tools/call","params":{"name":"unica.task.result","arguments":{"taskId":id,"waitMs":7000},"_meta":modern_meta()}})).await;
+            client.send(json!({"jsonrpc":"2.0","id":observation_id,"method":"tools/call","params":{"name":"unica.task.result","arguments":{"taskId":id,"waitMs":7000}}})).await;
             let terminal = client.receive().await;
             let value = &terminal["result"]["structuredContent"];
             assert_eq!(value["ok"], true, "{terminal}");
@@ -2872,20 +3029,30 @@ async fn a_model_cannot_confirm_a_destructive_call_and_the_doors_confirmation_re
         }))
         .await;
     let admitted = client.receive().await;
-    let text = admitted.to_string();
     assert!(admitted["error"].is_null(), "{admitted}");
-    assert!(!text.contains("unknown argument"), "{admitted}");
-    assert!(!text.contains("\"cancelled\""), "{admitted}");
+    let task = &admitted["result"]["structuredContent"]["data"]["task"];
+    assert_eq!(task["status"], "working", "{admitted}");
+    let task_id = task["taskId"].as_str().unwrap();
+    let done = read_task_result_with_meta(&mut client, task_id, 3, Some(modern_meta())).await;
+    let text = done.to_string();
+    assert!(done["error"].is_null(), "{done}");
+    assert!(!text.contains("unknown argument"), "{done}");
+    assert!(!text.contains("\"cancelled\""), "{done}");
+    assert_eq!(
+        done["result"]["structuredContent"]["at"], "push",
+        "the confirmed push is admitted and reaches the operation: {done}"
+    );
     assert!(
-        admitted["result"]["structuredContent"]["data"]["task"]["taskId"].is_string(),
-        "the confirmed push is admitted and runs as a task: {admitted}"
+        done["result"]["structuredContent"]["data"]
+            .get("task")
+            .is_none(),
+        "{done}"
     );
     client.shutdown().await;
 }
 
-/// The pinned runner of a workspace whose infobase this copy does not
-/// remember: a plain `push` is refused `untracked_base`, `push --force`
-/// loads the set. Each call is logged in the workspace.
+/// Preview plans the load without reading the generation. Execution sees
+/// that the base moved ahead. Only an explicit overwrite loads the set.
 const DIVERGED_BASE_RUNNER: &str = r##"
 use std::{env, fs, io::Write};
 fn main() {
@@ -2896,12 +3063,22 @@ fn main() {
     if !args.iter().any(|arg| arg == "push") {
         std::process::exit(9);
     }
-    if args.iter().any(|arg| arg == "--force") {
-        print!("{}", fs::read_to_string(cwd.join("probe-force.json")).unwrap());
-        return;
+    let forced = args.iter().any(|arg| arg == "--force");
+    let preview = args.iter().any(|arg| arg == "--dry-run");
+    if !forced && preview && cwd.join("probe-untracked.json").exists() {
+        println!("{}", fs::read_to_string(cwd.join("probe-untracked.json")).unwrap().lines().map(str::trim).collect::<String>());
+        std::process::exit(3);
     }
-    print!("{}", fs::read_to_string(cwd.join("probe-untracked.json")).unwrap());
-    std::process::exit(3);
+    let answer = match (forced, preview) {
+        (false, true) => "probe-preview.json",
+        (false, false) => "probe-diverged.json",
+        (true, true) => "probe-force-preview.json",
+        (true, false) => "probe-force.json",
+    };
+    println!("{}", fs::read_to_string(cwd.join(answer)).unwrap().lines().map(str::trim).collect::<String>());
+    if !forced && !preview {
+        std::process::exit(3);
+    }
 }
 "##;
 
@@ -3093,14 +3270,16 @@ async fn a_push_task_asks_about_the_diverged_base_when_its_result_is_read() {
 }
 
 /// The workspace of a diverged base: its runner refuses a plain `push` with
-/// `untracked_base` and loads the set on `push --force`.
+/// `non_fast_forward` and loads the set on `push --force`.
 fn diverged_base_workspace(root: &std::path::Path) -> std::path::PathBuf {
     let workspace = diverged_base_of_another_copy(root);
     // Without the runner's warning: the infobase is this copy's own.
-    let force = workspace.join("probe-force.json");
-    let mut envelope: Value = serde_json::from_slice(&std::fs::read(&force).unwrap()).unwrap();
-    envelope["warnings"] = json!([]);
-    std::fs::write(&force, envelope.to_string()).unwrap();
+    for name in ["probe-force-preview.json", "probe-force.json"] {
+        let force = workspace.join(name);
+        let mut envelope: Value = serde_json::from_slice(&std::fs::read(&force).unwrap()).unwrap();
+        envelope["warnings"] = json!([]);
+        std::fs::write(&force, envelope.to_string()).unwrap();
+    }
     workspace
 }
 
@@ -3119,16 +3298,21 @@ fn diverged_base_of_another_copy(root: &std::path::Path) -> std::path::PathBuf {
     )
     .unwrap();
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    std::fs::copy(
-        fixtures.join("v8_runner_017/push-untracked-base-preview.json"),
-        workspace.join("probe-untracked.json"),
-    )
-    .unwrap();
-    std::fs::copy(
-        fixtures.join("v8_runner_015/push-other-copy-force-apply.json"),
-        workspace.join("probe-force.json"),
-    )
-    .unwrap();
+    for (source, target) in [
+        ("push-full-preview.json", "probe-preview.json"),
+        ("push-non-fast-forward-apply.json", "probe-diverged.json"),
+        (
+            "push-other-copy-force-preview.json",
+            "probe-force-preview.json",
+        ),
+        ("push-other-copy-force-apply.json", "probe-force.json"),
+    ] {
+        std::fs::copy(
+            fixtures.join("v8_runner_015").join(source),
+            workspace.join(target),
+        )
+        .unwrap();
+    }
     std::fs::canonicalize(workspace).unwrap()
 }
 
@@ -3284,6 +3468,7 @@ fn main() {
     }
     let forced = args.windows(2).any(|pair| pair[0] == "--sessions" && pair[1] == "force");
     let answer = match mode {
+        _ if args.iter().any(|arg| arg == "--dry-run") => "probe-preview.json",
         "free" => "probe-loaded.json",
         "cluster" if forced => "probe-loaded-forced.json",
         "restart" if forced && cwd.join("restarted.marker").exists() => "probe-loaded.json",
@@ -3291,8 +3476,8 @@ fn main() {
         "file" => "probe-file-sessions.json",
         _ => "probe-sessions.json",
     };
-    print!("{}", fs::read_to_string(cwd.join(answer)).unwrap());
-    if !answer.starts_with("probe-loaded") {
+    println!("{}", fs::read_to_string(cwd.join(answer)).unwrap().lines().map(str::trim).collect::<String>());
+    if answer != "probe-preview.json" && !answer.starts_with("probe-loaded") {
         std::process::exit(3);
     }
 }
@@ -3318,9 +3503,12 @@ fn busy_base_workspace(root: &std::path::Path, mode: &str) -> std::path::PathBuf
         &std::fs::read(fixtures.join("v8_runner_017/push-untracked-base-preview.json")).unwrap(),
     )
     .unwrap();
+    // Runner 0.18 shape: `id` is the session UUID, `number` the platform number.
     let session = |computer: &str| {
         json!({"computer": computer, "application": "1CV8C", "application_title": "Тонкий клиент",
-               "started": "2026-11-12T09:05:41", "user": null, "id": "1"})
+               "started": "2026-11-12T09:05:41", "user": null,
+               "id": "0b2f6c1e-7a54-4f0e-9d3c-5e8a1b2c3d4e", "number": 7,
+               "from_this_machine": false, "excluded": false})
     };
     let with_error = |error: Value| {
         let mut envelope = refused.clone();
@@ -3359,6 +3547,11 @@ fn busy_base_workspace(root: &std::path::Path, mode: &str) -> std::path::PathBuf
     )
     .unwrap();
     std::fs::copy(
+        fixtures.join("v8_runner_015/push-after-edit-preview.json"),
+        workspace.join("probe-preview.json"),
+    )
+    .unwrap();
+    std::fs::copy(
         fixtures.join("v8_runner_015/push-after-edit-apply.json"),
         workspace.join("probe-loaded.json"),
     )
@@ -3369,7 +3562,7 @@ fn busy_base_workspace(root: &std::path::Path, mode: &str) -> std::path::PathBuf
     .unwrap();
     forced["data"]["sessions"] = json!({
         "terminated": [session("PC1"), session("PC2")],
-        "lock": {"denied": false}, "message_delivered": false
+        "lock": {"denied": false}, "message_delivered": false, "managed_ras": false
     });
     std::fs::write(
         workspace.join("probe-loaded-forced.json"),
@@ -3382,13 +3575,27 @@ fn busy_base_workspace(root: &std::path::Path, mode: &str) -> std::path::PathBuf
 /// Reads the result of `task_id` until it is no longer working; a question
 /// comes as an `elicitation/create` request.
 async fn read_task_result(client: &mut McpClient, task_id: &str, from: u64) -> Value {
+    read_task_result_with_meta(client, task_id, from, None).await
+}
+
+async fn read_task_result_with_meta(
+    client: &mut McpClient,
+    task_id: &str,
+    from: u64,
+    meta: Option<Value>,
+) -> Value {
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut id = from;
     loop {
+        let mut params =
+            json!({"name": "unica.task.result", "arguments": {"taskId": task_id, "waitMs": 7000}});
+        if let Some(meta) = &meta {
+            params["_meta"] = meta.clone();
+        }
         client
             .send(json!({
                 "jsonrpc": "2.0", "id": id, "method": "tools/call",
-                "params": {"name": "unica.task.result", "arguments": {"taskId": task_id, "waitMs": 7000}}
+                "params": params
             }))
             .await;
         let message = client.receive().await;
@@ -3397,6 +3604,10 @@ async fn read_task_result(client: &mut McpClient, task_id: &str, from: u64) -> V
         {
             return message;
         }
+        assert_eq!(
+            message["result"]["structuredContent"]["data"]["task"]["taskId"], task_id,
+            "{message}"
+        );
         assert!(
             Instant::now() < deadline,
             "the Task never settled: {message}"
@@ -3462,6 +3673,37 @@ async fn push_and_answer(client: &mut McpClient, choice: &str) -> (Value, Value)
     (asked, done)
 }
 
+/// Without exchange history the preview itself refuses the push. Only the
+/// overwrite chosen by the person may reach execution.
+/// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+/// rule: INV.MCP.HUMAN-CHOICE
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_refused_by_untracked_preview_only_writes_after_the_persons_choice() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = diverged_base_workspace(root.path());
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/v8_runner_017/push-untracked-base-preview.json"),
+        workspace.join("probe-untracked.json"),
+    )
+    .unwrap();
+    let daemon = LiveDaemon::start(canonical_v13_service());
+    let mut client = forms_client(&daemon, &workspace).await;
+    let (asked, done) = push_and_answer(&mut client, "overwrite").await;
+    assert_eq!(
+        asked["params"]["_meta"]["unica/question"]["code"],
+        "source.base_divergence"
+    );
+    assert_eq!(done["result"]["structuredContent"]["ok"], true, "{done}");
+    let writes = runner_writes(&workspace);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert!(writes[0].ends_with("push main --force"), "{writes:?}");
+    client.shutdown().await;
+    daemon.finish();
+}
+
 /// A `push` the runner refuses because sessions hold the infobase asks the
 /// person when its Task's result is read. «End the sessions and continue»
 /// repeats the same call with the sessions ended by the runner.
@@ -3498,6 +3740,13 @@ async fn a_push_held_by_sessions_ends_them_by_the_persons_choice() {
     let terminated = &done["result"]["structuredContent"]["data"]["sessionsTerminated"];
     assert_eq!(terminated[0]["computer"], "PC1", "{done}");
     assert_eq!(terminated.as_array().map(Vec::len), Some(2), "{done}");
+    // The public session carries neither the runner's UUID nor its number.
+    assert_eq!(
+        terminated[0],
+        json!({"computer": "PC1", "application": "1CV8C", "applicationTitle": "Тонкий клиент",
+               "started": "2026-11-12T09:05:41", "user": null}),
+        "{done}"
+    );
     let calls = runner_writes(&workspace);
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(!calls[0].contains("--sessions"), "{calls:?}");

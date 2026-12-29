@@ -1,6 +1,6 @@
 {
   "area": "Реквизиты и состав",
-  "task": "Ошибочный ключ аргументов ведёт к подсказке скелета (само-восстановление агента)",
+  "task": "Получить отказ для props.set с ключом props и проверить предпросмотр с исправленным ключом values",
   "wire": [
     {
       "tool": "unica.apply",
@@ -39,6 +39,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
       ]
     }
   ],

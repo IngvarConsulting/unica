@@ -211,8 +211,46 @@ pub fn plan_code_postimage(
     operation: &CodePlanOperation,
     op_index: usize,
 ) -> Result<StagedCodePostimage, ApplyPlanError> {
+    plan_code_postimage_with_control(before, operation, op_index, None)
+}
+
+pub fn plan_code_postimage_with_control(
+    before: &[u8],
+    operation: &CodePlanOperation,
+    op_index: usize,
+    control: Option<&crate::change_control::Prepared>,
+) -> Result<StagedCodePostimage, ApplyPlanError> {
     let at_path = format!("ops[{op_index}].args.at");
     let text_path = format!("ops[{op_index}].args.text");
+    // A verified controlled body already includes the exact terminators of
+    // retained lines. Use the same bytes for the edit and its repeat proof.
+    let replacement_bytes = |site: ReplacementSite, content: &str| {
+        if control.is_some() {
+            content.as_bytes().to_vec()
+        } else {
+            site.replacement(content)
+        }
+    };
+    if let Some(prepared) = control {
+        let matches = match operation {
+            CodePlanOperation::Replace(args) if args.anchor.is_none() => {
+                match code_projection(&args.at) {
+                    Some((_, CodeProjection::MethodBody(_))) => args.text == prepared.body,
+                    Some((_, CodeProjection::ModuleBody)) => {
+                        prepared.body.is_empty() && args.text == prepared.module
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if !matches {
+            return Err(bad_code_arg(
+                &text_path,
+                "expected the prepared controlled replacement",
+            ));
+        }
+    }
     let snapshot = SourceTextSnapshot::from_bytes(before).map_err(|_| {
         ApplyPlanError::new(
             ApplyPlanErrorKind::InvalidSource,
@@ -227,7 +265,10 @@ pub fn plan_code_postimage(
         )
         .at_path(&at_path)
     })?;
-    if !indexed.diagnostics.is_empty() {
+    let replaces_module = matches!(operation, CodePlanOperation::Replace(args)
+        if args.anchor.is_none()
+            && matches!(code_projection(&args.at), Some((_, CodeProjection::ModuleBody))));
+    if !indexed.diagnostics.is_empty() && !replaces_module {
         return Err(syntax_refusal(
             ApplyPlanErrorKind::InvalidSource,
             "original BSL module does not parse",
@@ -245,7 +286,7 @@ pub fn plan_code_postimage(
         CodePlanOperation::Insert(_) => None,
     };
     // The bytes the patch writes and their line ending: the sent text lies
-    // inside them, with its line endings normalized.
+    // inside them, with normalization only for ordinary edits.
     let written: (std::ops::Range<usize>, LineEnding);
     let (selector, content, site, no_op, after) = match operation {
         CodePlanOperation::Insert(args) => {
@@ -324,7 +365,7 @@ pub fn plan_code_postimage(
                     locate_addressed_replacement(&snapshot, target, &indexed.methods, &at_path)?
                 }
             };
-            let replacement = site.replacement(&args.text);
+            let replacement = replacement_bytes(site, &args.text);
             let no_op =
                 replacement_is_present(snapshot.raw(), site, &replacement, |found, methods| {
                     relocate_replaced_method(found, methods, target)
@@ -358,7 +399,6 @@ pub fn plan_code_postimage(
         .at_path(&text_path)
     })?;
     if !post.diagnostics.is_empty() {
-        // The source parsed before the patch: the sent text broke it.
         let (range, eol) = written;
         let sent = SentText::locate(postimage, range, content, eol);
         return Err(syntax_refusal(
@@ -393,7 +433,7 @@ pub fn plan_code_postimage(
                 Err(error) if error.kind() == ApplyPlanErrorKind::NotFound => Ok(()),
                 Err(_) => Err("patched BSL address became ambiguous or invalid".to_string()),
                 Ok(repeated) => {
-                    let bytes = repeated.replacement(content);
+                    let bytes = replacement_bytes(repeated, content);
                     if replacement_is_present(
                         repeat_snapshot.raw(),
                         repeated,
@@ -2008,6 +2048,37 @@ pub mod test_support {
         args
     }
 }
+
+pub(crate) fn validate_control_text(
+    module: &str,
+    start: usize,
+    text: &str,
+    eol: &str,
+) -> Result<(), ApplyPlanError> {
+    let diagnostics = unica_bsl_parser::parse_controlled(module)
+        .errors()
+        .iter()
+        .map(|error| validation_diagnostic(module, error))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|message| ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message))?;
+    if diagnostics.is_empty() {
+        return Ok(());
+    }
+    let line = if eol == "\r\n" {
+        LineEnding::CrLf
+    } else {
+        LineEnding::Lf
+    };
+    Err(syntax_refusal(
+        ApplyPlanErrorKind::BadValue,
+        "text makes the BSL module unparsable",
+        module,
+        &diagnostics,
+        SentText::locate(module, start..start + text.len(), text, line),
+    )
+    .at_path("ops[0].args.text"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::test_support::arguments;
@@ -2275,6 +2346,7 @@ mod tests {
             "Procedure Base()\n    Value = 1;\n    Value = 3; EndProcedure\n",
         ] {
             let operation = CodePlanOperation::Replace(CodeReplaceArgs {
+                if_rev: None,
                 at: unica_address::address::QualifiedAddress::parse(
                     "main:CommonModule.Sample.Method.Base.Body",
                 )

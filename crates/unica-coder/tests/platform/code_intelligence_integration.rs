@@ -62,14 +62,14 @@ mod medium_tests {
 
     /// Замеренные ответы анализатора, а не придуманные.
     ///
-    /// Фикстура снята с живого `bsl-analyzer 0.2.67`, доставленного из
+    /// Фикстура снята с живого `bsl-analyzer 0.4.8`, доставленного из
     /// `tools.lock.json` с проверенной sha256. Каждое утверждение здесь — факт
     /// замера: счёт берётся из поля анализатора, незавершённый индекс назван
     /// состоянием, происхождение ребра сохранено, неизвестный узел отказывает.
     #[test]
     fn the_call_graph_answer_is_read_as_the_analyzer_writes_it() {
         let payloads: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/bsl_analyzer/graph-0.2.67.json"
+            "../../../../tests/fixtures/bsl_analyzer/graph-0.4.8.json"
         ))
         .expect("измеренные ответы анализатора");
 
@@ -125,7 +125,7 @@ mod medium_tests {
     #[test]
     fn call_graph_distinguishes_a_recursive_call_from_a_capped_answer() {
         let payloads: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/bsl_analyzer/graph-0.2.67.json"
+            "../../../../tests/fixtures/bsl_analyzer/graph-0.4.8.json"
         ))
         .unwrap();
         let mut recursive = payloads["callers"].clone();
@@ -507,10 +507,8 @@ mod medium_tests {
                     ) {
                         Ok(()) => {}
                         Err(error)
-                            if matches!(
-                                error.kind(),
-                                std::io::ErrorKind::PermissionDenied
-                                    | std::io::ErrorKind::Unsupported
+                            if crate::infrastructure::test_fixtures::link_privilege_missing(
+                                &error,
                             ) =>
                         {
                             unica_process::test_support::skip_without_host_capability(
@@ -789,6 +787,14 @@ mod medium_tests {
         std::fs::write(&database, &database_bytes).unwrap();
         std::fs::write(&sidecar, "index entry ПолитикаУчетаСерий\n").unwrap();
         std::fs::write(&nested, "index entry ПолитикаУчетаСерий\n").unwrap();
+        // BSL-shaped cache entries pass the positive corpus pathspec; only
+        // the generated-directory exclusion can keep them out of the result.
+        for generated in [
+            source_root.join(".build/Module.bsl"),
+            source_root.join("Catalogs/.build/Module.bsl"),
+        ] {
+            std::fs::write(generated, "// ПолитикаУчетаСерий\n").unwrap();
+        }
         std::fs::write(&module, "// ПолитикаУчетаСерий\n").unwrap();
         assert!(std::process::Command::new("git")
             .args(["init", "--quiet"])
@@ -816,7 +822,11 @@ mod medium_tests {
         // One result is the whole budget here: the generated file would take it
         // and leave the module unreachable, so the assertion below states which
         // of the two the lexical role is allowed to spend it on.
-        let section = crate::infrastructure::analysis_composition::lexical_provider().search(
+        let section = GitGrepProvider::with_runner(
+            unica_process::runner::system_process_runner(),
+            crate::infrastructure::analysis_composition::source_bindings(),
+        )
+        .search(
             &SearchRequest {
                 query: "ПолитикаУчетаСерий".to_string(),
                 limit: 1,
@@ -835,7 +845,11 @@ mod medium_tests {
             !paths.iter().any(|path| path.contains(".build")),
             "the generated cache is outside the lexical corpus: {paths:?}"
         );
-        assert_eq!(paths, ["CommonModules/Продажи/Ext/Module.bsl"]);
+        assert_eq!(
+            paths,
+            ["CommonModules/Продажи/Ext/Module.bsl"],
+            "{section:#?}"
+        );
         assert!(
             section.diagnostics.is_empty(),
             "an excluded corpus reports nothing about it: {:?}",
@@ -1953,7 +1967,7 @@ mod medium_tests {
     #[test]
     fn the_call_graph_capability_answers_through_the_analyzer_channel() {
         let payloads: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/bsl_analyzer/graph-0.2.67.json"
+            "../../../../tests/fixtures/bsl_analyzer/graph-0.4.8.json"
         ))
         .expect("измеренные ответы анализатора");
         let client = FakeBslClient {

@@ -9,7 +9,9 @@
 
 /// The platform runtime: its job request.
 pub mod runtime {
+    pub use unica_adapter_v8_runner::progress::RunnerProgress;
     pub use unica_adapter_v8_runner::request::RuntimeJobRequest;
+    pub use unica_adapter_v8_runner::yaxunit::{yaxunit_argv, YaxunitScope};
 
     #[cfg(any(test, feature = "test-support"))]
     pub use unica_adapter_v8_runner::backend::CoordinationOnlyRunner;

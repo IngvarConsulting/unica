@@ -3,6 +3,7 @@
 pub mod candidate_lines;
 pub mod completion;
 pub mod coordinator;
+mod keyword_documentation;
 pub mod model;
 pub mod name_index;
 pub mod symbols;

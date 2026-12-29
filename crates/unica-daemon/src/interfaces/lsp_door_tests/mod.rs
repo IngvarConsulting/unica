@@ -6,7 +6,7 @@ use crate::infrastructure::daemon::server::actor_capacity_tests::{
     canonical_v13_service, LiveV5Daemon, V5Submission,
 };
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
@@ -254,8 +254,8 @@ fn lsp_lifecycle_declares_only_ready_capabilities_and_ends_with_exit() {
         "completion is served, so declared"
     );
     assert!(
-        capabilities.get("signatureHelpProvider").is_none(),
-        "signature help is not served yet, so it is not declared"
+        capabilities["signatureHelpProvider"]["triggerCharacters"] == json!(["(", ","]),
+        "signature help is declared for opening calls and argument separators"
     );
     assert_eq!(
         capabilities["experimental"]["unica"]["workspaces"],
@@ -275,7 +275,7 @@ fn lsp_lifecycle_declares_only_ready_capabilities_and_ends_with_exit() {
         INVALID_PARAMS
     );
     assert_eq!(
-        error_code(&editor.request("textDocument/signatureHelp", json!({}))),
+        error_code(&editor.request("textDocument/typeDefinition", json!({}))),
         METHOD_NOT_FOUND
     );
 
@@ -306,7 +306,7 @@ fn capabilities_follow_what_the_lsp_service_declares() {
         Arc::clone(&host) as Arc<dyn LspHost>,
     );
     let mut editor = Editor::start(&daemon);
-    let initialized = editor.initialize();
+    let initialized = editor.initialize_with_locale(Some("en-US"));
     assert_eq!(
         initialized["result"]["capabilities"],
         json!({
@@ -315,7 +315,8 @@ fn capabilities_follow_what_the_lsp_service_declares() {
             "hoverProvider": true,
             "definitionProvider": true,
             "referencesProvider": true,
-            "completionProvider": {"triggerCharacters": ["."], "resolveProvider": true},
+            "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]},
+            "completionProvider": {"triggerCharacters": [".", " ", "#"], "resolveProvider": true},
             "diagnosticProvider": {"interFileDependencies": true, "workspaceDiagnostics": false},
             "workspace": {"textDocumentContent": {"schemes": ["unica"]}},
             "experimental": {"unica": {"workspaces": [{"folder": "file:///work", "space": "w0"}]}},
@@ -363,7 +364,7 @@ fn capabilities_follow_what_the_lsp_service_declares() {
         json!({"kind": "full", "items": [{
             "range": {"start": {"line": 1, "character": 2}, "end": {"line": 1, "character": 2}},
             "severity": 2,
-            "code": "bsl.code.known",
+            "code": "UnusedLocalMethod",
             "source": "unica",
             "message": "Текст Unica",
         }]})
@@ -374,6 +375,14 @@ fn capabilities_follow_what_the_lsp_service_declares() {
     );
     let item = completion["result"]["items"][0].clone();
     assert_eq!(completion["result"]["isIncomplete"], true);
+    assert!(completion["result"]
+        .get("unicaUnfilteredItemCount")
+        .is_none());
+    let mut params = hover_params("file:///work/a.bsl");
+    params["unicaFilterPrefix"] = json!("Су");
+    let filtered = editor.request("textDocument/completion", params);
+    assert_eq!(filtered["result"]["unicaUnfilteredItemCount"], 2_500);
+
     assert_eq!(
         item,
         json!({
@@ -381,10 +390,46 @@ fn capabilities_follow_what_the_lsp_service_declares() {
             "data": {"unicaDocument": "file:///work/a.bsl", "method": "Сумма", "commonModule": null},
         })
     );
+    let alternate = completion["result"]["items"][1].clone();
+    assert_eq!(
+        alternate,
+        json!({
+            "label": "Свойство", "kind": 10, "sortText": "15свойство",
+            "textEdit": {
+                "newText": "Свойство",
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+            },
+            "data": {"unicaRecommendation": {
+                "group": 1, "reason": "Язык клиента Английский", "source": "clientLocale",
+            }},
+        })
+    );
+    assert_eq!(
+        editor.request("completionItem/resolve", alternate.clone())["result"],
+        alternate
+    );
     let resolved = editor.request("completionItem/resolve", item);
     assert_eq!(
         resolved["result"]["documentation"],
         json!({"kind": "plaintext", "value": "Описание."})
+    );
+    let signature = editor.request(
+        "textDocument/signatureHelp",
+        hover_params("file:///work/a.bsl"),
+    );
+    assert_eq!(
+        signature["result"],
+        json!({
+            "signatures": [
+                {"label": "Method(First)", "parameters": [{"label": "First"}]},
+                {
+                    "label": "Method(First, Second)",
+                    "parameters": [{"label": "First"}, {"label": "Second"}]
+                }
+            ],
+            "activeSignature": 1,
+            "activeParameter": 1
+        })
     );
     // An item this server did not give comes back as it was.
     let foreign = json!({"label": "Чужой", "kind": 1});
@@ -401,6 +446,46 @@ fn capabilities_follow_what_the_lsp_service_declares() {
         references["error"]["message"],
         "unica: lsp_answer_incomplete"
     );
+}
+
+#[test]
+fn completion_snippets_follow_the_editor_capability_and_preserve_exact_edits() {
+    let daemon =
+        LiveV5Daemon::start_with_lsp_host(canonical_v13_service(), Arc::new(HeldHost::default()));
+    for support in [Some(true), Some(false), None] {
+        let mut editor = Editor::start(&daemon);
+        let capabilities = support.map_or_else(|| json!({}), |value| json!({
+            "textDocument": { "completion": { "completionItem": { "snippetSupport": value } } }
+        }));
+        let initialized = editor.request("initialize", json!({
+            "capabilities": capabilities, "workspaceFolders": [{"uri": "file:///work", "name": "work"}]
+        }));
+        assert!(initialized.get("result").is_some());
+        editor.notify("initialized", json!({}));
+        let response = editor.request(
+            "textDocument/completion",
+            hover_params("file:///work/a.bsl"),
+        );
+        let items = response["result"]["items"].as_array().unwrap();
+        assert!(items
+            .iter()
+            .any(|item| item["kind"] == 2 && item.get("insertTextFormat").is_none()));
+        let snippet = items.iter().find(|item| item["kind"] == 15);
+        if support == Some(true) {
+            let item = snippet.unwrap();
+            assert_eq!(item["insertTextFormat"], 2);
+            assert_eq!(item["insertTextMode"], 1);
+            assert_eq!(
+                item["textEdit"],
+                json!({
+                    "range": {"start": {"line": 2, "character": 4}, "end": {"line": 2, "character": 6}},
+                    "newText": "Если ${1:Условие} Тогда\r\n\t\t$0\r\n\tКонецЕсли;"
+                })
+            );
+        } else {
+            assert!(snippet.is_none());
+        }
+    }
 }
 
 #[test]
@@ -434,7 +519,10 @@ fn every_workspace_folder_is_answered_with_its_space_or_a_failure_in_order() {
     );
     assert_eq!(
         content["result"],
-        json!({"text": "// unica://w0/main/CommonModule.A.Module"})
+        json!({
+            "text": "// unica://w0/main/CommonModule.A.Module",
+            "rev": "5df25f71343a19627da6c0b79e0636bfa474dc846e16b0a818a0d75917cc4099",
+        })
     );
     assert_eq!(
         error_code(&editor.request("workspace/textDocumentContent", json!({}))),
@@ -496,6 +584,7 @@ fn a_document_notification_the_daemon_would_refuse_keeps_the_session() {
 /// Служба продукта: папка редактора и вызов MCP той же рабочей области
 /// приходят к одному актору; буфер редактора виден в его ответах и не
 /// попадает на диск.
+/// rule: INV.SOURCE.CODE-REPLACE-TEXT-REVISION
 #[test]
 fn the_product_service_serves_an_editor_folder_over_the_mcp_workspace_actor() {
     let daemon = LiveV5Daemon::start_with_product_lsp(canonical_v13_service());
@@ -505,7 +594,18 @@ fn the_product_service_serves_an_editor_folder_over_the_mcp_workspace_actor() {
         .path()
         .join("src/CommonModules/Main/Ext/Module.bsl");
     std::fs::create_dir_all(module.parent().unwrap()).unwrap();
-    std::fs::write(&module, "Procedure Disk() EndProcedure\n").unwrap();
+    let registration = workspace.path().join("src/Configuration.xml");
+    let configuration = std::fs::read_to_string(&registration).unwrap().replace(
+        "</ChildObjects>",
+        "<CommonModule>Main</CommonModule></ChildObjects>",
+    );
+    std::fs::write(registration, configuration).unwrap();
+    std::fs::write(
+        workspace.path().join("src/CommonModules/Main.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonModule uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab"><Properties><Name>Main</Name></Properties></CommonModule></MetaDataObject>"#,
+    ).unwrap();
+    let disk = "Procedure Disk() EndProcedure\r\n";
+    std::fs::write(&module, format!("\u{feff}{disk}")).unwrap();
     let root = std::fs::canonicalize(workspace.path()).unwrap();
     let folder: String = url::Url::from_file_path(&root).unwrap().into();
     // The document is the module body, as MCP `view` and `resolve` name it.
@@ -526,6 +626,17 @@ fn the_product_service_serves_an_editor_folder_over_the_mcp_workspace_actor() {
         json!({"schemes": ["unica"]})
     );
     assert_eq!(capabilities["textDocumentSync"]["change"], 2);
+    assert_eq!(
+        capabilities["semanticTokensProvider"],
+        json!({
+            "legend": {
+                "tokenTypes": ["namespace", "type", "parameter", "variable", "property", "method",
+                    "keyword", "modifier", "comment", "string", "number"],
+                "tokenModifiers": ["declaration"],
+            },
+            "full": true,
+        })
+    );
     mcp_view(&daemon, &owner, &view_request(workspace.path()));
     assert_eq!(
         daemon.live_workspace_actors(),
@@ -537,12 +648,27 @@ fn the_product_service_serves_an_editor_folder_over_the_mcp_workspace_actor() {
         editor.request(
             "workspace/textDocumentContent",
             json!({"uri": "unica://work/main/CommonModule.Main.Body"}),
-        )["result"]["text"]
+        )["result"]
             .clone()
     };
+    let body = InvocationRequest::new(
+        ToolIdentity::View,
+        json!({"at":"main:CommonModule.Main.Body"}),
+        root.to_string_lossy(),
+        7_000,
+    )
+    .unwrap();
+    let V5Submission::Direct(read) = daemon.submit(&owner, &body) else {
+        panic!("a warm Body view replies inline");
+    };
+    assert!(read.ok, "{read:?}");
+    assert_eq!(read.source_text.as_deref(), Some(disk));
+    let saved = content(&mut editor);
+    assert_eq!(saved["text"], disk);
+    assert_eq!(saved["rev"], json!(read.rev));
     assert_eq!(
-        content(&mut editor),
-        json!("Procedure Disk() EndProcedure\n")
+        saved["rev"],
+        unica_source_contract::read::module_text_revision(disk.as_bytes())
     );
     editor.notify(
         "textDocument/didOpen",
@@ -551,13 +677,43 @@ fn the_product_service_serves_an_editor_folder_over_the_mcp_workspace_actor() {
             "text": "Procedure Buffer() EndProcedure\n",
         }}),
     );
+    let open = content(&mut editor);
+    assert_eq!(open["text"], "Procedure Buffer() EndProcedure\n");
+    assert_eq!(capabilities["documentSymbolProvider"], true);
+    let symbols = editor.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument":{"uri":module_uri}}),
+    );
     assert_eq!(
-        content(&mut editor),
-        json!("Procedure Buffer() EndProcedure\n")
+        symbols["result"],
+        json!([{
+            "name":"Buffer", "kind":6,
+            "selectionRange":{"start":{"line":0,"character":10},"end":{"line":0,"character":16}},
+            "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":31}}
+        }])
+    );
+    let semantic = editor.request(
+        "textDocument/semanticTokens/full",
+        json!({
+            "textDocument": {"uri": module_uri},
+        }),
+    );
+    assert_eq!(
+        semantic["result"],
+        json!({
+            "data": [0, 0, 9, 6, 0, 0, 10, 6, 5, 1, 0, 9, 12, 6, 0],
+        })
+    );
+    assert_ne!(open["rev"], saved["rev"]);
+    assert_eq!(
+        open["rev"],
+        unica_source_contract::read::module_text_revision(
+            "Procedure Buffer() EndProcedure\n".as_bytes()
+        )
     );
     assert_eq!(
         std::fs::read_to_string(&module).unwrap(),
-        "Procedure Disk() EndProcedure\n"
+        format!("\u{feff}{disk}")
     );
     let foreign = editor.request(
         "workspace/textDocumentContent",
@@ -587,13 +743,131 @@ fn the_product_service_serves_an_editor_folder_over_the_mcp_workspace_actor() {
         }}),
     );
     assert_eq!(
-        content(&mut editor),
-        json!(
-            "Procedure Reopened() EndProcedure
-"
-        )
+        content(&mut editor)["text"],
+        "Procedure Reopened() EndProcedure\n"
     );
+    editor.notify("textDocument/didChange", json!({
+        "textDocument":{"uri":module_uri,"version":4},
+        "contentChanges":[{"text":"#Region Api\nProcedure Run(Arg) Export\nEndProcedure\n#EndRegion"}]
+    }));
+    let outline = editor.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument":{"uri":module_uri}}),
+    );
+    let method = &outline["result"][0]["children"][0];
+    assert_eq!(method["name"], "Run");
+    assert_eq!(method["detail"], "Экспорт");
+    assert_eq!(method["children"][0]["name"], "Arg");
     assert!(!editor.lost.load(Ordering::Acquire));
+}
+
+/// rule: INV.LSP.NO-WRITES
+/// rule: INV.SOURCE.CODE-REPLACE-TEXT-REVISION
+#[test]
+fn medium_lsp_opens_empty_logical_modules_and_reads_the_first_mcp_write() {
+    let daemon = LiveV5Daemon::start_with_product_lsp(canonical_v13_service());
+    let owner = daemon.owner();
+    let workspace = catalog_workspace();
+    let root = std::fs::canonicalize(workspace.path()).unwrap();
+    let source = root.join("src");
+    let session_file = source.join("Ext/SessionModule.bsl");
+    let unreadable = source.join("Catalogs/Items/Ext/ObjectModule.bsl");
+    std::fs::create_dir_all(unreadable.parent().unwrap()).unwrap();
+    std::fs::write(unreadable, [0xff]).unwrap();
+    let before = unica_workspace::test_support::tree_snapshot(&source);
+
+    let mut editor = Editor::start(&daemon);
+    let initialized = editor.request(
+        "initialize",
+        json!({"workspaceFolders":[{"uri":url::Url::from_file_path(&root).unwrap(),"name":"Work"}]}),
+    );
+    let space = initialized["result"]["capabilities"]["experimental"]["unica"]["workspaces"][0]
+        ["space"]
+        .as_str()
+        .expect("the workspace is admitted");
+    let content = |editor: &mut Editor, body| {
+        editor.request(
+            "workspace/textDocumentContent",
+            json!({"uri":format!("unica://{space}/{body}")}),
+        )
+    };
+    let mcp = |tool, args| {
+        let request = InvocationRequest::new(tool, args, root.to_string_lossy(), 7_000).unwrap();
+        let V5Submission::Direct(response) = daemon.submit(&owner, &request) else {
+            panic!("a source-only invocation answers directly");
+        };
+        assert!(response.ok, "{response:?}");
+        response
+    };
+
+    let body = "main:Module.Session.Body";
+    let empty_rev = unica_source_contract::read::module_text_revision(b"");
+    let viewed = mcp(ToolIdentity::View, json!({"at":body}));
+    assert_eq!(viewed.source_text.as_deref(), Some(""));
+    assert_eq!(viewed.rev.as_ref(), Some(&empty_rev));
+    for module in [
+        "main/Module.Session.Body",
+        "main/Catalog.Items.Module.Manager.Body",
+    ] {
+        let reply = content(&mut editor, module);
+        assert_eq!(
+            reply["result"],
+            json!({"text":"","rev":empty_rev}),
+            "{reply}"
+        );
+    }
+    for invalid in [
+        "main/Module.Session",
+        "main/Catalog.Ghost.Module.Manager.Body",
+        "main/Catalog.Items.Module.Session.Body",
+        "other/Module.Session.Body",
+    ] {
+        assert_eq!(
+            content(&mut editor, invalid)["error"]["message"],
+            "unica: lsp_document_unknown"
+        );
+    }
+    assert_eq!(
+        content(&mut editor, "main/Catalog.Items.Module.Object.Body")["error"]["message"],
+        "unica: lsp_unavailable"
+    );
+    assert_eq!(
+        unica_workspace::test_support::tree_snapshot(&source),
+        before
+    );
+
+    let text = "Procedure SessionBody()\nEndProcedure\n";
+    let planned = mcp(
+        ToolIdentity::Apply,
+        json!({"at":body,"ops":[{"op":"code.replace","args":{"text":text,"ifRev":empty_rev}}]}),
+    )
+    .data
+    .unwrap();
+    assert_eq!(planned["mode"], "preview");
+    mcp(
+        ToolIdentity::Diff,
+        json!({"executionToken":planned["executionToken"]}),
+    );
+    assert!(!session_file.exists());
+    assert_eq!(
+        unica_workspace::test_support::tree_snapshot(&source),
+        before
+    );
+    let published = mcp(
+        ToolIdentity::Apply,
+        json!({"executionToken":planned["executionToken"]}),
+    );
+    let published = published.data.unwrap();
+    assert_eq!(published["mode"], "published");
+    assert_eq!(published["planHash"], planned["planHash"]);
+
+    let saved = std::fs::read_to_string(&session_file).unwrap();
+    assert_eq!(saved.trim_start_matches('\u{feff}'), text);
+    let saved_rev = unica_source_contract::read::module_text_revision(saved.as_bytes());
+    assert_eq!(
+        content(&mut editor, "main/Module.Session.Body")["result"],
+        json!({"text":text,"rev":saved_rev}),
+    );
 }
 
 #[test]
@@ -700,6 +974,91 @@ fn medium_an_lsp_hover_stream_does_not_delay_a_parallel_mcp_call() {
     });
 }
 
+/// A completes its daemon call before cancellation, but cannot remove pending
+/// until B has reused its public id and reached the same completion boundary.
+#[test]
+fn medium_a_late_cancelled_worker_cannot_remove_a_reused_public_request_id() {
+    let host = Arc::new(HeldHost::default());
+    let daemon =
+        LiveV5Daemon::start_with_lsp_host(canonical_v13_service(), host as Arc<dyn LspHost>);
+    let (entered, entering) = mpsc::channel();
+    let (finished, finishing) = mpsc::channel();
+    let (release_a, gate_a) = mpsc::channel();
+    let (release_b, gate_b) = mpsc::channel();
+    let gates = Mutex::new(HashMap::from([(1, gate_a), (2, gate_b)]));
+    let hook: WorkerHook = Arc::new(move |ticket, stage| {
+        if stage == WorkerStage::BeforePendingRemoval {
+            let gate = gates.lock().unwrap().remove(&ticket);
+            if let Some(gate) = gate {
+                let _ = entered.send(ticket);
+                // Closing the guard also releases a worker after an assertion.
+                let _ = gate.recv();
+            }
+        } else {
+            let _ = finished.send(ticket);
+        }
+    });
+    let mut editor = Editor::start_with_worker_hook(&daemon, Some(hook));
+    // Declared after Editor: gates open before its Drop joins the frontend.
+    let mut release_a = ReleaseOnDrop(Some(release_a));
+    let mut release_b = ReleaseOnDrop(Some(release_b));
+    editor.initialize();
+    let id = json!(7);
+    let send = |editor: &Editor, id: Value, uri: &str| {
+        editor.send(json!({
+            "jsonrpc":"2.0", "id":id, "method":"workspace/textDocumentContent", "params":{"uri":uri}
+        }))
+    };
+    send(&editor, id.clone(), "unica://old-A");
+    assert_eq!(entering.recv_timeout(WAIT).unwrap(), 1);
+    editor.notify("$/cancelRequest", json!({"id":id}));
+    assert_eq!(error_code(&editor.response(&id)), REQUEST_CANCELLED);
+    send(&editor, id.clone(), "unica://new-B");
+    assert_eq!(entering.recv_timeout(WAIT).unwrap(), 2);
+    send(&editor, json!(8), "unica://neighbor-C");
+    assert_eq!(
+        editor.response(&json!(8))["result"]["text"],
+        "// unica://neighbor-C"
+    );
+    release_a.release();
+    while finishing.recv_timeout(WAIT).unwrap() != 1 {}
+    assert!(
+        editor.try_response(&id).is_none(),
+        "late A must not answer for B"
+    );
+    release_b.release();
+    while finishing.recv_timeout(WAIT).unwrap() != 2 {}
+    assert_eq!(editor.response(&id)["result"]["text"], "// unica://new-B");
+    assert!(
+        editor.try_response(&id).is_none(),
+        "B gets exactly one response"
+    );
+    // A late cancel without pending does not prohibit legal reuse.
+    editor.notify("$/cancelRequest", json!({"id":id}));
+    send(&editor, id.clone(), "unica://reused-D");
+    assert_eq!(
+        editor.response(&id)["result"]["text"],
+        "// unica://reused-D"
+    );
+}
+
+/// rule: INV.LSP.ERROR-CODES
+#[test]
+fn a_timed_out_lsp_request_returns_the_terminal_deadline_code() {
+    let host = Arc::new(HeldHost::default());
+    let daemon = LiveV5Daemon::start_with_lsp_host(canonical_v13_service(), host.clone());
+    let mut editor = Editor::start(&daemon);
+    editor.initialize();
+
+    let id = editor.send_request("textDocument/hover", hover_params("file:///work/a.bsl"));
+    wait_until(|| host.started.load(Ordering::Acquire) == 1);
+    let reply = editor.response(&id);
+    assert_eq!(
+        reply["error"],
+        json!({"code": 10007, "message": "unica: lsp_deadline_exceeded"})
+    );
+}
+
 /// Устаревший запрос отменяется и его результат не выдаётся.
 #[test]
 fn a_stale_lsp_request_is_cancelled_and_its_answer_withheld() {
@@ -751,7 +1110,7 @@ fn a_vanished_lsp_client_leaves_the_daemon_and_mcp_serving() {
     let deadline = || Instant::now() + WAIT;
     let mut anchor = owner.connect_peer_before(deadline()).unwrap();
     let (session, _) = anchor
-        .lsp_open_before(vec![], false, deadline())
+        .lsp_open_before(vec![], false, None, deadline())
         .expect("open an LSP session");
     let in_flight = {
         let mut peer = owner.connect_peer_before(deadline()).unwrap();
@@ -847,6 +1206,9 @@ impl LspHost for HeldHost {
                 references: true,
                 diagnostics: true,
                 completion: true,
+                signature_help: true,
+                document_symbol: false,
+                semantic_tokens: false,
                 text_document_content: true,
             },
             workspaces: folders
@@ -883,9 +1245,8 @@ impl LspHost for HeldHost {
     fn call(&self, _: &V5LspSessionId, call: V5LspCall, context: &LspCallContext) -> V5LspOutcome {
         match call {
             V5LspCall::TextDocumentContent { uri } => {
-                return V5LspOutcome::Text {
-                    text: format!("// {uri}"),
-                };
+                let text = format!("// {uri}");
+                return V5LspOutcome::Text { text };
             }
             V5LspCall::Definition { uri, position } => {
                 return V5LspOutcome::Locations {
@@ -912,33 +1273,138 @@ impl LspHost for HeldHost {
                     items: vec![V5LspDiagnostic {
                         range: V5LspRange { start, end: start },
                         severity: V5LspSeverity::Warning,
-                        code: "bsl.code.known".into(),
+                        code: "UnusedLocalMethod".into(),
                         message: "Текст Unica".into(),
                         reasons: Vec::new(),
                     }],
                 };
             }
-            V5LspCall::Completion { uri, .. } => {
-                return V5LspOutcome::CompletionList {
-                    incomplete: true,
-                    items: vec![V5LspCompletionItem {
-                        label: "Сумма".into(),
-                        kind: V5LspCompletionKind::Method,
-                        sort_text: "0сумма".into(),
+            V5LspCall::Completion {
+                uri,
+                locale,
+                filter_prefix,
+                ..
+            } => {
+                use unica_lsp_contract::protocol::{
+                    V5LspCompletionRecommendation, V5LspLocale, V5LspTextEdit,
+                };
+                let mut items = vec![V5LspCompletionItem {
+                    filter_text: None,
+                    label: "Сумма".into(),
+                    kind: V5LspCompletionKind::Method,
+                    sort_text: "0сумма".into(),
+                    recommendation: None,
+                    detail: None,
+                    documentation: None,
+                    text_edit: None,
+                    data: Some(V5LspCompletionData {
+                        platform_owner: None,
+                        applied_owner: None,
+                        uri,
+                        method: "Сумма".into(),
+                        common_module: None,
+                    }),
+                }];
+                if locale == Some(V5LspLocale::En) {
+                    items.push(V5LspCompletionItem {
+                        filter_text: None,
+                        label: "Свойство".into(),
+                        kind: V5LspCompletionKind::Property,
+                        sort_text: "15свойство".into(),
+                        recommendation: Some(V5LspCompletionRecommendation {
+                            group: 1,
+                            reason: "Язык клиента Английский".into(),
+                            source: Some("clientLocale".into()),
+                        }),
                         detail: None,
                         documentation: None,
-                        text_edit: None,
-                        data: Some(V5LspCompletionData {
-                            uri,
-                            method: "Сумма".into(),
-                            common_module: None,
+                        text_edit: Some(V5LspTextEdit {
+                            range: V5LspRange {
+                                start: V5LspPosition {
+                                    line: 0,
+                                    character: 0,
+                                },
+                                end: V5LspPosition {
+                                    line: 0,
+                                    character: 1,
+                                },
+                            },
+                            new_text: "Свойство".into(),
+                            snippet_text: None,
                         }),
-                    }],
+                        data: None,
+                    });
+                }
+                items.push(V5LspCompletionItem {
+                    label: "Если".into(),
+                    kind: V5LspCompletionKind::Snippet,
+                    sort_text: "9если".into(),
+                    filter_text: None,
+                    recommendation: None,
+                    detail: None,
+                    documentation: None,
+                    text_edit: Some(V5LspTextEdit {
+                        range: V5LspRange {
+                            start: V5LspPosition {
+                                line: 2,
+                                character: 4,
+                            },
+                            end: V5LspPosition {
+                                line: 2,
+                                character: 6,
+                            },
+                        },
+                        new_text: "Если ${1:Условие} Тогда\r\n\t\t$0\r\n\tКонецЕсли;".into(),
+                        snippet_text: None,
+                    }),
+                    data: None,
+                });
+                return V5LspOutcome::CompletionList {
+                    incomplete: true,
+                    unfiltered_item_count: filter_prefix
+                        .as_deref()
+                        .filter(|prefix| *prefix == "Су")
+                        .map(|_| 2_500),
+                    items,
+                };
+            }
+            V5LspCall::SignatureHelp { .. } => {
+                let parameter =
+                    |label: &str| unica_lsp_contract::protocol::V5LspSignatureParameter {
+                        label: label.into(),
+                        documentation: None,
+                    };
+                return V5LspOutcome::SignatureHelp {
+                    signature: Some(unica_lsp_contract::protocol::V5LspSignature {
+                        signatures: vec![
+                            unica_lsp_contract::protocol::V5LspSignatureInformation {
+                                label: "Method(First)".into(),
+                                parameters: vec![parameter("First")],
+                            },
+                            unica_lsp_contract::protocol::V5LspSignatureInformation {
+                                label: "Method(First, Second)".into(),
+                                parameters: vec![parameter("First"), parameter("Second")],
+                            },
+                        ],
+                        active_signature: 1,
+                        active_parameter: 1,
+                    }),
                 };
             }
             V5LspCall::CompletionResolve { mut item } => {
                 item.documentation = Some("Описание.".into());
                 return V5LspOutcome::CompletionItem { item };
+            }
+            V5LspCall::DocumentSymbol { .. } => {
+                return V5LspOutcome::DocumentSymbols { symbols: vec![] }
+            }
+            V5LspCall::SemanticTokens { .. } => {
+                return V5LspOutcome::SemanticTokens { data: vec![] }
+            }
+            V5LspCall::ExpressionCompletion { .. } | V5LspCall::ExpressionHover { .. } => {
+                return V5LspOutcome::Failed {
+                    failure: V5LspFailure::NotSupported,
+                };
             }
             V5LspCall::Hover { .. } => {}
         }
@@ -960,6 +1426,7 @@ impl LspHost for HeldHost {
         self.answered.fetch_add(1, Ordering::AcqRel);
         V5LspOutcome::Hover {
             contents: Some("answer".into()),
+            range: None,
         }
     }
 
@@ -987,6 +1454,10 @@ struct Editor {
 
 impl Editor {
     fn start(daemon: &LiveV5Daemon) -> Self {
+        Self::start_with_worker_hook(daemon, None)
+    }
+
+    fn start_with_worker_hook(daemon: &LiveV5Daemon, worker_hook: Option<WorkerHook>) -> Self {
         let (input, receiver) = mpsc::channel();
         let output = Arc::new((Mutex::new(EditorOutput::default()), Condvar::new()));
         let client = Arc::new(V5DaemonClient::from(daemon.owner()));
@@ -997,15 +1468,14 @@ impl Editor {
             Arc::new(move || lost.store(true, Ordering::Release))
         };
         let thread = thread::spawn(move || {
-            serve(
-                BufReader::new(ChannelReader {
-                    receiver,
-                    pending: Cursor::new(Vec::new()),
-                }),
-                writer,
-                client,
-                session_lost,
-            )
+            let input = BufReader::new(ChannelReader {
+                receiver,
+                pending: Cursor::new(Vec::new()),
+            });
+            match worker_hook {
+                Some(hook) => serve_with_worker_hook(input, writer, client, session_lost, hook),
+                None => serve(input, writer, client, session_lost),
+            }
         });
         Self {
             input: Some(input),
@@ -1018,9 +1488,14 @@ impl Editor {
     }
 
     fn initialize(&mut self) -> Value {
+        self.initialize_with_locale(None)
+    }
+
+    fn initialize_with_locale(&mut self, locale: Option<&str>) -> Value {
         let initialized = self.request(
             "initialize",
             json!({
+                "locale": locale,
                 "processId": null,
                 "capabilities": {},
                 "workspaceFolders": [{"uri": "file:///work", "name": "work"}],

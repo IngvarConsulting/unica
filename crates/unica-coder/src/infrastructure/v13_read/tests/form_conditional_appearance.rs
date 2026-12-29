@@ -26,8 +26,8 @@ fn read(fixture: &RealReaderFixture, at: &str) -> Value {
 fn fact(node: &Value, key: &str) -> Value {
     let value = node["props"][key].clone();
     assert!(
-        value.is_array() || value.is_object(),
-        "{key}: a fact is nested JSON"
+        value.is_array() || value.is_object() || value.is_string(),
+        "{key}: a fact has its structured or text value"
     );
     value
 }
@@ -68,7 +68,7 @@ fn form_conditional_appearance_reaches_public_view_with_all_typed_facts_without_
         fact(&rule, "appearance"),
         json!([
             {"type":"SettingsParameterValue","parameter":"ЦветТекста","value":{"type":"Color","value":"win:DisabledText"}},
-            {"type":"SettingsParameterValue","parameter":"Текст","value":{"kind":"localizedString","values":[{"language":"ru","content":"Все контрагенты"}]}}
+            {"type":"SettingsParameterValue","parameter":"Текст","value":"ru = 'Все контрагенты'"}
         ])
     );
     assert!(rule
@@ -286,11 +286,8 @@ fn form_conditional_appearance_keeps_localized_text_segments_and_empty_strings()
     );
     assert_eq!(appearance[0]["value"]["value"], "win:DisabledText");
     assert_eq!(
-        appearance[1]["value"]["values"],
-        json!([
-            {"language":"ru","content":"Все контрагенты & партнёры"},
-            {"language":"en","content":""}
-        ])
+        appearance[1]["value"],
+        "ru = 'Все контрагенты & партнёры'; en = ''"
     );
     let fixture = appearance_fixture(&XML.replace(
         "xsi:type=\"v8ui:Color\">win:DisabledText",
@@ -390,10 +387,7 @@ fn form_conditional_appearance_reads_platform_value_kinds_and_rule_presentation(
             .is_none_or(|v| v.as_array().unwrap().is_empty()),
         "the rule has no limits"
     );
-    assert_eq!(
-        fact(&rule, "presentation"),
-        json!({"kind":"localizedString","values":[{"language":"ru","content":"Закрытые серым"}]})
-    );
+    assert_eq!(fact(&rule, "presentation"), "ru = 'Закрытые серым'");
     assert_eq!(
         fact(&rule, "filter"),
         json!([
@@ -450,6 +444,66 @@ fn form_conditional_appearance_reads_platform_value_kinds_and_rule_presentation(
         assert!(
             rule["props"].get("filter").is_some(),
             "{field}: the filter stays"
+        );
+    }
+}
+
+#[test]
+fn form_conditional_appearance_requires_a_non_nil_form() {
+    let xml = XML
+        .replace("xmlns:xsi=", "xmlns:instance=")
+        .replace("xsi:type=", "instance:type=");
+    for nil in ["true", "1", "invalid", "&#160;0"] {
+        let fixture = appearance_fixture(&xml.replacen(
+            "<Form ",
+            &format!(r#"<Form instance:nil="{nil}" "#),
+            1,
+        ));
+        let owner = read(&fixture, FORM);
+        assert!(
+            owner["limits"]
+                .as_array()
+                .is_some_and(|limits| limits.iter().any(|limit| {
+                    limit.as_str().is_some_and(|reason| {
+                        reason.contains("xsi:nil") && reason.contains("ConditionalAppearance")
+                    })
+                })),
+            "{nil}: {owner}"
+        );
+        assert!(!owner["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|branch| branch["at"] == format!("{FORM}.Setting")));
+        for suffix in [
+            "Setting",
+            "Setting.ConditionalAppearance",
+            "Setting.ConditionalAppearance.Item",
+            "Setting.ConditionalAppearance.Item.Rule1",
+        ] {
+            let at = format!("{FORM}.{suffix}");
+            let result = fixture.view_service().view(ViewRequest::new(&at).unwrap());
+            assert!(!result.ok && result.data.is_none(), "{nil}: {at}");
+            assert_eq!(super::refusal_codes(&result), ["not_found"], "{nil}: {at}");
+        }
+        assert_eq!(
+            read(&fixture, &format!("{FORM}.Metadata"))["kind"],
+            "Metadata"
+        );
+    }
+
+    for attrs in [
+        r#"instance:nil=" &#9;false&#13;""#,
+        r#"instance:nil="0""#,
+        r#"xmlns:other="urn:other" other:nil="true""#,
+    ] {
+        let fixture = appearance_fixture(&xml.replacen("<Form ", &format!("<Form {attrs} "), 1));
+        assert!(read(&fixture, FORM).get("limits").is_none(), "{attrs}");
+        let rule = read(&fixture, &format!("{SETTING}.Item.Rule1"));
+        assert_eq!(
+            fact(&rule, "appearance")[0]["value"]["value"],
+            "win:DisabledText",
+            "{attrs}"
         );
     }
 }

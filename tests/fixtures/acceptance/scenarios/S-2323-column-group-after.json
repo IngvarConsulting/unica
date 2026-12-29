@@ -8,7 +8,7 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Document.Order.Form.Main.Item.Rows.Item.Group"
+        "at": "main:Document.Order.Form.Main.Item.Group"
       },
       "expect": [
         "ok"
@@ -62,7 +62,7 @@
     {
       "tool": "unica.apply",
       "args": {
-        "at": "main:Document.Order.Form.Main.Item.Rows.Item.Group",
+        "at": "main:Document.Order.Form.Main.Item.Group",
         "ops": [
           {
             "op": "item.add",
@@ -186,7 +186,7 @@
     {
       "tool": "unica.view",
       "args": {
-        "at": "main:Document.Order.Form.Main.Item.Rows.Item.AddedField"
+        "at": "main:Document.Order.Form.Main.Item.AddedField"
       },
       "expect": [
         "ok"
@@ -194,7 +194,7 @@
       "assertions": [
         {
           "pointer": "/data/at",
-          "eq": "main:Document.Order.Form.Main.Item.Rows.Item.AddedField"
+          "eq": "main:Document.Order.Form.Main.Item.AddedField"
         },
         {
           "pointer": "/data/props/tag",

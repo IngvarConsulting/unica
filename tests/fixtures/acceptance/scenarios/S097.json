@@ -1,6 +1,6 @@
 {
   "area": "Реквизиты и состав",
-  "task": "Превью повторяем: два одинаковых превью дают один план",
+  "task": "Сравнить планы двух одинаковых запросов на добавление реквизита",
   "wire": [
     {
       "tool": "unica.apply",
@@ -30,7 +30,26 @@
       },
       "expect": [
         "ok"
-      ]
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/operationCount",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "plan": {
+          "pointer": "/data/planHash"
+        }
+      }
     },
     {
       "tool": "unica.apply",
@@ -60,6 +79,24 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/operationCount",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/planHash",
+          "eq": "$capture.plan"
+        }
       ]
     }
   ],

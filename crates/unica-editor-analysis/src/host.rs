@@ -76,6 +76,16 @@ pub trait LspModuleReads: Send + Sync {
     ) -> Result<Box<dyn ModuleSourceRead>, V5LspFailure>;
     /// Чтение сохранённых файлов набора, без буферов какой-либо сессии.
     fn saved(&self, source_set: &str) -> Result<Box<dyn ModuleSourceRead>, V5LspFailure>;
+
+    /// Чтение документа после того, как обычное чтение не нашло его файл.
+    /// Пустой текст допустим только для существующего логического модуля.
+    fn read_missing_document(
+        &self,
+        source_set: &str,
+        module: &ModuleDocument,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+    ) -> Result<String, V5LspFailure>;
 }
 
 /// Папка редактора, допущенная как рабочая область. Вызывающий держит актора,
@@ -87,6 +97,8 @@ pub struct AdmittedWorkspace {
     pub symbols: Arc<dyn LspSymbols>,
     pub diagnostics: Arc<dyn LspDiagnostics>,
     pub completion: Arc<dyn LspCompletion>,
+    pub declaration_revision: Option<[u8; 32]>,
+    pub source_roots_revision: [u8; 32],
 }
 
 /// Допуск папки редактора. Реализует продукт: у папки и у `workspace_hint`
@@ -94,6 +106,21 @@ pub struct AdmittedWorkspace {
 pub trait LspWorkspaces: Send + Sync + 'static {
     /// `None` — папка не открывается как рабочая область Unica.
     fn admit(&self, folder: &Path, deadline: Instant) -> Option<AdmittedWorkspace>;
+
+    fn declaration_file(&self, folder: &Path) -> PathBuf {
+        folder.join("v8project.yaml")
+    }
+
+    fn declaration_revision(
+        &self,
+        _folder: &Path,
+        _deadline: Instant,
+    ) -> Result<Option<[u8; 32]>, V5LspFailure> {
+        Ok(None)
+    }
+
+    /// Queues cleanup of resident diagnostic processes whose declaration changed.
+    fn refresh_diagnostic_sessions(&self, _folder: &Path) {}
 
     /// Сессия открылась с этой допущенной папкой.
     fn session_opened(&self, _folder: &Path) {}
@@ -116,8 +143,6 @@ struct Session {
     /// Preparations of this session's spaces still under way, by space: a
     /// space whose analyzer builds its database answers `warming`.
     warming: Warming,
-    /// Stops this session's preparations when it closes.
-    preparation: CancellationToken,
 }
 
 type Warming = Arc<Mutex<BTreeMap<String, usize>>>;
@@ -130,6 +155,10 @@ struct AdmittedSpace {
     symbols: Arc<dyn LspSymbols>,
     diagnostics: Arc<dyn LspDiagnostics>,
     completion: Arc<dyn LspCompletion>,
+    declaration_revision: Option<[u8; 32]>,
+    source_roots_revision: [u8; 32],
+    preparation: CancellationToken,
+    preparation_round: u64,
 }
 
 impl UnicaLspHost {
@@ -182,7 +211,6 @@ impl LspHost for UnicaLspHost {
             .collect();
         let documents = LspDocuments::new(session.as_str(), layouts);
         let warming = Warming::default();
-        let preparation = CancellationToken::new();
         let mut spaces = BTreeMap::new();
         let mut workspaces = Vec::with_capacity(folders.len());
         for (folder, admitted) in folders.iter().zip(admitted) {
@@ -191,7 +219,7 @@ impl LspHost for UnicaLspHost {
             });
             match named {
                 Some((name, space)) => {
-                    prepare_analysis(&name, &space, &client, &warming, &preparation);
+                    prepare_analysis(&name, &space, &client, &warming);
                     workspaces.push(V5LspWorkspaceSpace::opened(&folder.uri, &name));
                     // A space the session already has is counted once: its
                     // close counts each space of the session once.
@@ -213,7 +241,6 @@ impl LspHost for UnicaLspHost {
                 spaces,
                 client,
                 warming,
-                preparation,
             })),
         );
         Ok(V5LspOpening {
@@ -224,6 +251,9 @@ impl LspHost for UnicaLspHost {
                 references: true,
                 diagnostics: true,
                 completion: true,
+                signature_help: true,
+                document_symbol: true,
+                semantic_tokens: true,
                 text_document_content: true,
             },
             workspaces,
@@ -238,17 +268,37 @@ impl LspHost for UnicaLspHost {
     ) -> Result<(), V5LspFailure> {
         let session = self.session(session)?;
         let mut session = write(&session);
+        if let V5LspNotification::ProjectDeclarationChanged { uri } = notification {
+            if let Some(path) = folder_path(&uri) {
+                let spaces = session
+                    .spaces
+                    .iter()
+                    .filter(|(_, space)| {
+                        workspaces_declaration_matches(
+                            self.workspaces.as_ref(),
+                            &space.folder,
+                            &path,
+                        )
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect::<Vec<_>>();
+                for space in spaces {
+                    session.current_actor(self.workspaces.as_ref(), &space, deadline)?;
+                }
+            }
+            return Ok(());
+        }
         let uri = notification.document_uri().to_owned();
+        let Some(space) = session.space_of(&uri) else {
+            return Ok(());
+        };
+        let actor = session.current_actor(self.workspaces.as_ref(), &space, deadline);
         let Ok(location) = session.documents.locate(&uri) else {
             // Not a module of this connection: the editor may open anything,
             // the service keeps only modules.
             return Ok(());
         };
-        let actor = match session.current_actor(
-            self.workspaces.as_ref(),
-            &location.document.space,
-            deadline,
-        ) {
+        let actor = match actor {
             Ok(actor) => actor,
             Err(failure) => {
                 // Without its actor the session cannot keep the editor's
@@ -272,6 +322,7 @@ impl LspHost for UnicaLspHost {
         let overlay = actor.documents();
         let documents = &mut session.documents;
         let applied = match notification {
+            V5LspNotification::ProjectDeclarationChanged { .. } => unreachable!(),
             V5LspNotification::DidOpen { version, text, .. } => {
                 documents.open(overlay, &uri, version, text).map(drop)
             }
@@ -328,7 +379,7 @@ impl LspHost for UnicaLspHost {
             .document_uri()
             .and_then(|uri| read(&session).space_of(uri));
         if let Some(space) = space {
-            if !read(&session).is_current(&space) {
+            if !read(&session).is_current(self.workspaces.as_ref(), &space, context.deadline()) {
                 if let Err(failure) = write(&session).current_actor(
                     self.workspaces.as_ref(),
                     &space,
@@ -341,23 +392,101 @@ impl LspHost for UnicaLspHost {
         if context.is_cancelled() {
             return V5LspOutcome::Cancelled {};
         }
+        if let V5LspCall::Hover { uri, position } = &call {
+            match hover_at(&session, uri, *position, None, context) {
+                Ok(Some(answer)) => return answer,
+                Ok(None) => {}
+                Err(failure) => return failed(failure),
+            }
+        }
         if let Some(operation) = symbol_operation(&call) {
             return symbol_answer(&session, &call, operation, context).unwrap_or_else(failed);
         }
         if let V5LspCall::Diagnostic { uri } = &call {
-            return diagnostic_answer(&self.analysis, &session, uri, context)
-                .unwrap_or_else(failed);
+            return diagnostic_answer(
+                self.workspaces.as_ref(),
+                &self.analysis,
+                &session,
+                uri,
+                context,
+            )
+            .unwrap_or_else(failed);
         }
         match call {
-            V5LspCall::Completion { uri, position } => {
-                completion_answer(&session, &uri, position, context).unwrap_or_else(failed)
+            V5LspCall::Completion {
+                uri,
+                position,
+                locale,
+                filter_prefix,
+            } => completion_at(
+                &session,
+                &uri,
+                position,
+                locale,
+                None,
+                filter_prefix.as_deref(),
+                context,
+            )
+            .unwrap_or_else(failed),
+            V5LspCall::ExpressionCompletion {
+                uri,
+                context_line,
+                expression,
+                position,
+            } => {
+                let expression = ExpressionInput {
+                    context_line,
+                    text: &expression,
+                };
+                completion_at(
+                    &session,
+                    &uri,
+                    position,
+                    None,
+                    Some(expression),
+                    None,
+                    context,
+                )
+                .unwrap_or_else(failed)
+            }
+            V5LspCall::ExpressionHover {
+                uri,
+                context_line,
+                expression,
+                position,
+            } => {
+                let expression = ExpressionInput {
+                    context_line,
+                    text: &expression,
+                };
+                hover_at(&session, &uri, position, Some(expression), context)
+                    .map(|answer| {
+                        answer.unwrap_or(V5LspOutcome::Hover {
+                            contents: None,
+                            range: None,
+                        })
+                    })
+                    .unwrap_or_else(failed)
+            }
+            V5LspCall::SignatureHelp { uri, position } => {
+                signature_answer(&session, &uri, position, context).unwrap_or_else(failed)
+            }
+            V5LspCall::DocumentSymbol { uri } => {
+                let text = document_text(&read(&session), &uri, context);
+                match text {
+                    Ok(text) => crate::document_symbols::answer(&text, context),
+                    Err(error) => failed(error),
+                }
+            }
+            V5LspCall::SemanticTokens { uri } => {
+                semantic_tokens_answer(&session, &uri, context).unwrap_or_else(failed)
             }
             V5LspCall::CompletionResolve { item } => V5LspOutcome::CompletionItem {
                 item: Box::new(resolve_item(&session, *item, context)),
             },
             call => {
                 let session = read(&session);
-                answer(&session, call).unwrap_or_else(failed)
+                answer(&session, call, context).unwrap_or_else(failed)
             }
         }
     }
@@ -367,8 +496,8 @@ impl LspHost for UnicaLspHost {
             return;
         };
         let session = read(&session);
-        session.preparation.cancel();
         for space in session.spaces.values() {
+            space.preparation.cancel();
             self.workspaces.session_closed(&space.folder);
         }
         self.analysis
@@ -388,14 +517,18 @@ impl LspHost for UnicaLspHost {
 impl Session {
     /// The space of the document `uri` names, if this session has it.
     fn space_of(&self, uri: &str) -> Option<String> {
-        Some(self.documents.locate(uri).ok()?.document.space)
+        Some(self.documents.spaces().parse(uri).ok()?.space)
     }
 
-    fn is_current(&self, space: &str) -> bool {
-        self.spaces
-            .get(space)
-            .and_then(|admitted| admitted.actor.upgrade())
-            .is_some_and(|actor| actor.retains_named_roots())
+    fn is_current(&self, workspaces: &dyn LspWorkspaces, space: &str, deadline: Instant) -> bool {
+        self.spaces.get(space).is_some_and(|admitted| {
+            admitted
+                .actor
+                .upgrade()
+                .is_some_and(|actor| actor.retains_named_roots())
+                && workspaces.declaration_revision(&admitted.folder, deadline)
+                    == Ok(admitted.declaration_revision)
+        })
     }
 
     /// The actor of `space`, the one the registry gives MCP. An actor gone or
@@ -411,13 +544,21 @@ impl Session {
             .spaces
             .get_mut(space)
             .ok_or(V5LspFailure::DocumentUnknown)?;
+        let revision = workspaces.declaration_revision(&admitted.folder, deadline)?;
         if let Some(actor) = admitted.actor.upgrade() {
-            if actor.retains_named_roots() {
+            if actor.retains_named_roots() && admitted.declaration_revision == revision {
                 return Ok(actor);
             }
         }
-        let (renewed, actor) = admit(workspaces, &admitted.folder, deadline)
+        if admitted.declaration_revision != revision {
+            workspaces.refresh_diagnostic_sessions(&admitted.folder);
+        }
+        let (mut renewed, actor) = admit(workspaces, &admitted.folder, deadline)
             .ok_or(V5LspFailure::WorkspaceUnavailable)?;
+        if renewed.declaration_revision != revision {
+            return Err(V5LspFailure::Unavailable);
+        }
+        renewed.preparation_round = admitted.preparation_round.saturating_add(1);
         // Every buffer reaches the new actor before the session switches to
         // it; a failure keeps the old one and the next request tries again.
         for set in &renewed.source_sets {
@@ -448,6 +589,16 @@ impl Session {
             .replace_source_sets(space, renewed.source_sets.clone());
         if let Some(admitted) = self.spaces.get_mut(space) {
             let replaced = std::mem::replace(admitted, renewed);
+            replaced.preparation.cancel();
+            if replaced.declaration_revision == admitted.declaration_revision
+                && replaced.source_roots_revision != admitted.source_roots_revision
+            {
+                workspaces.refresh_diagnostic_sessions(&admitted.folder);
+            }
+            prepare_analysis(space, admitted, &self.client, &self.warming);
+            let _ = self
+                .client
+                .push(V5LspServerNotification::DiagnosticsRefresh {});
             // The old actor is out of the session's reach from here on. A
             // buffer left in it would retain it for the life of the daemon.
             if let Some(old) = replaced
@@ -464,15 +615,24 @@ impl Session {
 
 /// The answer to one editor request, from the document as this session
 /// sees it: its open buffer, otherwise the file.
-fn answer(session: &Session, call: V5LspCall) -> Result<V5LspOutcome, V5LspFailure> {
+fn answer(
+    session: &Session,
+    call: V5LspCall,
+    context: &LspCallContext,
+) -> Result<V5LspOutcome, V5LspFailure> {
     match call {
         V5LspCall::TextDocumentContent { uri } => Ok(V5LspOutcome::Text {
-            text: document_text(session, &uri)?,
+            text: document_text(session, &uri, context)?,
         }),
         V5LspCall::Hover { .. }
         | V5LspCall::Definition { .. }
         | V5LspCall::References { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::DocumentSymbol { .. }
+        | V5LspCall::SemanticTokens { .. }
+        | V5LspCall::SignatureHelp { .. }
+        | V5LspCall::ExpressionCompletion { .. }
+        | V5LspCall::ExpressionHover { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => Err(V5LspFailure::NotSupported),
     }
@@ -485,6 +645,11 @@ fn symbol_operation(call: &V5LspCall) -> Option<LspSymbolOperation> {
         V5LspCall::References { .. } => Some(LspSymbolOperation::References),
         V5LspCall::TextDocumentContent { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::DocumentSymbol { .. }
+        | V5LspCall::SemanticTokens { .. }
+        | V5LspCall::SignatureHelp { .. }
+        | V5LspCall::ExpressionCompletion { .. }
+        | V5LspCall::ExpressionHover { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => None,
     }
@@ -492,15 +657,21 @@ fn symbol_operation(call: &V5LspCall) -> Option<LspSymbolOperation> {
 
 /// What a symbol call takes from the session, under its lock.
 struct SymbolCall {
+    session: String,
     space: String,
     source_set: String,
     module: ModuleDocument,
     buffer: Option<String>,
+    buffers: Vec<(String, String)>,
     symbols: Arc<dyn LspSymbols>,
     client: LspClientChannel,
 }
 
-fn symbol_call(session: &Session, uri: &str) -> Result<SymbolCall, V5LspFailure> {
+fn symbol_call(
+    session: &Session,
+    uri: &str,
+    operation: LspSymbolOperation,
+) -> Result<SymbolCall, V5LspFailure> {
     let location = session
         .documents
         .locate(uri)
@@ -518,7 +689,13 @@ fn symbol_call(session: &Session, uri: &str) -> Result<SymbolCall, V5LspFailure>
         .document
         .module()
         .ok_or(V5LspFailure::DocumentUnknown)?;
+    let buffers = match operation {
+        LspSymbolOperation::References => session.documents.other_module_buffers(&location),
+        _ => Vec::new(),
+    };
     Ok(SymbolCall {
+        buffers,
+        session: session.documents.session().to_owned(),
         symbols: Arc::clone(&space.symbols),
         client: session.client.clone(),
         module,
@@ -537,22 +714,35 @@ fn symbol_answer(
     operation: LspSymbolOperation,
     context: &LspCallContext,
 ) -> Result<V5LspOutcome, V5LspFailure> {
-    let (uri, position) = match call {
-        V5LspCall::Hover { uri, position }
-        | V5LspCall::Definition { uri, position }
-        | V5LspCall::References { uri, position } => (uri, *position),
+    let (uri, position, include_declaration) = match call {
+        V5LspCall::Hover { uri, position } | V5LspCall::Definition { uri, position } => {
+            (uri, *position, true)
+        }
+        V5LspCall::References {
+            uri,
+            position,
+            include_declaration,
+        } => (uri, *position, *include_declaration),
         V5LspCall::TextDocumentContent { .. }
         | V5LspCall::Diagnostic { .. }
+        | V5LspCall::DocumentSymbol { .. }
+        | V5LspCall::SemanticTokens { .. }
+        | V5LspCall::SignatureHelp { .. }
+        | V5LspCall::ExpressionCompletion { .. }
+        | V5LspCall::ExpressionHover { .. }
         | V5LspCall::Completion { .. }
         | V5LspCall::CompletionResolve { .. } => return Err(V5LspFailure::NotSupported),
     };
-    let asked = symbol_call(&read(session), uri)?;
+    let asked = symbol_call(&read(session), uri, operation)?;
     let cancellation = context.cancellation();
     let answer = asked.symbols.ask(
         LspSymbolRequest {
+            session: &asked.session,
             source_set: &asked.source_set,
             module: &asked.module,
             buffer: asked.buffer.as_deref(),
+            buffers: &asked.buffers,
+            include_declaration,
             position: SymbolPosition {
                 line: position.line as usize,
                 column: position.character as usize,
@@ -560,7 +750,7 @@ fn symbol_answer(
             operation,
         },
         &SymbolRequestContext {
-            deadline: ProviderDeadline::new(context.deadline()),
+            deadline: request_provider_deadline(context),
             cancellation,
         },
     );
@@ -573,6 +763,7 @@ fn symbol_answer(
     match (operation, answer) {
         (LspSymbolOperation::Hover, LspSymbolAnswer::Info(info)) => Ok(V5LspOutcome::Hover {
             contents: hover_markdown(&info),
+            range: None,
         }),
         (
             LspSymbolOperation::Definition | LspSymbolOperation::References,
@@ -584,11 +775,14 @@ fn symbol_answer(
             {
                 let session = read(session);
                 for place in &places.value {
-                    // A metadata node has no range: no document opens it.
-                    if place.range.is_none() {
-                        continue;
-                    }
-                    match lsp_location(&session, &asked.space, place) {
+                    let location = match place.range {
+                        Some(_) => lsp_location(&session, &asked.space, place),
+                        None if operation == LspSymbolOperation::Definition => {
+                            lsp_metadata_location(&session, &asked.space, &place.at)
+                        }
+                        None => continue,
+                    };
+                    match location {
                         Some(location) => locations.push(location),
                         None => unaddressable += 1,
                     }
@@ -621,6 +815,9 @@ fn symbol_answer(
 /// What a diagnostic call takes from the session, under its lock.
 struct DiagnosticCall {
     folder: PathBuf,
+    declaration_revision: Option<[u8; 32]>,
+    source_roots_revision: [u8; 32],
+    actor: Weak<dyn LspActor>,
     source_set: String,
     module: ModuleDocument,
     buffer: Option<String>,
@@ -665,6 +862,9 @@ fn diagnostic_call(session: &Session, uri: &str) -> Result<DiagnosticCall, V5Lsp
         client: session.client.clone(),
         warming: lock(&session.warming).contains_key(&location.document.space),
         folder: space.folder.clone(),
+        declaration_revision: space.declaration_revision,
+        source_roots_revision: space.source_roots_revision,
+        actor: space.actor.clone(),
         source_set: location.source_set,
         diagnostics: Arc::clone(&space.diagnostics),
         module,
@@ -677,6 +877,7 @@ fn diagnostic_call(session: &Session, uri: &str) -> Result<DiagnosticCall, V5Lsp
 /// file. The analysis runs in the background; the request waits for it no
 /// longer than its own deadline, and an answer without it says so.
 fn diagnostic_answer(
+    workspaces: &dyn LspWorkspaces,
     analysis: &Arc<EditorAnalysis>,
     session: &RwLock<Session>,
     uri: &str,
@@ -723,6 +924,15 @@ fn diagnostic_answer(
     };
     if cancelled(context) {
         return Ok(V5LspOutcome::Cancelled {});
+    }
+    if workspaces.declaration_revision(&asked.folder, context.deadline())?
+        != asked.declaration_revision
+        || !asked
+            .actor
+            .upgrade()
+            .is_some_and(|actor| actor.retains_named_roots())
+    {
+        return Err(V5LspFailure::Unavailable);
     }
     Ok(V5LspOutcome::Diagnostics {
         items: wire_diagnostics(&text, &merge(own, analysed)),
@@ -771,7 +981,8 @@ fn analysis_within(
         asked.folder.display().to_string(),
         asked.module.module(),
         saved,
-    );
+    )
+    .with_source_revision(asked.declaration_revision, asked.source_roots_revision);
     let (ready, finished) = mpsc::channel::<()>();
     let ready = Mutex::new(ready);
     let ready: crate::diagnostics::AnalysisWaiter = Arc::new(move || {
@@ -841,9 +1052,14 @@ struct CompletionCall {
     module: ModuleDocument,
     text: String,
     completion: Arc<dyn LspCompletion>,
+    locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
 }
 
-fn completion_call(session: &Session, uri: &str) -> Result<CompletionCall, V5LspFailure> {
+fn completion_call(
+    session: &Session,
+    uri: &str,
+    context: &LspCallContext,
+) -> Result<CompletionCall, V5LspFailure> {
     let location = session
         .documents
         .locate(uri)
@@ -857,26 +1073,156 @@ fn completion_call(session: &Session, uri: &str) -> Result<CompletionCall, V5Lsp
         .module()
         .ok_or(V5LspFailure::DocumentUnknown)?;
     Ok(CompletionCall {
-        text: document_text(session, uri)?,
+        text: document_text(session, uri, context)?,
         session: session.documents.session().to_owned(),
         source_set: location.source_set,
         completion: Arc::clone(&space.completion),
+        locale: session.client.locale(),
         module,
     })
 }
 
-/// `textDocument/completion`: the names the code at `position` can use, in
-/// the text this session sees. The sources are asked without the session's
-/// lock; the list is incomplete while the platform's global context loads.
-fn completion_answer(
+/// Coordinates of a request, expressed in the text the editor is editing.
+struct ExpressionInput<'a> {
+    context_line: u32,
+    text: &'a str,
+}
+
+struct RequestPosition {
+    offset: usize,
+    view: std::ops::Range<usize>,
+    lines: LineIndex,
+}
+
+impl RequestPosition {
+    fn prepare(
+        module: &mut String,
+        position: V5LspPosition,
+        expression: Option<ExpressionInput<'_>>,
+    ) -> Result<Self, V5LspFailure> {
+        let position = Utf16Position {
+            line: position.line,
+            character: position.character,
+        };
+        let module_lines = LineIndex::new(module);
+        let Some(expression) = expression else {
+            let offset = module_lines
+                .offset(module, position)
+                .map_err(|_| V5LspFailure::InvalidPosition)?;
+            return Ok(Self {
+                offset,
+                view: 0..module.len(),
+                lines: module_lines,
+            });
+        };
+        let line_start = module_lines
+            .offset(
+                module,
+                Utf16Position {
+                    line: expression.context_line,
+                    character: 0,
+                },
+            )
+            .map_err(|_| V5LspFailure::InvalidPosition)?;
+        let start = unica_bsl::outline::expression_anchor(module, line_start);
+        let lines = LineIndex::new(expression.text);
+        let relative = lines
+            .offset(expression.text, position)
+            .map_err(|_| V5LspFailure::InvalidPosition)?;
+
+        // Use the same module and scope as the editor, with a statement boundary
+        // before the original line. This string belongs only to this request.
+        let inserted = format!("{};\n", expression.text);
+        module.insert_str(start, &inserted);
+        Ok(Self {
+            offset: start + relative,
+            view: start..start + expression.text.len(),
+            lines,
+        })
+    }
+
+    fn range(&self, module: &str, range: std::ops::Range<usize>) -> Option<V5LspRange> {
+        if range.start < self.view.start || range.end > self.view.end {
+            return None;
+        }
+        let text = &module[self.view.clone()];
+        let point = |offset| {
+            let point = self.lines.position(text, offset - self.view.start);
+            V5LspPosition {
+                line: point.line,
+                character: point.character,
+            }
+        };
+        Some(V5LspRange {
+            start: point(range.start),
+            end: point(range.end),
+        })
+    }
+}
+
+fn hover_at(
+    session: &RwLock<Session>,
+    uri: &str,
+    position: V5LspPosition,
+    expression: Option<ExpressionInput<'_>>,
+    context: &LspCallContext,
+) -> Result<Option<V5LspOutcome>, V5LspFailure> {
+    let mut asked = completion_call(&read(session), uri, context)?;
+    let position = RequestPosition::prepare(&mut asked.text, position, expression)?;
+    let hover = asked.completion.hover(
+        LspCompletionRequest {
+            session: &asked.session,
+            source_set: &asked.source_set,
+            module: &asked.module,
+            text: &asked.text,
+            offset: position.offset,
+            locale: asked.locale,
+        },
+        context.cancellation(),
+    )?;
+    if context.is_cancelled() {
+        return Ok(Some(V5LspOutcome::Cancelled {}));
+    }
+    Ok(hover.and_then(|hover| {
+        Some(V5LspOutcome::Hover {
+            contents: Some(hover.markdown),
+            range: Some(position.range(&asked.text, hover.range)?),
+        })
+    }))
+}
+
+fn semantic_tokens_answer(
+    session: &RwLock<Session>,
+    uri: &str,
+    context: &LspCallContext,
+) -> Result<V5LspOutcome, V5LspFailure> {
+    let asked = completion_call(&read(session), uri, context)?;
+    let tokens = asked.completion.semantic_tokens(
+        LspCompletionRequest {
+            session: &asked.session,
+            source_set: &asked.source_set,
+            module: &asked.module,
+            text: &asked.text,
+            offset: 0,
+            locale: asked.locale,
+        },
+        context.cancellation(),
+    )?;
+    if context.is_cancelled() {
+        return Ok(V5LspOutcome::Cancelled {});
+    }
+    let data = LineIndex::new(&asked.text).encode_semantic_tokens(&asked.text, tokens);
+    Ok(V5LspOutcome::SemanticTokens { data })
+}
+
+fn signature_answer(
     session: &RwLock<Session>,
     uri: &str,
     position: V5LspPosition,
     context: &LspCallContext,
 ) -> Result<V5LspOutcome, V5LspFailure> {
-    let asked = completion_call(&read(session), uri)?;
-    let lines = LineIndex::new(&asked.text);
-    let offset = lines
+    let asked = completion_call(&read(session), uri, context)?;
+    let offset = LineIndex::new(&asked.text)
         .offset(
             &asked.text,
             Utf16Position {
@@ -885,14 +1231,49 @@ fn completion_answer(
             },
         )
         .map_err(|_| V5LspFailure::DocumentUnknown)?;
-    let answer = asked.completion.complete(
+    let signature = asked.completion.signature_help(
         LspCompletionRequest {
             session: &asked.session,
             source_set: &asked.source_set,
             module: &asked.module,
             text: &asked.text,
             offset,
+            locale: asked.locale,
         },
+        context.cancellation(),
+    )?;
+    if cancelled(context) {
+        Ok(V5LspOutcome::Cancelled {})
+    } else {
+        Ok(V5LspOutcome::SignatureHelp { signature })
+    }
+}
+
+/// `textDocument/completion`: the names the code at `position` can use, in
+/// the text this session sees. The sources are asked without the session's
+/// lock; the list is incomplete while the platform's global context loads.
+fn completion_at(
+    session: &RwLock<Session>,
+    uri: &str,
+    position: V5LspPosition,
+    locale: Option<unica_lsp_contract::protocol::V5LspLocale>,
+    expression: Option<ExpressionInput<'_>>,
+    filter_prefix: Option<&str>,
+    context: &LspCallContext,
+) -> Result<V5LspOutcome, V5LspFailure> {
+    let mut asked = completion_call(&read(session), uri, context)?;
+    let document_completion = expression.is_none();
+    let position = RequestPosition::prepare(&mut asked.text, position, expression)?;
+    let answer = asked.completion.complete(
+        LspCompletionRequest {
+            session: &asked.session,
+            source_set: &asked.source_set,
+            module: &asked.module,
+            text: &asked.text,
+            offset: position.offset,
+            locale: locale.or(asked.locale),
+        },
+        filter_prefix,
         context.cancellation(),
     )?;
     if cancelled(context) {
@@ -902,24 +1283,49 @@ fn completion_answer(
         return Ok(V5LspOutcome::CompletionList {
             incomplete: false,
             items: Vec::new(),
+            unfiltered_item_count: None,
         });
     };
-    let point = |offset| {
-        let at = lines.position(&asked.text, offset);
-        V5LspPosition {
-            line: at.line,
-            character: at.character,
-        }
+    let Some(replaces) = position.range(&asked.text, completion.replaces.clone()) else {
+        return Ok(V5LspOutcome::CompletionList {
+            incomplete: !answer.complete,
+            items: Vec::new(),
+            unfiltered_item_count: None,
+        });
     };
-    let replaces = V5LspRange {
-        start: point(completion.replaces.start),
-        end: point(completion.replaces.end),
-    };
-    let items = completion
+    let mut following = asked.text[completion.replaces.end..position.view.end].trim_start();
+    while let Some(comment) = following.strip_prefix("//") {
+        following = comment
+            .split_once(['\r', '\n'])
+            .map_or("", |(_, rest)| rest.trim_start());
+    }
+    let has_arguments = following.starts_with('(');
+    let mut items = completion
         .items
         .into_iter()
-        .map(|item| V5LspCompletionItem {
-            sort_text: format!("{}{}", item.rank, item.label.to_lowercase()),
+        .filter(|item| document_completion || item.kind != CompletionKind::Punctuation)
+        .filter_map(|item| {
+            let range = match &item.edit {
+                Some(edit) => position.range(&asked.text, edit.replaces.clone())?,
+                None => replaces,
+            };
+            Some((item, range))
+        })
+        .map(|(item, range)| V5LspCompletionItem {
+            filter_text: item.edit.as_ref().map(|edit| edit.filter_text.clone()),
+            sort_text: format!(
+                "{}{}{}",
+                item.recommendation.map_or(0, |advice| advice.group),
+                item.rank,
+                item.label.to_lowercase()
+            ),
+            recommendation: item.recommendation.map(|advice| {
+                unica_lsp_contract::protocol::V5LspCompletionRecommendation {
+                    group: advice.group,
+                    reason: advice.reason.to_owned(),
+                    source: advice.source.map(str::to_owned),
+                }
+            }),
             kind: match item.kind {
                 CompletionKind::Method => V5LspCompletionKind::Method,
                 CompletionKind::Function => V5LspCompletionKind::Function,
@@ -928,13 +1334,36 @@ fn completion_answer(
                 CompletionKind::Class => V5LspCompletionKind::Class,
                 CompletionKind::Module => V5LspCompletionKind::Module,
                 CompletionKind::Property => V5LspCompletionKind::Property,
+                CompletionKind::Keyword | CompletionKind::Punctuation => {
+                    V5LspCompletionKind::Keyword
+                }
+                CompletionKind::Snippet => V5LspCompletionKind::Snippet,
                 CompletionKind::Struct => V5LspCompletionKind::Struct,
             },
-            text_edit: Some(V5LspTextEdit {
-                range: replaces,
-                new_text: item.label.clone(),
+            text_edit: Some(match item.edit {
+                Some(edit) => V5LspTextEdit {
+                    range,
+                    new_text: edit.new_text,
+                    snippet_text: edit.snippet_text,
+                },
+                None if !has_arguments
+                    && matches!(item.kind, CompletionKind::Method | CompletionKind::Function) =>
+                {
+                    V5LspTextEdit {
+                        range,
+                        new_text: format!("{}()", item.label),
+                        snippet_text: Some(format!("{}($0)", item.label)),
+                    }
+                }
+                None => V5LspTextEdit {
+                    range,
+                    new_text: item.label.clone(),
+                    snippet_text: None,
+                },
             }),
             data: item.method.map(|method| V5LspCompletionData {
+                platform_owner: method.platform_owner,
+                applied_owner: method.applied_owner,
                 uri: uri.to_owned(),
                 method: method.name,
                 common_module: method.common_module,
@@ -943,10 +1372,12 @@ fn completion_answer(
             documentation: None,
             label: item.label,
         })
-        .collect();
+        .collect::<Vec<_>>();
+    items.sort_by(|left, right| left.sort_text.cmp(&right.sort_text));
     Ok(V5LspOutcome::CompletionList {
-        incomplete: !answer.complete,
+        incomplete: !answer.complete || completion.unfiltered_item_count.is_some(),
         items,
+        unfiltered_item_count: completion.unfiltered_item_count,
     })
 }
 
@@ -978,20 +1409,36 @@ fn resolve_item(
             session.documents.session().to_owned(),
             location.source_set,
             module,
+            session.client.locale(),
         )
     };
-    let (completion, session, source_set, module) = asked;
+    let (completion, session, source_set, module, locale) = asked;
+    if let Some(owner) = &data.platform_owner {
+        if let Some(resolved) =
+            completion.resolve_platform(owner, &data.method, data.applied_owner.as_deref(), locale)
+        {
+            item.detail = resolved.detail.or(item.detail);
+            item.documentation = resolved.documentation;
+        }
+        return item;
+    }
     let method = CompletionMethod {
+        platform_owner: None,
+        applied_owner: None,
         name: data.method.clone(),
         common_module: data.common_module.clone(),
     };
-    item.documentation = completion.describe(
+    if let Some(resolved) = completion.describe(
         &session,
         &source_set,
         &module,
         &method,
+        locale,
         context.cancellation(),
-    );
+    ) {
+        item.detail = resolved.detail.or(item.detail);
+        item.documentation = resolved.documentation;
+    }
     item
 }
 
@@ -1037,6 +1484,31 @@ fn lsp_location(session: &Session, space: &str, place: &SymbolLocation) -> Optio
     })
 }
 
+/// Metadata definitions point to a tree node and carry no text coordinates.
+fn lsp_metadata_location(session: &Session, space: &str, at: &str) -> Option<V5LspLocation> {
+    let (source_set, _) = at.split_once(':')?;
+    session.documents.source_set(space, source_set).ok()?;
+    let uri = session
+        .documents
+        .spaces()
+        .format(&DocumentUri {
+            space: space.to_owned(),
+            address: at.to_owned(),
+        })
+        .ok()?;
+    let zero = V5LspPosition {
+        line: 0,
+        character: 0,
+    };
+    Some(V5LspLocation {
+        uri,
+        range: V5LspRange {
+            start: zero,
+            end: zero,
+        },
+    })
+}
+
 /// Hover in markdown. LSP has no field for an incomplete hover, so its text
 /// says so with Unica's reason codes.
 fn hover_markdown(answer: &SymbolAnswer<Option<SymbolInfo>>) -> Option<String> {
@@ -1056,7 +1528,11 @@ fn hover_markdown(answer: &SymbolAnswer<Option<SymbolInfo>>) -> Option<String> {
     Some(text)
 }
 
-fn document_text(session: &Session, uri: &str) -> Result<String, V5LspFailure> {
+fn document_text(
+    session: &Session,
+    uri: &str,
+    context: &LspCallContext,
+) -> Result<String, V5LspFailure> {
     let location = session
         .documents
         .locate(uri)
@@ -1068,14 +1544,30 @@ fn document_text(session: &Session, uri: &str) -> Result<String, V5LspFailure> {
     let read = space
         .reads
         .read(session.documents.session(), &location.source_set)?;
-    session
+    let text = session
         .documents
         .content(uri, read.as_ref())
         .map_err(|error| match error {
             LspDocumentError::Read(_) | LspDocumentError::Overlay(_) => V5LspFailure::Unavailable,
             _ => V5LspFailure::DocumentUnknown,
-        })?
-        .ok_or(V5LspFailure::DocumentUnknown)
+        })?;
+    if let Some(text) = text {
+        return Ok(text);
+    }
+    let module = location
+        .document
+        .module()
+        .ok_or(V5LspFailure::DocumentUnknown)?;
+    space.reads.read_missing_document(
+        &location.source_set,
+        &module,
+        request_provider_deadline(context),
+        context.cancellation(),
+    )
+}
+
+fn request_provider_deadline(context: &LspCallContext) -> ProviderDeadline {
+    ProviderDeadline::new(context.deadline())
 }
 
 /// The analysis of an opened space starts preparing at once, in the
@@ -1088,14 +1580,17 @@ fn prepare_analysis(
     space: &AdmittedSpace,
     client: &LspClientChannel,
     warming: &Warming,
-    cancellation: &CancellationToken,
 ) {
     for set in &space.source_sets {
         let diagnostics = Arc::clone(&space.diagnostics);
+        let round = space.preparation_round;
+        let cancellation = space.preparation.clone();
         let (space, set) = (name.to_owned(), set.name.clone());
-        let token = format!("{ANALYSIS_PROGRESS_TOKEN}{space}-{set}");
-        let (client, warming, cancellation) =
-            (client.clone(), Arc::clone(warming), cancellation.clone());
+        let mut token = format!("{ANALYSIS_PROGRESS_TOKEN}{space}-{set}");
+        if round != 0 {
+            token.push_str(&format!("-{round}"));
+        }
+        let (client, warming) = (client.clone(), Arc::clone(warming));
         std::thread::spawn(move || {
             let began = std::cell::Cell::new(false);
             let mark = |warm: bool| {
@@ -1173,9 +1668,25 @@ fn admit(
             symbols: admitted.symbols,
             diagnostics: admitted.diagnostics,
             completion: admitted.completion,
+            declaration_revision: admitted.declaration_revision,
+            source_roots_revision: admitted.source_roots_revision,
+            preparation: CancellationToken::new(),
+            preparation_round: 0,
         },
         admitted.actor,
     ))
+}
+
+fn workspaces_declaration_matches(
+    workspaces: &dyn LspWorkspaces,
+    folder: &Path,
+    path: &Path,
+) -> bool {
+    use unica_workspace::paths::normalize_path_identity;
+    matches!(
+        (normalize_path_identity(&workspaces.declaration_file(folder)), normalize_path_identity(path)),
+        (Ok(expected), Ok(received)) if expected == received
+    )
 }
 
 fn folder_path(uri: &str) -> Option<PathBuf> {

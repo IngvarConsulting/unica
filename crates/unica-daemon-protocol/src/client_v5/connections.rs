@@ -52,6 +52,33 @@ impl V5DaemonClient {
         &self.identity
     }
 
+    pub fn retained_task_result(
+        &self,
+        task: TaskId,
+        observed_instance: [u8; 16],
+        workspace_hint: &str,
+        wait_until: Instant,
+        cutoff: Instant,
+    ) -> Result<V5DaemonTaskSnapshot, V5TaskExchangeError> {
+        let configuration = self
+            .configuration
+            .as_ref()
+            .ok_or(V5TaskExchangeError::Protocol(
+                V5DaemonErrorCode::TaskNotFound,
+            ))?;
+        crate::retained_archive::task_result(
+            &configuration.state_root,
+            crate::retained_archive::RetainedRequest {
+                own: &self.identity,
+                instance: uuid::Uuid::from_bytes(observed_instance),
+                task,
+                workspace_hint,
+                wait_until,
+                cutoff,
+            },
+        )
+    }
+
     pub fn connect_peer_before(
         &self,
         deadline: Instant,

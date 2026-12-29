@@ -4,6 +4,12 @@
   "area": "Метаданные",
   "task": "Пройти форму и таблицу по выданным адресам, прочитать событие динамического списка с NoContext и его существующий метод без изменения исходников.",
   "workspace": "tests/fixtures/acceptance/workspace-dynamic-list-context",
+  "journey": {
+    "client": "agent",
+    "request": "Найди, где в форме List справочника Items обрабатывают получение данных динамического списка на сервере.",
+    "outcome": "У таблицы List обработчик события OnGetDataAtServer ведёт к методу ПолучитьДанные.",
+    "last": 6
+  },
   "wire": [
     {
       "tool": "unica.view",

@@ -33,6 +33,7 @@ pub use platform::{current_target_id, TempFileSpill, VIEW_SNAPSHOT_MAX_RETAINED_
 pub use platform::{inject_unix_waitid_error_for_test, reap_runtime_authority_test_child};
 pub mod platform_xml_owner;
 // This foundational provider is consumed by the public migration in the next slice.
+pub mod debug_sources;
 #[allow(dead_code)]
 pub(crate) mod platform_xml_source_targets;
 pub mod plugin_runtime;
@@ -40,6 +41,7 @@ pub mod plugin_runtime;
 pub mod project_sources;
 mod revision_artifact_policy;
 
+mod analyzer_source_graph;
 pub mod runtime_composition;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod runtime_jobs_integration;
@@ -119,3 +121,8 @@ mod medium_meta_info_surface_tests;
 mod source_ids;
 
 pub mod external_artifact_inventory;
+
+mod git_removal;
+mod git_source_snapshot;
+pub mod reference_search;
+mod source_reference_index;

@@ -99,7 +99,7 @@ pub(super) const fn tool_is_joinable(tool: V5ToolIdentity) -> bool {
         | V5ToolIdentity::Check
         | V5ToolIdentity::Diff
         | V5ToolIdentity::Docs => true,
-        V5ToolIdentity::Apply | V5ToolIdentity::Run => false,
+        V5ToolIdentity::Apply | V5ToolIdentity::Run | V5ToolIdentity::DependenciesInstall => false,
     }
 }
 
@@ -1137,7 +1137,10 @@ mod tests {
     #[test]
     fn only_tools_that_change_nothing_are_joinable() {
         for tool in V5ToolIdentity::ALL {
-            let mutating = matches!(tool, V5ToolIdentity::Apply | V5ToolIdentity::Run);
+            let mutating = matches!(
+                tool,
+                V5ToolIdentity::Apply | V5ToolIdentity::Run | V5ToolIdentity::DependenciesInstall
+            );
             assert_eq!(tool_is_joinable(tool), !mutating, "{tool:?}");
         }
     }
@@ -1145,7 +1148,11 @@ mod tests {
     #[test]
     fn a_mutating_leader_is_never_registered() {
         let registry = JoinRegistry::default();
-        for tool in [V5ToolIdentity::Apply, V5ToolIdentity::Run] {
+        for tool in [
+            V5ToolIdentity::Apply,
+            V5ToolIdentity::Run,
+            V5ToolIdentity::DependenciesInstall,
+        ] {
             let leader = key(tool, "same");
             assert!(!registry.register_leader(&leader, deadline(), registry.mutation_epoch()));
             assert!(registry.candidate(&leader.request_identity()).is_none());

@@ -146,7 +146,10 @@ impl JobAttachGateForTest {
 
     pub fn release(&self) {
         let (state, ready) = &*self.signal;
-        state.lock().expect("job attach gate state").released = true;
+        state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .released = true;
         ready.notify_all();
     }
 }
@@ -179,7 +182,7 @@ impl Drop for JobAttachGateForTest {
         self.release();
         job_attach_gates()
             .lock()
-            .expect("job attach gate registry")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.program);
     }
 }
@@ -345,6 +348,13 @@ impl RuntimeProcessTreeHandle {
         child: &mut Child,
         deadline: Instant,
     ) -> io::Result<()> {
+        #[cfg(test)]
+        {
+            let probe = RUNTIME_TREE_DEADLINE_PROBE.with(|slot| slot.borrow_mut().take());
+            if let Some(probe) = probe {
+                probe(deadline);
+            }
+        }
         #[cfg(any(test, feature = "test-support"))]
         RUNTIME_TREE_CLEANUP_CALLS.with(|slot| slot.set(slot.get().saturating_add(1)));
         #[cfg(any(test, feature = "test-support"))]
@@ -928,6 +938,17 @@ pub fn assert_windows_runtime_process_tree_semantics_for_test() -> io::Result<()
     process_tree.terminate_and_reap_bounded(&mut child, TERMINATION_WAIT_LIMIT)
 }
 
+#[cfg(test)]
+type CleanupDeadlineProbe = Box<dyn FnOnce(Instant)>;
+#[cfg(test)]
+thread_local! {
+    static RUNTIME_TREE_DEADLINE_PROBE: std::cell::RefCell<Option<CleanupDeadlineProbe>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+pub(crate) fn set_runtime_tree_deadline_probe(probe: Option<CleanupDeadlineProbe>) {
+    RUNTIME_TREE_DEADLINE_PROBE.with(|slot| *slot.borrow_mut() = probe);
+}
+
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static INJECT_WAIT_ERROR: Cell<bool> = const { Cell::new(false) };
@@ -1019,6 +1040,17 @@ pub enum CancelPolicy {
     Interrupt,
 }
 
+impl CancelPolicy {
+    /// Use cancellation without a console process group on Windows.
+    pub(crate) const fn without_windows_interrupt() -> Self {
+        if cfg!(windows) {
+            Self::Terminate
+        } else {
+            Self::Interrupt
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ManagedCommand {
     pub program: PathBuf,
@@ -1089,7 +1121,7 @@ pub enum ProcessLineReply {
 // origin: #1734
 // problem: неизвестно
 // on-reach: ответ отвергается: «process stdin reply must be one LF-terminated UTF-8 line of at most 4096 bytes»
-const STREAM_REPLY_LIMIT: usize = 4096;
+pub const STREAM_REPLY_LIMIT: usize = 4096;
 
 /// Only the pipe writer runs off-thread. ManagedChild remains the sole owner
 /// of process polling, cancellation, deadlines and process-tree cleanup.
@@ -1168,6 +1200,9 @@ enum LineStreamInput {
 enum LineStreamKind {
     Observe,
     Controlled,
+    /// Wait for the next frame, but return to the process owner after each
+    /// one, including progress events that need no reply.
+    JsonLines,
 }
 
 impl LineStreamInput {
@@ -1885,13 +1920,32 @@ impl ManagedChild {
         max_line_bytes: usize,
         on_line: &mut dyn FnMut(usize, &[u8]) -> ProcessLineReply,
     ) -> Result<ManagedLineOutput, String> {
+        self.wait_for_replies(
+            StreamFraming::Lines {
+                max_bytes: max_line_bytes,
+            },
+            on_line,
+        )
+    }
+
+    pub(crate) fn wait_for_jsonl_output(
+        &mut self,
+        max_bytes: usize,
+        on_line: &mut dyn FnMut(usize, &[u8]) -> ProcessLineReply,
+    ) -> Result<ManagedLineOutput, String> {
+        self.wait_for_replies(StreamFraming::JsonLines { max_bytes }, on_line)
+    }
+
+    fn wait_for_replies(
+        &mut self,
+        framing: StreamFraming,
+        on_line: &mut dyn FnMut(usize, &[u8]) -> ProcessLineReply,
+    ) -> Result<ManagedLineOutput, String> {
         let stdin = self
             .take_stdin()
             .ok_or("process_failed: process stdin is unavailable")?;
         self.wait_for_line_output_inner(
-            StreamFraming::Lines {
-                max_bytes: max_line_bytes,
-            },
+            framing,
             on_line,
             LineStreamInput::Replies(LineReplyWriter::start(stdin)),
         )
@@ -1993,6 +2047,11 @@ impl ManagedChild {
         let mut leader_status = None;
         let mut stdout_eof = false;
         let mut protected_finish: Option<(Duration, Duration)> = None;
+        let kind = if matches!(framing, StreamFraming::JsonLines { .. }) {
+            LineStreamKind::JsonLines
+        } else {
+            input.kind()
+        };
 
         loop {
             let reply_write_error = input.poll().err();
@@ -2005,19 +2064,14 @@ impl ManagedChild {
                 || input.is_writing()
                 || reply_write_error.is_some()
                 || (input.is_controlled() && deadline_expired);
-            // An observer drain already waited up to one poll interval.
-            let drain_waited = !skip_drain && !input.is_controlled();
             let drained = if skip_drain {
                 LineDrain::Pending
             } else {
-                drain_replied_line_messages(
-                    &stdout,
-                    on_line,
-                    &mut first_line_error,
-                    false,
-                    input.kind(),
-                )
+                drain_replied_line_messages(&stdout, on_line, &mut first_line_error, false, kind)
             };
+            // Observers and JSONL already waited for input. Sleeping after
+            // every progress message can starve a later stdin request.
+            let sleep_before_poll = skip_drain || matches!(kind, LineStreamKind::Controlled);
             let reply = match drained {
                 LineDrain::Pending => ProcessLineReply::Continue,
                 LineDrain::End => {
@@ -2189,7 +2243,7 @@ impl ManagedChild {
                     continue;
                 }
             }
-            if !drain_waited {
+            if sleep_before_poll {
                 clock.sleep(PROCESS_POLL_INTERVAL);
             }
         }
@@ -2267,6 +2321,17 @@ impl ManagedChild {
                 return Ok(());
             }
             if let Err(error) = self.process_tree.terminate(&mut self.child) {
+                // Darwin can reject the group signal while the leader exits.
+                // Wait for the retained leader within the normal cleanup budget.
+                #[cfg(target_vendor = "apple")]
+                if error.raw_os_error() == Some(libc::EPERM) {
+                    self.reap_bounded()?;
+                    return if self.state == ChildState::Reaped {
+                        Ok(())
+                    } else {
+                        Err(process_error(error))
+                    };
+                }
                 if self.try_wait_owned_leader()?.is_some() {
                     self.state = ChildState::Reaped;
                     return Ok(());
@@ -3282,6 +3347,11 @@ struct ProcessTree {
     /// The process leads its own process group of this process's console:
     /// CTRL_BREAK reaches it and its console descendants only.
     console_group: bool,
+    /// The group kills its processes on close only until the child runs: a
+    /// detached service outlives this process, but a child still suspended
+    /// when this process dies must die with the group handle instead of
+    /// waiting forever with every handle it inherited.
+    detaches_after_resume: bool,
 }
 
 // SAFETY: Windows kernel handles may be transferred and used from other threads.
@@ -3329,7 +3399,9 @@ impl ProcessTree {
     /// processes that may leave their groups (the runner's live agent), and a
     /// process leaves only when every group above it allows that.
     fn prepare_detachable(command: &mut Command) -> io::Result<Self> {
-        Self::prepare_with_policy(command, false, true, false)
+        let mut tree = Self::prepare_with_policy(command, true, true, false)?;
+        tree.detaches_after_resume = true;
+        Ok(tree)
     }
 
     fn prepare_with_policy(
@@ -3338,12 +3410,9 @@ impl ProcessTree {
         allows_breakaway: bool,
         console_group: bool,
     ) -> io::Result<Self> {
-        use std::mem::{size_of, zeroed};
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::JobObjects::{
-            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         };
         use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED};
 
@@ -3369,20 +3438,7 @@ impl ProcessTree {
             flags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         }
         if flags != 0 {
-            // SAFETY: this Windows POD structure is valid when zero-initialized.
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
-            limits.BasicLimitInformation.LimitFlags = flags;
-            // SAFETY: `limits` points to the structure and size required by the information class.
-            let configured = unsafe {
-                SetInformationJobObject(
-                    job,
-                    JobObjectExtendedLimitInformation,
-                    &limits as *const _ as *const _,
-                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                )
-            };
-            if configured == 0 {
-                let error = io::Error::last_os_error();
+            if let Err(error) = set_job_limits(job, flags) {
                 // SAFETY: `job` is a live handle created above and is not used after closing.
                 unsafe {
                     windows_sys::Win32::Foundation::CloseHandle(job);
@@ -3395,6 +3451,7 @@ impl ProcessTree {
             job,
             exit_census: None,
             console_group,
+            detaches_after_resume: false,
         })
     }
 
@@ -3440,6 +3497,10 @@ impl ProcessTree {
             return Err(io::Error::other(format!(
                 "unexpected primary thread suspend count: {previous_suspend_count}"
             )));
+        }
+        if self.detaches_after_resume {
+            use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            set_job_limits(self.job, JOB_OBJECT_LIMIT_BREAKAWAY_OK)?;
         }
         Ok(None)
     }
@@ -3564,8 +3625,9 @@ impl ProcessTree {
         if self.job.is_null() {
             return Ok(());
         }
-        // The startup Job was created without KILL_ON_JOB_CLOSE; a verified
-        // client handoff clears it above. Closing releases either ready process.
+        // The startup Job dropped KILL_ON_JOB_CLOSE when its child resumed; a
+        // verified client handoff clears it above. Closing releases either
+        // ready process.
         // SAFETY: `self.job` is owned here and nulled only after a successful close.
         if unsafe { windows_sys::Win32::Foundation::CloseHandle(self.job) } == 0 {
             return Err(io::Error::last_os_error());
@@ -3594,6 +3656,32 @@ impl Drop for ScopedWindowsHandle {
             windows_sys::Win32::Foundation::CloseHandle(self.0);
         }
     }
+}
+
+#[cfg(windows)]
+fn set_job_limits(job: windows_sys::Win32::Foundation::HANDLE, flags: u32) -> io::Result<()> {
+    use std::mem::{size_of, zeroed};
+    use windows_sys::Win32::System::JobObjects::{
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    };
+
+    // SAFETY: this Windows POD structure is valid when zero-initialized.
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+    limits.BasicLimitInformation.LimitFlags = flags;
+    // SAFETY: `limits` points to the structure and size required by the information class.
+    let configured = unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &limits as *const _ as *const _,
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if configured == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -3759,6 +3847,8 @@ enum StreamFraming {
     /// LF-terminated lines of at most `max_bytes`; an unterminated tail is
     /// still a line.
     Lines { max_bytes: usize },
+    /// A protocol frame is complete only after its LF, even if it parses as JSON.
+    JsonLines { max_bytes: usize },
     /// `delimiter`-terminated records of any length; an unterminated tail is
     /// an error, never a record.
     Records { delimiter: u8 },
@@ -3817,7 +3907,9 @@ where
     R: Read + Send + 'static,
 {
     let (delimiter, max_bytes) = match framing {
-        StreamFraming::Lines { max_bytes } => (b'\n', Some(max_bytes)),
+        StreamFraming::Lines { max_bytes } | StreamFraming::JsonLines { max_bytes } => {
+            (b'\n', Some(max_bytes))
+        }
         StreamFraming::Records { delimiter } => (delimiter, None),
         StreamFraming::Chunks => return start_chunk_reader(pipe),
     };
@@ -3832,6 +3924,7 @@ where
                 let count = match pipe.read(&mut chunk) {
                     Ok(0) => break,
                     Ok(count) => count,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                     Err(error) => {
                         let _ = sender.send(LineMessage::ReadError(line_number, error.to_string()));
                         return;
@@ -3877,7 +3970,9 @@ where
             } else if !line.is_empty() {
                 let message = match framing {
                     StreamFraming::Lines { .. } => LineMessage::Line(line_number, line),
-                    StreamFraming::Records { .. } => LineMessage::Unterminated(line_number),
+                    StreamFraming::Records { .. } | StreamFraming::JsonLines { .. } => {
+                        LineMessage::Unterminated(line_number)
+                    }
                     StreamFraming::Chunks => {
                         unreachable!("byte streams are read by start_chunk_reader")
                     }
@@ -3932,7 +4027,7 @@ fn drain_finishing_line_messages(
         receiver,
         &mut |number, bytes| match kind {
             LineStreamKind::Observe => on_line(number, bytes),
-            LineStreamKind::Controlled => ProcessLineReply::Continue,
+            LineStreamKind::Controlled | LineStreamKind::JsonLines => ProcessLineReply::Continue,
         },
         first_error,
         true,
@@ -3950,7 +4045,7 @@ fn drain_replied_line_messages(
     let Some(receiver) = receiver else {
         return match kind {
             LineStreamKind::Observe => LineDrain::End,
-            LineStreamKind::Controlled => LineDrain::Disconnected,
+            LineStreamKind::Controlled | LineStreamKind::JsonLines => LineDrain::Disconnected,
         };
     };
     // An observer waits for the next line within one poll interval instead
@@ -3960,7 +4055,7 @@ fn drain_replied_line_messages(
     loop {
         let wait = if wait_for_end {
             Some(READER_WAIT_LIMIT)
-        } else if matches!(kind, LineStreamKind::Observe) {
+        } else if matches!(kind, LineStreamKind::Observe | LineStreamKind::JsonLines) {
             Some(observe_slice_end.saturating_duration_since(Instant::now()))
         } else {
             None
@@ -3972,7 +4067,9 @@ fn drain_replied_line_messages(
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return match kind {
                         LineStreamKind::Observe => LineDrain::End,
-                        LineStreamKind::Controlled => LineDrain::Disconnected,
+                        LineStreamKind::Controlled | LineStreamKind::JsonLines => {
+                            LineDrain::Disconnected
+                        }
                     };
                 }
             }
@@ -3983,7 +4080,9 @@ fn drain_replied_line_messages(
                 Err(TryRecvError::Disconnected) => {
                     return match kind {
                         LineStreamKind::Observe => LineDrain::End,
-                        LineStreamKind::Controlled => LineDrain::Disconnected,
+                        LineStreamKind::Controlled | LineStreamKind::JsonLines => {
+                            LineDrain::Disconnected
+                        }
                     };
                 }
             }
@@ -4017,12 +4116,12 @@ fn drain_replied_line_messages(
                 });
             }
         }
-        if matches!(kind, LineStreamKind::Controlled) && first_error.is_some() {
-            return LineDrain::Reply(ProcessLineReply::Stop);
-        }
         // Controlled callbacks yield after every line, including the queued
         // tail after leader exit, so each line remains inside its deadline.
-        if matches!(kind, LineStreamKind::Controlled) {
+        if !matches!(kind, LineStreamKind::Observe) {
+            if first_error.is_some() {
+                return LineDrain::Reply(ProcessLineReply::Stop);
+            }
             return LineDrain::Reply(ProcessLineReply::Continue);
         }
     }
@@ -4487,6 +4586,25 @@ mod medium_tests {
                 helper_frame(br#"{"event":"ready"}"#);
                 helper_expect_line_reply(b"{\"decision\":\"commit\"}\n");
                 helper_frame(br#"{"event":"terminal"}"#);
+                std::process::exit(0);
+            }
+            "controlled_jsonl" => {
+                // Even a short burst fits in a pipe but not in the peer's
+                // five-second response window at one frame per poll.
+                for _ in 0..240 {
+                    helper_frame(br#"{"event":"agent"}"#);
+                }
+                helper_frame(br#"{"phase":"request"}"#);
+                helper_expect_line_reply(b"{\"complete\":false}\n");
+                std::io::stderr()
+                    .write_all(&vec![b'x'; 256 * 1024])
+                    .unwrap();
+                helper_frame(br#"{"phase":"terminal"}"#);
+                std::process::exit(0);
+            }
+            "controlled_unterminated" => {
+                std::io::stdout().write_all(b"{}").unwrap();
+                std::io::stdout().flush().unwrap();
                 std::process::exit(0);
             }
             "controlled_empty_eof" => std::process::exit(0),
@@ -7069,6 +7187,120 @@ mod medium_tests {
         assert_eq!(managed.state, ChildState::Reaped);
     }
 
+    #[cfg(unix)]
+    struct InterruptedChildStdout {
+        pipe: std::process::ChildStdout,
+        delivery_gate: Option<std::sync::mpsc::Receiver<()>>,
+        bytes_before_interrupt: usize,
+        interrupted: bool,
+    }
+
+    #[cfg(unix)]
+    impl Read for InterruptedChildStdout {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(gate) = self.delivery_gate.take() {
+                gate.recv_timeout(Duration::from_secs(5))
+                    .expect("leader exit must release stdout delivery");
+            }
+            if !self.interrupted && self.bytes_before_interrupt == 0 {
+                self.interrupted = true;
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+            }
+            let limit = if self.interrupted {
+                bytes.len()
+            } else {
+                bytes.len().min(self.bytes_before_interrupt)
+            };
+            let count = self.pipe.read(&mut bytes[..limit])?;
+            if !self.interrupted {
+                self.bytes_before_interrupt -= count;
+            }
+            Ok(count)
+        }
+    }
+
+    #[cfg(unix)]
+    fn assert_interrupted_child_stdout_preserves_record(bytes_before_interrupt: usize) {
+        let record = concat!(
+            "CommonModules/Продажи/Ext/Module.bsl\0",
+            "1\0// ПолитикаУчетаСерий"
+        );
+        // The child produces actual NUL-delimited Git-shaped bytes in an OS
+        // pipe. The wrapper injects only the transient read failure, never a
+        // substitute record or captured process output.
+        let mut child = ChildCleanupGuard(Some(
+            Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "printf 'CommonModules/Продажи/Ext/Module.bsl\\0001\\000// ПолитикаУчетаСерий\\n'",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        ));
+        let pipe = child.child_mut().stdout.take().unwrap();
+        let (release, delivery_gate) = std::sync::mpsc::channel();
+        let stdout = super::start_line_reader(
+            Some(InterruptedChildStdout {
+                pipe,
+                delivery_gate: Some(delivery_gate),
+                bytes_before_interrupt,
+                interrupted: false,
+            }),
+            super::StreamFraming::Lines { max_bytes: 1024 },
+        );
+        let stderr =
+            super::start_reader(child.child_mut().stderr.take(), super::STDERR_CAPTURE_LIMIT);
+        // No reader callback can run until the real child has exited. This
+        // exercises the completed-process drain independently of scheduling.
+        let status = child.child_mut().wait().unwrap();
+        assert!(status.success());
+        release.send(()).unwrap();
+        let mut records = Vec::new();
+        let mut first_error = None;
+        let output = super::finish_completed_line_output(
+            status,
+            &stdout,
+            stderr,
+            &mut |number, bytes: &[u8]| {
+                records.push((number, bytes.to_vec()));
+                StreamControl::Continue
+            },
+            &mut first_error,
+        );
+        assert!(output.status_success, "{output:?}");
+        assert!(!output.timed_out && !output.cancelled && !output.stopped_by_consumer);
+        assert!(output.stderr.is_empty(), "{output:?}");
+        assert!(
+            output.line_error.is_none(),
+            "{output:?}; records={records:?}"
+        );
+        assert_eq!(records, [(1, record.as_bytes().to_vec())], "{output:?}");
+    }
+
+    #[cfg_attr(
+        not(unix),
+        ignore = "host capability Unix shell: fixture writes stdout through /bin/sh"
+    )]
+    /// rule: INV.APP.CODE-SEARCH-RESULT-EVIDENCE
+    #[test]
+    fn interrupted_stdout_before_first_record_survives_leader_exit() {
+        #[cfg(unix)]
+        assert_interrupted_child_stdout_preserves_record(0);
+    }
+
+    #[cfg_attr(
+        not(unix),
+        ignore = "host capability Unix shell: fixture writes stdout through /bin/sh"
+    )]
+    /// rule: INV.APP.CODE-SEARCH-RESULT-EVIDENCE
+    #[test]
+    fn interrupted_stdout_between_fragments_survives_leader_exit() {
+        #[cfg(unix)]
+        assert_interrupted_child_stdout_preserves_record(7);
+    }
+
     enum ControlledReaderFault {
         Error,
         Panic,
@@ -7320,6 +7552,42 @@ mod medium_tests {
         assert!(output.status_success, "{output:?}");
         assert!(!output.cancelled);
         assert_eq!(managed.state, ChildState::Reaped);
+    }
+
+    #[test]
+    fn controlled_jsonl_drains_stderr_between_request_and_answer() {
+        let mut child = controlled_helper("controlled_jsonl", CancellationToken::new());
+        let mut frames = Vec::new();
+        let result = child
+            .wait_for_jsonl_output(1024, &mut |_, line| {
+                if line.starts_with(b"{") {
+                    frames.push(line.to_vec());
+                }
+                if line == br#"{"phase":"request"}"# {
+                    ProcessLineReply::Reply(b"{\"complete\":false}\n".to_vec())
+                } else {
+                    ProcessLineReply::Continue
+                }
+            })
+            .unwrap();
+        assert!(result.status_success && result.line_error.is_none());
+        assert_eq!(frames.len(), 242);
+        assert_eq!(frames[241], br#"{"phase":"terminal"}"#);
+    }
+
+    #[test]
+    fn controlled_jsonl_never_delivers_an_unterminated_final_frame() {
+        let mut child = controlled_helper("controlled_unterminated", CancellationToken::new());
+        let result = child
+            .wait_for_jsonl_output(1024, &mut |_, line| {
+                assert_ne!(line, b"{}");
+                ProcessLineReply::Continue
+            })
+            .unwrap();
+        assert_eq!(
+            result.line_error.unwrap().1,
+            super::STREAM_RECORD_UNTERMINATED_ERROR
+        );
     }
 
     #[test]
@@ -8287,6 +8555,29 @@ mod medium_tests {
         process_tree_keeps_child_suspended_until_attach();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn detached_child_wait_observes_exit_without_terminating_the_child() {
+        use crate::test_support::wait_for_detached_child_exit;
+
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "read line"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let input = child.stdin.take().unwrap();
+        drop(child);
+
+        assert!(!wait_for_detached_child_exit(
+            pid,
+            Duration::from_millis(50)
+        ));
+        drop(input);
+        assert!(wait_for_detached_child_exit(pid, Duration::from_secs(5)));
+        assert!(!wait_for_detached_child_exit(pid, Duration::ZERO));
+    }
+
     #[test]
     fn startup_child_detach_leaves_process_running() {
         let start = HelperStart::new();
@@ -8390,6 +8681,73 @@ mod medium_tests {
         }
         assert!(marker.exists(), "child did not resume after attachment");
         child.wait();
+    }
+
+    #[cfg(windows)]
+    fn sleeping_helper() -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "platform::process::medium_tests::managed_child_test_helper",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(HELPER_ENV, "sleep")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
+
+    /// A detached service whose starter dies before resuming it must not
+    /// stay suspended forever, holding every handle it inherited (#2993).
+    /// rule: INV.PLATFORM.PROCESS-TREE-LIFECYCLE
+    #[cfg(windows)]
+    #[test]
+    fn detachable_child_still_suspended_dies_with_its_group_handle() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+
+        let mut command = sleeping_helper();
+        let process_tree = ProcessTree::prepare_detachable(&mut command).unwrap();
+        let mut child = ChildCleanupGuard(Some(command.spawn().unwrap()));
+        // The group is joined but the primary thread is never resumed: the
+        // starter is gone between the two steps.
+        // SAFETY: both handles are live for the duration of the call.
+        let assigned = unsafe {
+            AssignProcessToJobObject(process_tree.job, child.child_mut().as_raw_handle() as _)
+        };
+        assert_ne!(assigned, 0, "{}", std::io::Error::last_os_error());
+        drop(process_tree);
+
+        let started = Instant::now();
+        while child.child_mut().try_wait().unwrap().is_none() {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "a suspended child outlived its starter's group handle"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    /// Once resumed, the detached service outlives the group handle of the
+    /// process that started it, as before.
+    /// rule: INV.PLATFORM.PROCESS-TREE-LIFECYCLE
+    #[cfg(windows)]
+    #[test]
+    fn detachable_child_once_resumed_outlives_its_group_handle() {
+        let mut command = sleeping_helper();
+        let mut process_tree = ProcessTree::prepare_detachable(&mut command).unwrap();
+        let mut child = ChildCleanupGuard(Some(command.spawn().unwrap()));
+        process_tree.attach(child.child_mut()).unwrap();
+        drop(process_tree);
+
+        thread::sleep(Duration::from_millis(250));
+        assert!(
+            child.child_mut().try_wait().unwrap().is_none(),
+            "a resumed detached child died with its starter's group handle"
+        );
     }
 
     /// rule: INV.RUNTIME.RUNNER-MUTATION-CANCELLATION

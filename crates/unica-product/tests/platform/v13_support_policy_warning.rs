@@ -58,6 +58,68 @@ fn support_warnings(result: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// rule: INV.SAFETY.APPLY-SUPPORT-GATE
+#[test]
+fn public_document_copy_obeys_the_lock_of_its_registration_owner() {
+    let root_uuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    for lock_root in [false, true] {
+        let root = supported_workspace("deny", 0, true);
+        let src = root.path().join("src");
+        let config = src.join("Configuration.xml");
+        let owner = std::fs::read_to_string(&config).unwrap().replace(
+            "<Configuration>",
+            &format!("<Configuration uuid=\"{root_uuid}\">"),
+        );
+        std::fs::write(&config, &owner).unwrap();
+        let marker = src.join("Ext/ParentConfigurations.bin");
+        if lock_root {
+            let rules = std::fs::read_to_string(&marker)
+                .unwrap()
+                .replace(VENDOR_UUID, root_uuid);
+            std::fs::write(&marker, rules).unwrap();
+        }
+        let mut mcp = McpProcess::start(root.path());
+        initialize_body_mcp(&mut mcp);
+        let view =
+            mcp.completed_tool_call(call_tool(2, "unica.view", json!({"at": "main:Document"})));
+        assert_eq!(view["ok"], true, "{view:#}");
+        let copy = view["data"]["can"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["op"] == "object.copy")
+            .unwrap();
+        assert_eq!(
+            copy["blocked"]["reason"],
+            if lock_root {
+                json!("locked")
+            } else {
+                Value::Null
+            },
+            "{view:#}"
+        );
+        let preview = mcp.completed_tool_call(call_tool(
+            3,
+            "unica.apply",
+            json!({
+                "at":"main:Document", "ops":[{"op":"object.copy","args":{"values":{
+                    "from":"main:Document.First","name":"Second"
+                }}}]
+            }),
+        ));
+        assert_eq!(preview["ok"], !lock_root, "{preview:#}");
+        if lock_root {
+            assert_eq!(
+                preview["diagnostics"][0]["code"], "invalid_state",
+                "{preview:#}"
+            );
+        }
+        assert_eq!(std::fs::read(&config).unwrap(), owner.as_bytes());
+        assert!(!src.join("Documents/Second.xml").exists());
+        mcp.finish();
+    }
+}
+
 /// `warn` permits editing a locked vendor object and says so in the plan and
 /// in the published result; `off` permits it silently; `deny` refuses it.
 /// Both lock sources count: the object rule `locked` and a configuration

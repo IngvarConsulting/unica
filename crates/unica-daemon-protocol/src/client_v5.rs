@@ -4,7 +4,7 @@ pub use crate::task_observation::{TaskObservation, TaskObservationStage, TaskObs
 pub use connections::V5DaemonClient;
 pub use lsp::V5LspExchangeError;
 
-use super::identity::{CoreIdentity, DaemonStateDirectory};
+use super::identity::{CoreIdentity, DaemonStateDirectory, RetainedV5EndpointRecord};
 use super::protocol_v5::{
     decode_v5_server_response, read_bounded_v5_probe_response_frame_before, V5ClientRequest,
     V5DaemonErrorCode, V5EndpointRecord, V5HandshakeServerResponse, V5InvocationRequest,
@@ -191,6 +191,8 @@ impl fmt::Display for V5TransportError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V5TaskExchangeError {
     Protocol(V5DaemonErrorCode),
+    /// A local Result miss bound to the same peer that completed the handshake.
+    TaskNotFoundAtInstance([u8; 16]),
     Transport(TaskObservation),
     SessionPoisoned,
     UnexpectedResponse,
@@ -226,7 +228,7 @@ pub enum V5RawHandshake {
 
 struct StartupEndpointObservation {
     expected_pid: u32,
-    record: Option<V5EndpointRecord>,
+    record: Option<RetainedV5EndpointRecord>,
 }
 
 impl StartupEndpointObservation {
@@ -237,14 +239,14 @@ impl StartupEndpointObservation {
         }
     }
 
-    fn observe(&mut self, record: &V5EndpointRecord) -> bool {
-        if record.pid() != self.expected_pid {
+    fn observe(&mut self, record: RetainedV5EndpointRecord) -> bool {
+        if record.record.pid() != self.expected_pid {
             return false;
         }
         if let Some(observed) = self.record.as_ref() {
-            return observed == record;
+            return observed.same_publication(&record);
         }
-        self.record = Some(record.clone());
+        self.record = Some(record);
         true
     }
 
@@ -252,7 +254,7 @@ impl StartupEndpointObservation {
         let Some(record) = self.record.as_ref() else {
             return Ok(false);
         };
-        state.remove_matching_v5_endpoint_record(record)
+        state.remove_v5_endpoint_if_owned(record)
     }
 }
 
@@ -286,7 +288,11 @@ fn finish_ready_startup<C: V5StartupChildControl>(
                     .saturating_duration_since(Instant::now())
                     .min(STARTUP_CLEANUP_TIMEOUT),
             );
-            let endpoint_cleanup = endpoint.cleanup(state);
+            let endpoint_cleanup = if termination.is_ok() {
+                endpoint.cleanup(state)
+            } else {
+                Ok(false)
+            };
             let mut diagnostic =
                 format!("protocol-v5 daemon became ready but ownership detach failed: {error}");
             if let Err(cleanup) = termination {
@@ -425,6 +431,27 @@ fn daemon_alive(state: &DaemonStateDirectory) -> Result<bool, String> {
     )
 }
 
+/// What a spawned daemon that missed readiness had done: the reason a host
+/// shows when the start ran out of time.
+fn readiness_progress(
+    pid: u32,
+    waited: Duration,
+    endpoint_published: bool,
+    state: &DaemonStateDirectory,
+) -> String {
+    let progress = if endpoint_published {
+        "published its endpoint but did not answer the handshake"
+    } else {
+        "had not published its endpoint"
+    };
+    format!(
+        "; spawned daemon {pid} was still running after {:.1} s and {progress}; \
+         state directory: {}",
+        waited.as_secs_f64(),
+        state.path().display()
+    )
+}
+
 /// The exit of a spawned daemon before readiness, with the reason it
 /// recorded for the persisted state it refused and that state's directory.
 fn exited_before_readiness(
@@ -484,8 +511,16 @@ impl V5DaemonProcessOwner {
         // as ours would, so the lock is awaited for the whole deadline.
         let _spawn_lock = match state.acquire_spawn_lock_before(deadline) {
             Ok(lock) => lock,
+            // The lock is the operating system's and ends with its holder, so
+            // a lock file left on disk never holds it: a live process does.
             Err(_) if Instant::now() >= deadline => {
-                return Err(V5ConnectFailure::not_in_time("spawn lock"))
+                return Err(
+                    V5ConnectFailure::not_in_time("spawn lock").with_note(format!(
+                        "; another live process was starting this build's daemon and held its \
+                     spawn lock until the deadline; state directory: {}",
+                        state.path().display()
+                    )),
+                )
             }
             Err(error) => return Err(error.into()),
         };
@@ -517,6 +552,23 @@ impl V5DaemonProcessOwner {
         // Under the spawn lock no other frontend starts a daemon here: a reason
         // left by an earlier process must not be reported for this child.
         let _ = state.remove_startup_failure();
+        if let Some(child) = unica_bootstrap::BootstrapDaemonChild::spawn_if_supervised(
+            state_root,
+            core_identity.as_str(),
+            idle_grace,
+            readiness_deadline,
+            deadline,
+        )
+        .map_err(|error| format!("failed to start with the Windows daemon owner: {error}"))?
+        {
+            return Self::await_bootstrap_startup(
+                child,
+                &state,
+                &core_identity,
+                readiness_deadline,
+                deadline,
+            );
+        }
         let command = crate::process_command::daemon_process_command(
             &executable,
             state_root,
@@ -534,6 +586,86 @@ impl V5DaemonProcessOwner {
         )
     }
 
+    fn await_bootstrap_startup(
+        mut child: unica_bootstrap::BootstrapDaemonChild,
+        state: &DaemonStateDirectory,
+        core_identity: &CoreIdentity,
+        readiness_deadline: Instant,
+        deadline: Instant,
+    ) -> Result<Self, V5ConnectFailure> {
+        use unica_bootstrap::{BootstrapDaemonCommit, BootstrapDaemonStatus};
+        let pid = child.id();
+        let private_result = (|| {
+            loop {
+                match child.status(readiness_deadline).map_err(|error| {
+                    if error.kind() == io::ErrorKind::TimedOut {
+                        V5ConnectFailure::not_in_time("private spawn readiness")
+                    } else {
+                        V5ConnectFailure::from(error.to_string())
+                    }
+                })? {
+                    BootstrapDaemonStatus::Ready => break,
+                    BootstrapDaemonStatus::Exited(status) => {
+                        return Err(exited_before_readiness(state, pid, status).into());
+                    }
+                    BootstrapDaemonStatus::Pending => {
+                        let remaining = in_time(readiness_deadline, "private spawn readiness")?;
+                        std::thread::sleep(RETRY_INTERVAL.min(remaining));
+                    }
+                }
+            }
+            child
+                .commit(deadline)
+                .map_err(|error| error.to_string().into())
+        })();
+        let commit = match private_result {
+            Ok(commit) => commit,
+            Err(error) => {
+                // A known failure is still private. Only the broker can
+                // abort the retained process for this startup.
+                let cleanup_budget = deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(STARTUP_CLEANUP_TIMEOUT);
+                return Err(match child.abort(Instant::now() + cleanup_budget) {
+                    Ok(()) => error,
+                    Err(cleanup) => error.with_note(format!(
+                        "; protocol-v5 daemon startup cleanup failed: {cleanup}"
+                    )),
+                });
+            }
+        };
+
+        // A lost commit acknowledgement can outlive the broker itself. Only
+        // the retained child and its authenticated endpoint can prove this
+        // earlier startup committed. An unknown outcome authorizes no cleanup.
+        let stage = match commit {
+            BootstrapDaemonCommit::Committed => "committed daemon handshake",
+            BootstrapDaemonCommit::Unknown => "indeterminate daemon handoff",
+        };
+        loop {
+            let remaining = in_time(deadline, stage)?;
+            if !child.daemon_is_alive() {
+                return Err(format!("the exact daemon exited during {stage}").into());
+            }
+            if let Some(record) = state.read_v5_endpoint_record()? {
+                if record.core_identity() != core_identity {
+                    return Err("protocol-v5 endpoint belongs to a foreign core identity".into());
+                }
+                if record.pid() == pid {
+                    match Self::connect_classified_before(record, deadline) {
+                        Ok(owner) if child.daemon_is_alive() => return Ok(owner),
+                        Ok(_) => {
+                            return Err(format!("the exact daemon exited during {stage}").into())
+                        }
+                        Err(ConnectionFailure::Unavailable(_)) => {}
+                        Err(failure) => return Err(failure.into()),
+                    }
+                }
+            }
+            std::thread::sleep(RETRY_INTERVAL.min(remaining));
+        }
+    }
+
     fn await_startup_before(
         child: &mut ManagedStartupChild,
         state: &DaemonStateDirectory,
@@ -541,6 +673,7 @@ impl V5DaemonProcessOwner {
         readiness_deadline: Instant,
         deadline: Instant,
     ) -> Result<Self, V5ConnectFailure> {
+        let started = Instant::now();
         let expected_pid = child.id();
         let mut endpoint = StartupEndpointObservation::new(expected_pid);
 
@@ -555,17 +688,17 @@ impl V5DaemonProcessOwner {
             if let Some(status) = child_status {
                 break Err(exited_before_readiness(state, expected_pid, status).into());
             }
-            let record = match state.read_v5_endpoint_record() {
+            let record = match state.read_v5_endpoint_record_retained() {
                 Ok(record) => record,
                 Err(error) => break Err(error.into()),
             };
             if let Some(record) = record {
-                if record.core_identity() != core_identity {
+                if record.record.core_identity() != core_identity {
                     break Err("protocol-v5 endpoint belongs to a foreign core identity"
                         .to_string()
                         .into());
                 }
-                if record.pid() == expected_pid {
+                if record.record.pid() == expected_pid {
                     let child_status = match child.try_wait_status() {
                         Ok(status) => status,
                         Err(error) => break Err(error.into()),
@@ -573,8 +706,10 @@ impl V5DaemonProcessOwner {
                     if let Some(status) = child_status {
                         break Err(exited_before_readiness(state, expected_pid, status).into());
                     }
-                    if endpoint.observe(&record) {
-                        match Self::connect_classified_before(record, readiness_deadline) {
+                    let connection_record = record.record.clone();
+                    if endpoint.observe(record) {
+                        match Self::connect_classified_before(connection_record, readiness_deadline)
+                        {
                             Ok(owner) => break Ok(owner),
                             Err(ConnectionFailure::Rejected(message)) => break Err(message.into()),
                             // Not ready yet, or the readiness window ran out:
@@ -597,13 +732,25 @@ impl V5DaemonProcessOwner {
                 finish_ready_startup(owner, child, state, &endpoint, deadline).map_err(Into::into)
             }
             Err(error) => {
+                let mut note = String::new();
+                if matches!(error, V5ConnectFailure::NotInTime { .. }) {
+                    note.push_str(&readiness_progress(
+                        expected_pid,
+                        started.elapsed(),
+                        endpoint.record.is_some(),
+                        state,
+                    ));
+                }
                 let cleanup = child.terminate_bounded(
                     deadline
                         .saturating_duration_since(Instant::now())
                         .min(STARTUP_CLEANUP_TIMEOUT),
                 );
-                let endpoint_cleanup = endpoint.cleanup(state);
-                let mut note = String::new();
+                let endpoint_cleanup = if cleanup.is_ok() {
+                    endpoint.cleanup(state)
+                } else {
+                    Ok(false)
+                };
                 if let Err(cleanup) = cleanup {
                     note.push_str(&format!(
                         "; protocol-v5 daemon startup cleanup failed: {cleanup}"
@@ -710,6 +857,16 @@ impl V5DaemonProcessOwner {
 
     pub fn control_endpoint(&self) -> V5EndpointRecord {
         self.record.clone()
+    }
+
+    pub fn bind_task_result_miss(&self, error: V5TaskExchangeError) -> V5TaskExchangeError {
+        if error != V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound) {
+            return error;
+        }
+        match uuid::Uuid::parse_str(self.record.instance_id()) {
+            Ok(instance) => V5TaskExchangeError::TaskNotFoundAtInstance(instance.into_bytes()),
+            Err(_) => V5TaskExchangeError::MalformedResponse,
+        }
     }
 
     /// Manual control follows the original endpoint and exact key. It never
@@ -1650,26 +1807,40 @@ mod medium_tests {
     fn failed_startup_cleanup_never_adopts_successor_with_reused_pid() {
         let (_root, state) = state_directory();
         let observed = V5EndpointRecord::new(CoreIdentity::production_v5(), 41_001).unwrap();
-        drop(state.publish_v5_endpoint_record(&observed).unwrap());
-        let observed = state.read_v5_endpoint_record().unwrap().unwrap();
+        let publication = state.publish_v5_endpoint_record(&observed).unwrap();
         let mut endpoint = StartupEndpointObservation::new(observed.pid());
-        assert!(endpoint.observe(&observed));
+        assert!(endpoint.observe(publication));
 
         let successor = V5EndpointRecord::new(CoreIdentity::production_v5(), 41_002).unwrap();
         assert_eq!(successor.pid(), observed.pid(), "PID-reuse fixture drift");
         assert_ne!(successor, observed, "full endpoint identity must change");
+        let replacement = state.publish_v5_endpoint_record(&successor).unwrap();
         assert!(
-            !endpoint.observe(&successor),
+            !endpoint.observe(replacement),
             "startup observation adopted a different same-PID record"
         );
-        drop(state.publish_v5_endpoint_record(&successor).unwrap());
-
         assert!(!endpoint.cleanup(&state).unwrap());
         assert_eq!(
             state.read_v5_endpoint_record().unwrap(),
             Some(successor),
             "cleanup adopted and removed the same-PID successor"
         );
+    }
+
+    /// rule: INV.SAFETY.DAEMON-ENDPOINT-OWNERSHIP
+    #[test]
+    fn failed_startup_preserves_a_byte_identical_replacement_endpoint() {
+        let (_root, state) = state_directory();
+        let record = V5EndpointRecord::new(CoreIdentity::production_v5(), 41_001).unwrap();
+        let publication = state.publish_v5_endpoint_record(&record).unwrap();
+        let mut endpoint = StartupEndpointObservation::new(record.pid());
+        assert!(endpoint.observe(publication));
+
+        let replacement = state.publish_v5_endpoint_record(&record).unwrap();
+        assert!(!endpoint.observe(replacement));
+
+        assert!(!endpoint.cleanup(&state).unwrap());
+        assert_eq!(state.read_v5_endpoint_record().unwrap(), Some(record));
     }
 
     #[test]
@@ -1706,6 +1877,118 @@ mod medium_tests {
     }
 
     #[test]
+    #[ignore = "helper process for initial_startup_accepts_delayed_child_readiness"]
+    fn delayed_readiness_child_fixture() {
+        let root = PathBuf::from(std::env::var_os("UNICA_TEST_DELAYED_READINESS_ROOT").unwrap());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let state = DaemonStateDirectory::open(&root, &CoreIdentity::production_v5()).unwrap();
+        std::fs::write(root.join("child-ready"), b"ready").unwrap();
+        while !root.join("publish").exists() {
+            assert!(
+                Instant::now() < deadline,
+                "parent did not release readiness gate"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let record = V5EndpointRecord::new(
+            CoreIdentity::production_v5(),
+            listener.local_addr().unwrap().port(),
+        )
+        .unwrap();
+        let _publication = state.publish_v5_endpoint_record(&record).unwrap();
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "parent did not connect");
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("accept parent: {error}"),
+            }
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut hello = String::new();
+        reader.read_line(&mut hello).unwrap();
+        let hello: V5ClientRequest = serde_json::from_str(&hello).unwrap();
+        let (version, token, identity, lease) = hello.hello_parts().expect("authenticated hello");
+        assert_eq!(version, super::super::protocol_v5::DAEMON_PROTOCOL_VERSION);
+        assert_eq!(token, record.token());
+        assert_eq!(identity, record.core_identity());
+        assert!(!lease.is_empty());
+        writeln!(
+            stream,
+            "{}",
+            serde_json::to_string(&V5HandshakeServerResponse::ready(&record)).unwrap()
+        )
+        .unwrap();
+        let mut remaining = Vec::new();
+        reader.read_to_end(&mut remaining).unwrap();
+    }
+
+    #[test]
+    fn initial_startup_accepts_delayed_child_readiness() {
+        use unica_process::test_support::wait_for_detached_child_exit;
+        let (root, state) = state_directory();
+        let physical_root = std::fs::canonicalize(root.path()).unwrap();
+        let fixture_deadline = Instant::now() + Duration::from_secs(30);
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "client_v5::medium_tests::delayed_readiness_child_fixture",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("UNICA_TEST_DELAYED_READINESS_ROOT", &physical_root);
+        let mut child =
+            ManagedStartupChild::spawn_configured_before(command, fixture_deadline).unwrap();
+        let pid = child.id();
+        while !root.path().join("child-ready").exists() {
+            assert!(
+                Instant::now() < fixture_deadline,
+                "child did not reach readiness gate"
+            );
+            assert!(
+                child.try_wait_status().unwrap().is_none(),
+                "fixture exited before its gate"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let started = Instant::now();
+        let deadline = started + STARTUP_READINESS_TIMEOUT;
+        let cleanup_reserve = (STARTUP_READINESS_TIMEOUT / 3).min(STARTUP_CLEANUP_TIMEOUT);
+        let result = thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_secs(6));
+                std::fs::write(root.path().join("publish"), b"publish").unwrap();
+            });
+            V5DaemonProcessOwner::await_startup_before(
+                &mut child,
+                &state,
+                &CoreIdentity::production_v5(),
+                deadline - cleanup_reserve,
+                deadline,
+            )
+        });
+        let owner = result.expect("initial startup must accept delayed child readiness");
+        assert!(started.elapsed() >= Duration::from_secs(6));
+        assert_eq!(owner.daemon_pid(), pid);
+        drop(owner);
+        assert!(
+            wait_for_detached_child_exit(pid, Duration::from_secs(5)),
+            "readiness fixture outlived its connection"
+        );
+    }
+
+    #[test]
     fn failed_readiness_kills_the_child_within_the_original_budget() {
         use unica_process::test_support::{long_running_command, wait_for_process_exit};
         let (_root, state) = state_directory();
@@ -1723,16 +2006,20 @@ mod medium_tests {
             started + Duration::from_millis(300),
             deadline,
         );
+        let Err(V5ConnectFailure::NotInTime {
+            stage: "spawn readiness",
+            note,
+        }) = outcome
+        else {
+            panic!("unexpected startup outcome");
+        };
+        // The refusal names what the child had done and where (#3083).
         assert!(
-            matches!(
-                outcome,
-                Err(V5ConnectFailure::NotInTime {
-                    stage: "spawn readiness",
-                    ..
-                })
-            ),
-            "unexpected startup outcome"
+            note.contains(&format!("spawned daemon {pid} was still running after")),
+            "{note}"
         );
+        assert!(note.contains("had not published its endpoint"), "{note}");
+        assert!(note.contains(&state.path().display().to_string()), "{note}");
         assert!(
             Instant::now() < deadline,
             "startup cleanup replenished the deadline"
@@ -1744,13 +2031,56 @@ mod medium_tests {
         assert!(state.read_v5_endpoint_record().unwrap().is_none());
     }
 
+    /// A spawn lock held by a live process is awaited to the deadline, and
+    /// the refusal says so. Once the holder lets go, the lock file left on
+    /// disk holds nothing (#3083).
+    #[test]
+    fn held_spawn_lock_refusal_names_its_cause_and_a_left_file_holds_nothing() {
+        let (root, state) = state_directory();
+        let state_root = std::fs::canonicalize(root.path()).unwrap();
+        let holder = state.acquire_spawn_lock(Duration::from_millis(50)).unwrap();
+        let outcome = V5DaemonProcessOwner::connect_or_spawn_before(
+            &state_root,
+            CoreIdentity::production_v5(),
+            PathBuf::from("unused-behind-held-spawn-lock"),
+            Duration::from_secs(1),
+            Instant::now() + Duration::from_millis(200),
+        );
+        let Err(V5ConnectFailure::NotInTime {
+            stage: "spawn lock",
+            note,
+        }) = outcome
+        else {
+            panic!("a held spawn lock must end in the spawn lock stage");
+        };
+        assert!(
+            note.contains("held its spawn lock until the deadline"),
+            "{note}"
+        );
+        assert!(note.contains(&state.path().display().to_string()), "{note}");
+
+        drop(holder);
+        // Windows locks this file and leaves it behind; elsewhere the lock is
+        // on the directory, so a left file is placed here to the same effect.
+        let left = state.path().join(".daemon-spawn.lock");
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&left)
+            .unwrap();
+        assert!(left.is_file());
+        assert!(state
+            .acquire_spawn_lock_before(Instant::now() + Duration::from_millis(50))
+            .is_ok());
+    }
+
     #[test]
     fn failed_detach_cleanup_never_replenishes_the_request_deadline() {
         let (_root, state) = state_directory();
         for budget in [Duration::ZERO, Duration::from_millis(40)] {
             let (owner, _peer) = connected_owner();
             let mut endpoint = StartupEndpointObservation::new(owner.record.pid());
-            endpoint.observe(&owner.record);
+            assert!(endpoint.observe(state.publish_v5_endpoint_record(&owner.record).unwrap()));
             let mut child = DetachFailingChild::default();
             let result = finish_ready_startup(
                 owner,
@@ -1765,14 +2095,47 @@ mod medium_tests {
         }
     }
 
+    /// rule: INV.SAFETY.DAEMON-ENDPOINT-OWNERSHIP
+    #[test]
+    fn unknown_handoff_does_not_remove_the_observed_endpoint() {
+        struct UnknownHandoff;
+
+        impl V5StartupChildControl for UnknownHandoff {
+            fn detach(&mut self, _: Instant) -> Result<(), String> {
+                Err("daemon handoff result unknown after recovery".into())
+            }
+
+            fn terminate_bounded(&mut self, _: Duration) -> Result<(), String> {
+                Err("cannot prove startup termination".into())
+            }
+        }
+
+        let (_root, state) = state_directory();
+        let (owner, _peer) = connected_owner();
+        let observed = owner.record.clone();
+        let publication = state.publish_v5_endpoint_record(&observed).unwrap();
+        let mut endpoint = StartupEndpointObservation::new(observed.pid());
+        assert!(endpoint.observe(publication));
+
+        let result = finish_ready_startup(
+            owner,
+            &mut UnknownHandoff,
+            &state,
+            &endpoint,
+            Instant::now() + CONNECT_TIMEOUT,
+        );
+        assert!(matches!(result, Err(error) if error.contains("handoff result unknown")));
+        assert_eq!(state.read_v5_endpoint_record().unwrap(), Some(observed));
+    }
+
     #[test]
     fn detach_failure_cleanup_is_identity_bound_to_observed_ready_record() {
         let (_root, state) = state_directory();
         let (owner, peer) = connected_owner();
         let observed = owner.record.clone();
-        drop(state.publish_v5_endpoint_record(&observed).unwrap());
+        let publication = state.publish_v5_endpoint_record(&observed).unwrap();
         let mut endpoint = StartupEndpointObservation::new(observed.pid());
-        assert!(endpoint.observe(&observed));
+        assert!(endpoint.observe(publication));
         let mut child = DetachFailingChild::default();
 
         let error = match finish_ready_startup(

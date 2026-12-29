@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22">
+  <Configuration uuid="a5c5fff6-63aa-4d08-ad46-44b1a56926d9">
+    <Properties>
+      <Name>Base</Name>
+      <CompatibilityMode>Version8_3_10</CompatibilityMode>
+    </Properties>
+    <ChildObjects/>
+  </Configuration>
+</MetaDataObject>

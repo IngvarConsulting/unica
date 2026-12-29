@@ -10,6 +10,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "literal"
+        },
+        {
+          "pointer": "/data/matches/0/snippet",
+          "contains": "Функция"
+        },
+        {
+          "pointer": "/data/matches/5",
+          "absent": true
+        }
       ]
     }
   ],

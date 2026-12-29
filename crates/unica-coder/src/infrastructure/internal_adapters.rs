@@ -3361,6 +3361,238 @@ analyze_timeout_seconds = 900
         cleanup_context(&context);
     }
 
+    #[test]
+    fn bound_external_diagnostic_batch_reads_the_base_but_reports_only_the_object() {
+        struct ExternalScope {
+            base: PathBuf,
+            selected: PathBuf,
+            module: PathBuf,
+        }
+        impl ProcessRunner for ExternalScope {
+            fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
+                let value = |flag: &str| {
+                    command
+                        .args
+                        .windows(2)
+                        .find(|pair| pair[0] == flag)
+                        .unwrap()[1]
+                        .as_str()
+                };
+                let normalized = |path: &str| normalize_path_identity(Path::new(path)).unwrap();
+                assert_eq!(normalized(value("--source-dir")), self.selected);
+                assert_eq!(normalized(value("--configuration-root")), self.base);
+                assert_eq!(
+                    normalized(value("--external").strip_prefix("Поставки=").unwrap()),
+                    self.selected
+                );
+                assert_eq!(value("--external-depends-on"), "Поставки=");
+                assert!(command.args.iter().any(|arg| arg == "--no-extensions"));
+                assert!(!command
+                    .args
+                    .iter()
+                    .any(|arg| matches!(arg.as_str(), "--no-externals" | "--extension")));
+                let scope: Value =
+                    serde_json::from_slice(&fs::read(value("--diff-filter")).unwrap()).unwrap();
+                let files = scope["files"].as_object().unwrap();
+                assert_eq!(files.len(), 1);
+                assert_eq!(normalized(files.keys().next().unwrap()), self.module);
+                let stream = [
+                    json!({"type":"start","total_files":1,"version":"test"}),
+                    json!({"type":"file","path":self.module,"diagnostics":[]}),
+                    json!({"type":"done","elapsed_secs":0.1,"total_files":1,"total_diagnostics":0,"failed_files":0}),
+                ].map(|item|item.to_string()).join("\n");
+                Ok(analyze_process_output(&stream))
+            }
+        }
+
+        let context = temp_context("external-diagnostics");
+        let root = normalize_path_identity(&context.workspace_root).unwrap();
+        let base = root.join("base");
+        let selected = root.join("tools");
+        let module = selected.join("Поставки/Ext/ObjectModule.bsl");
+        fs::create_dir_all(&base).unwrap();
+        fs::create_dir_all(module.parent().unwrap()).unwrap();
+        fs::write(root.join("v8project.yaml"),"format: DESIGNER\nsource-set:\n  - {name: Main, type: CONFIGURATION, path: base}\n  - {name: Reports, type: EXTERNAL_REPORTS, path: tools, dependsOn: [Main]}\n").unwrap();
+        fs::write(base.join("Configuration.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration /></MetaDataObject>"#).unwrap();
+        fs::write(selected.join("Поставки.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><ExternalReport><Properties><Name>Поставки</Name></Properties></ExternalReport></MetaDataObject>"#).unwrap();
+        for path in [base.join("A.bsl"), module.clone()] {
+            fs::write(path, "Procedure A() EndProcedure\n").unwrap();
+        }
+        let runner = ExternalScope {
+            base,
+            selected,
+            module,
+        };
+        let adapter = BslAnalyzerMcpAdapter::with_process_runner(
+            &runner,
+            crate::infrastructure::analysis_composition::environment(),
+        );
+        for target in [None, Some(runner.module.as_path())] {
+            let result = adapter
+                .analyze_diagnostic_batch(
+                    &context,
+                    &runner.selected,
+                    target,
+                    Some(Duration::from_secs(30)),
+                    &CancellationToken::new(),
+                )
+                .unwrap();
+            assert!(result.outcome.complete, "{:?}", result.outcome);
+            assert_eq!(result.files.processed, Some(1));
+        }
+        cleanup_context(&context);
+    }
+
+    #[test]
+    fn composed_diagnostic_check_confines_a_whole_set_to_its_two_modules() {
+        enum Report {
+            Complete,
+            Missing,
+            Nested,
+        }
+
+        struct ShowScope {
+            selected: PathBuf,
+            parent: PathBuf,
+            dependency: PathBuf,
+            modules: Vec<PathBuf>,
+            report: Report,
+        }
+
+        impl ProcessRunner for ShowScope {
+            fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
+                let value = |name: &str| {
+                    command
+                        .args
+                        .windows(2)
+                        .find(|pair| pair[0] == name)
+                        .unwrap()[1]
+                        .as_str()
+                };
+                let normalized = |path: &str| normalize_path_identity(Path::new(path)).unwrap();
+                assert_eq!(normalized(value("--source-dir")), self.selected);
+                assert_eq!(normalized(value("--configuration-root")), self.parent);
+                let flags = command
+                    .args
+                    .windows(2)
+                    .filter(|pair| pair[0] == "--extension")
+                    .map(|pair| pair[1].split_once('=').unwrap())
+                    .map(|(name, path)| (name, normalized(path)))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    flags,
+                    [
+                        ("Consumer", self.selected.clone()),
+                        ("Provider", self.dependency.clone())
+                    ]
+                );
+                assert_eq!(value("--extension-depends-on"), "Consumer=Provider");
+                assert!(command.args.iter().any(|arg| arg == "--no-externals"));
+                let scope: Value =
+                    serde_json::from_slice(&fs::read(value("--diff-filter")).unwrap()).unwrap();
+                assert_eq!(
+                    scope["files"]
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .map(|path| normalized(path))
+                        .collect::<Vec<_>>(),
+                    self.modules,
+                );
+                let (extra_file, extra_findings) = match self.report {
+                    Report::Complete => (Some(self.modules[1].clone()), vec![]),
+                    Report::Missing => (None, vec![]),
+                    Report::Nested => (
+                        Some(self.selected.join("nested/A.bsl")),
+                        vec![json!({
+                            "code":"ForeignFinding", "message":"out-of-scope",
+                            "severity":"warning", "start_line":0, "start_column":0,
+                            "end_line":0, "end_column":1,
+                        })],
+                    ),
+                };
+                let files = 1 + usize::from(extra_file.is_some());
+                let mut lines = vec![
+                    json!({"type":"start","total_files":files,"version":"test"}),
+                    json!({"type":"file","path":self.modules[0],"diagnostics":[]}),
+                ];
+                if let Some(path) = extra_file {
+                    lines.push(json!({"type":"file","path":path,"diagnostics":extra_findings}));
+                }
+                lines.push(json!({"type":"done","elapsed_secs":0.1,"total_files":files,"total_diagnostics":extra_findings.len(),"failed_files":0}));
+                let stream = lines
+                    .into_iter()
+                    .map(|line| line.to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(analyze_process_output(&stream))
+            }
+        }
+
+        let context = temp_context("composed-whole-diagnostics");
+        let root = normalize_path_identity(&context.workspace_root).unwrap();
+        fs::write(
+            root.join("v8project.yaml"),
+            "\
+format: DESIGNER
+source-set:
+  - {name: Base, type: CONFIGURATION, path: base}
+  - {name: Consumer, type: EXTENSION, path: consumer, dependsOn: [Provider]}
+  - {name: Provider, type: EXTENSION, path: provider, dependsOn: [Base]}
+  - {name: Unrelated, type: EXTENSION, path: consumer/nested}
+",
+        )
+        .unwrap();
+        for set in ["base", "consumer", "provider", "consumer/nested"] {
+            let folder = root.join(set);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("Configuration.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration /></MetaDataObject>"#).unwrap();
+            fs::write(folder.join("A.bsl"), "Procedure A() EndProcedure\n").unwrap();
+        }
+        fs::write(root.join("consumer/B.bsl"), "Procedure B() EndProcedure\n").unwrap();
+        for (report, expected_error) in [
+            (Report::Complete, None),
+            (Report::Missing, Some("diagnostics_incomplete")),
+            (Report::Nested, Some("diagnostics_invalid")),
+        ] {
+            let runner = ShowScope {
+                selected: root.join("consumer"),
+                parent: root.join("base"),
+                dependency: root.join("provider"),
+                modules: vec![root.join("consumer/A.bsl"), root.join("consumer/B.bsl")],
+                report,
+            };
+            let result = BslAnalyzerMcpAdapter::with_process_runner(
+                &runner,
+                crate::infrastructure::analysis_composition::environment(),
+            )
+            .analyze_diagnostic_batch(
+                &context,
+                &runner.selected,
+                None,
+                Some(Duration::from_secs(30)),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+            assert_eq!(
+                result
+                    .outcome
+                    .error
+                    .as_ref()
+                    .map(|error| error.code.as_str()),
+                expected_error
+            );
+            assert!(result.outcome.observations.is_empty());
+            if expected_error.is_none() {
+                assert!(result.outcome.complete, "{:?}", result.outcome);
+                assert_eq!(result.files.processed, Some(2));
+            } else {
+                assert!(!result.outcome.complete);
+            }
+        }
+        cleanup_context(&context);
+    }
+
     /// bsl-analyzer v0.2.86 validates `[diagnostics.baseline]` before `start`
     /// and exits 1 with the cause on stderr (`analyze.rs`). The module check
     /// must see a named, incomplete section, not "provider is unavailable";
@@ -3675,18 +3907,77 @@ analyze_timeout_seconds = 900
         );
     }
 
+    mod medium_diagnostics_process_failure;
+
+    /// rule: INV.ANALYSIS.ANALYZER-PROCESS-FAILURE
+    #[test]
+    fn diagnostics_analyze_keeps_verified_partial_files_only_after_normal_exit() {
+        let stream = concat!(
+            r#"{"type":"start","total_files":1,"version":"0.4.8"}"#,
+            "\n",
+            r#"{"type":"file","path":"CommonModules/Probe/Ext/Module.bsl","diagnostics":[],"completeness":{"status":"incomplete","reason":"notify_projection"}}"#,
+            "\n",
+            r#"{"type":"done","elapsed_secs":1,"total_files":1,"total_diagnostics":0,"failed_files":0,"incomplete_files":1}"#,
+            "\n",
+        );
+        for timed_out in [true, false] {
+            let context = temp_context(&format!("diagnostics-partial-{timed_out}"));
+            let mut output = analyze_process_output(stream);
+            output.status_success = false;
+            output.timed_out = timed_out;
+            output.status = "exit status: 1".to_string();
+            let runner = FakeProcessRunner { output };
+            let result = invoke_analyze(
+                &BslAnalyzerMcpAdapter::with_process_runner(
+                    &runner,
+                    crate::infrastructure::analysis_composition::environment(),
+                ),
+                &Map::new(),
+                &context,
+                false,
+            );
+            cleanup_context(&context);
+            assert!(!result.outcome.ok);
+            if timed_out {
+                assert_eq!(result.run_failure, Some(AnalyzerRunFailureKind::TimedOut));
+                assert!(result.diagnostics.is_none());
+            } else {
+                assert_eq!(result.run_failure, Some(AnalyzerRunFailureKind::Exited));
+                let outcome = result.diagnostics.unwrap().outcome;
+                assert!(!outcome.complete);
+                assert!(outcome.error.is_none());
+                assert_eq!(outcome.observations.len(), 1);
+            }
+        }
+    }
+
+    const PARTIAL_FINDING_THEN_INVALID: &str = concat!(
+        "{\"type\":\"start\",\"total_files\":1,\"version\":\"0.2.62\"}\n",
+        "{\"type\":\"file\",\"path\":\"CommonModules/Probe/Ext/Module.bsl\",",
+        "\"diagnostics\":[{\"code\":\"LineLength\",\"message\":\"partial-finding-sentinel\",",
+        "\"severity\":\"Warning\",\"start_line\":1,\"start_column\":0,",
+        "\"end_line\":1,\"end_column\":1,\"tags\":[]}]}\n",
+        "invalid-jsonl-sentinel\n",
+    );
+
+    /// rule: INV.ANALYSIS.ANALYZER-PROCESS-FAILURE
     #[test]
     fn diagnostics_analyze_process_failure_takes_priority_over_invalid_stream() {
-        for (index, (cancelled, timed_out, expected)) in [
-            (true, false, "cancelled:"),
-            (false, true, "timed out"),
-            (false, false, "exit status: 2"),
+        for (index, (cancelled, timed_out, expected, kind)) in [
+            (true, false, "cancelled:", AnalyzerRunFailureKind::Cancelled),
+            (false, true, "timed out", AnalyzerRunFailureKind::TimedOut),
+            (
+                false,
+                false,
+                "exit status: 2",
+                AnalyzerRunFailureKind::Exited,
+            ),
         ]
         .into_iter()
         .enumerate()
         {
             let context = temp_context(&format!("diagnostics-process-priority-{index}"));
-            let mut output = analyze_process_output("invalid-event");
+            let mut output = analyze_process_output(PARTIAL_FINDING_THEN_INVALID);
             output.status_success = false;
             output.cancelled = cancelled;
             output.timed_out = timed_out;
@@ -3704,6 +3995,8 @@ analyze_timeout_seconds = 900
             cleanup_context(&context);
             assert!(!result.outcome.ok);
             assert!(result.diagnostics.is_none());
+            assert!(result.data.is_none());
+            assert_eq!(result.run_failure, Some(kind));
             assert!(result.outcome.stdout.is_none());
             assert!(
                 result

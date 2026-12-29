@@ -4,6 +4,12 @@
   "area": "Управляемые формы",
   "task": "Прочитать условное оформление формы по выданным адресам: selection, typed filter, Color и локализованный текст; проверить полные значения, четыре реквизита и неизменность исходников.",
   "workspace": "tests/fixtures/acceptance/form-conditional-appearance",
+  "journey": {
+    "client": "agent",
+    "request": "Почему в форме Appearance вместо пустого контрагента появляется текст «Все контрагенты»?",
+    "outcome": "Когда контрагент не заполнен, правило условного оформления подставляет этот текст и цвет DisabledText.",
+    "last": 5
+  },
   "wire": [
     {
       "tool": "unica.view",
@@ -19,13 +25,13 @@
           "eq": "Form"
         },
         {
-          "pointer": "/data/branches/3/at",
+          "pointer": "/data/branches/5/at",
           "eq": "main:CommonForm.Appearance.Setting"
         }
       ],
       "captures": {
         "settings": {
-          "pointer": "/data/branches/3/at"
+          "pointer": "/data/branches/5/at"
         },
         "attributes": {
           "pointer": "/data/branches/1/at"
@@ -143,15 +149,7 @@
               {
                 "type": "SettingsParameterValue",
                 "parameter": "Текст",
-                "value": {
-                  "kind": "localizedString",
-                  "values": [
-                    {
-                      "language": "ru",
-                      "content": "Все контрагенты"
-                    }
-                  ]
-                }
+                "value": "ru = 'Все контрагенты'"
               }
             ]
           }
@@ -206,22 +204,9 @@
               {
                 "type": "SettingsParameterValue",
                 "parameter": "Текст",
-                "value": {
-                  "kind": "localizedString",
-                  "values": [
-                    {
-                      "language": "ru",
-                      "content": "Все контрагенты"
-                    }
-                  ]
-                }
+                "value": "ru = 'Все контрагенты'"
               }
-            ],
-            "support": {
-              "editable": true,
-              "reason": "notSupported",
-              "policy": "deny"
-            }
+            ]
           }
         },
         {
@@ -264,6 +249,37 @@
           "path": "v8project.yaml",
           "kind": "sha256",
           "eq": "$capture.unchanged4"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonForm.NilForm"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/limits",
+          "contains": "ConditionalAppearance: корень Form помечен xsi:nil или значение xsi:nil недопустимо"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonForm.NilForm.Setting.ConditionalAppearance.Item.Rule1"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: form conditional appearance setting was not found",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "not_found"
         }
       ]
     }

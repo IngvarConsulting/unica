@@ -1,7 +1,7 @@
 {
   "id": "S317",
   "area": "Код BSL",
-  "task": "Найти определение функции по смыслу",
+  "task": "Проверить отказ смыслового поиска при недоступном поставщике",
   "wire": [
     {
       "tool": "unica.search",
@@ -11,6 +11,12 @@
       },
       "expect": [
         "provider"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "provider_unavailable"
+        }
       ]
     }
   ]

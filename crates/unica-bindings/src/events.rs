@@ -11,9 +11,7 @@ use unica_bsl::event_text::RequiredEventDirective;
 use unica_bsl::profile::{ModuleCapability, PlatformProfile};
 use unica_bsl::projection::{EventProjection, EventState, MethodKind, ModuleProjectionSet};
 use unica_forms::event_targets::{PropertyEventOwner, PropertyEventOwnerKind};
-use unica_forms::events::{
-    form_event_handler_signature_8_3_27, FormDefinitionKind, FormElementKind,
-};
+use unica_forms::events::{form_event_handler_signature, FormDefinitionKind, FormElementKind};
 use unica_forms::facts::{FormEventEvidence, FormInfoElement, FormInfoEvent};
 use unica_metadata::event::FormCallType;
 use unica_metadata::event_catalog::PlatformEventSpec;
@@ -29,6 +27,8 @@ pub struct EventProjectionError {
 pub enum EventProjectionErrorKind {
     ProviderUnavailable,
     InvalidSource,
+    NotFound,
+    Conflict,
 }
 
 impl EventProjectionError {
@@ -46,12 +46,30 @@ impl EventProjectionError {
         }
     }
 
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            kind: EventProjectionErrorKind::NotFound,
+            message: message.into(),
+        }
+    }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            kind: EventProjectionErrorKind::Conflict,
+            message: message.into(),
+        }
+    }
+
     pub const fn kind(&self) -> EventProjectionErrorKind {
         self.kind
     }
 
     pub const fn code(&self) -> RefusalCode {
-        RefusalCode::ProviderUnavailable
+        match self.kind {
+            EventProjectionErrorKind::Conflict => RefusalCode::Conflict,
+            EventProjectionErrorKind::NotFound => RefusalCode::NotFound,
+            _ => RefusalCode::ProviderUnavailable,
+        }
     }
 }
 
@@ -94,12 +112,14 @@ pub struct EventImplementationShape {
 pub fn project_platform_event_implementation(
     event_at: &QualifiedAddress,
     module_at: &QualifiedAddress,
+    platform: PlatformProfile,
     capability: ModuleCapability,
     module_text: Option<&str>,
 ) -> Result<EventImplementationShape, EventProjectionError> {
     let record = project_module_event_record(
         ModuleProjectionRequest {
             at: module_at,
+            platform,
             capability,
             title: String::new(),
             rev: "",
@@ -145,11 +165,14 @@ pub fn project_property_event_implementation(
         .map(unica_address::address::AddressSegment::kind);
     let inputs = form_semantic_inputs(&form_at.to_string(), &evidence);
     validate_owner_chain(owner_chain, &inputs)?;
-    let capability = PlatformProfile::v8_3_27()
+    // Линия набора уже установлена в контексте формы: профиль берётся по ней.
+    let platform = PlatformProfile::for_line_or_base(evidence.context.platform_line);
+    let capability = platform
         .module_capability(module_at)
         .ok_or_else(|| EventProjectionError::unavailable("form module capability is absent"))?;
     let module = project_module(ModuleProjectionRequest {
         at: module_at,
+        platform,
         capability,
         title: String::new(),
         rev: "",
@@ -274,7 +297,7 @@ fn shape_from_spec(
     let catalog_signature = match directive_owner {
         EventDirectiveOwner::Platform(_) => spec.signature_ru.clone(),
         EventDirectiveOwner::Property(owner) => {
-            form_event_handler_signature_8_3_27(owner.catalog_owner(), spec)
+            form_event_handler_signature(owner.catalog_owner(), spec)
         }
     };
     let signature = substitute_catalog_handler(&catalog_signature, &spec.handler_ru, &handler)?;
@@ -341,11 +364,13 @@ fn substitute_catalog_handler(
 pub fn project_platform_event(
     event_at: &QualifiedAddress,
     module_at: &QualifiedAddress,
+    platform: PlatformProfile,
     capability: ModuleCapability,
     module_text: Option<&str>,
 ) -> Result<EventProjection, EventProjectionError> {
     let projection = project_module(ModuleProjectionRequest {
         at: module_at,
+        platform,
         capability,
         title: String::new(),
         rev: "",
@@ -384,12 +409,14 @@ pub fn project_property_events(
 ) -> Result<Vec<EventProjection>, EventProjectionError> {
     let module_at = QualifiedAddress::parse(&format!("{form_at}.Module.Form"))
         .map_err(|error| EventProjectionError::unavailable(error.to_string()))?;
-    let capability = PlatformProfile::v8_3_27()
+    let platform = PlatformProfile::for_line_or_base(evidence.context.platform_line);
+    let capability = platform
         .module_capability(&module_at)
         .ok_or_else(|| EventProjectionError::unavailable("form module capability is absent"))?;
     let inputs = form_semantic_inputs(&form_at.to_string(), evidence);
     let module = project_module(ModuleProjectionRequest {
         at: &module_at,
+        platform,
         capability,
         title: String::new(),
         rev: "",
@@ -427,7 +454,15 @@ pub fn form_semantic_inputs(form_at: &str, evidence: &FormEventEvidence) -> Form
             .map(|event| form_event_binding(FormBindingOwner::Form, form_at, event))
             .collect(),
     };
-    collect_element_semantics(form_at, &evidence.elements, false, &mut inputs);
+    fn count(elements: &[FormInfoElement], counts: &mut std::collections::HashMap<String, usize>) {
+        for item in elements {
+            *counts.entry(item.name.to_lowercase()).or_default() += 1;
+            count(&item.children, counts);
+        }
+    }
+    let mut counts = std::collections::HashMap::new();
+    count(&evidence.elements, &mut counts);
+    collect_element_semantics(form_at, &evidence.elements, false, &counts, &mut inputs);
     for command in &evidence.commands {
         let at = format!("{form_at}.Command.{}", command.name);
         inputs
@@ -458,15 +493,19 @@ fn form_event_binding(
 }
 
 fn collect_element_semantics(
-    parent_at: &str,
+    form_at: &str,
     elements: &[FormInfoElement],
     parent_is_table: bool,
+    counts: &std::collections::HashMap<String, usize>,
     inputs: &mut FormSemanticInputs,
 ) {
     for element in elements {
-        let at = format!("{parent_at}.Item.{}", element.name);
+        let at = format!("{form_at}.Item.{}", element.name);
         let is_table = element.event_kind == Some(FormElementKind::Table);
-        if let Some(kind) = element.event_kind {
+        if let Some(kind) = element
+            .event_kind
+            .filter(|_| counts.get(&element.name.to_lowercase()) == Some(&1))
+        {
             // Командная панель таблицы — её часть, а не колонка.
             let owner = if parent_is_table && kind != FormElementKind::CommandBar {
                 FormBindingOwner::Column(kind)
@@ -494,7 +533,13 @@ fn collect_element_semantics(
                     .map(|event| form_event_binding(owner, &at, event)),
             );
         }
-        collect_element_semantics(&at, &element.children, is_table, inputs);
+        collect_element_semantics(
+            form_at,
+            &element.children,
+            is_table || (parent_is_table && element.tag == "[ColumnGroup]"),
+            counts,
+            inputs,
+        );
     }
 }
 

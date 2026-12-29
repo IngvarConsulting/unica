@@ -1,6 +1,6 @@
 {
   "area": "Навигация и чтение",
-  "task": "Сравнить два перечисления одного вида между собой",
+  "task": "Сравнить количество значений в двух перечислениях",
   "wire": [
     {
       "tool": "unica.diff",
@@ -10,6 +10,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/equal",
+          "eq": false
+        },
+        {
+          "pointer": "/data/changes",
+          "contains": {
+            "path": "/branches/1/count",
+            "left": 0,
+            "right": 5
+          }
+        }
       ]
     }
   ],

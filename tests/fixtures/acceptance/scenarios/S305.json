@@ -11,6 +11,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Catalog"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "Валюты"
+        }
       ]
     }
   ]

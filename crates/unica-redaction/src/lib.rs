@@ -426,11 +426,11 @@ mod tests {
                 output.push_str(&stream.finish());
                 assert!(
                     !output.contains(&format!("value-for-{key}")),
-                    "key={key}, split={split}: {output}"
+                    "unredacted value at split {split} for key {key}"
                 );
                 assert!(
                     output.contains("<redacted>"),
-                    "key={key}, split={split}: {output}"
+                    "missing redaction at split {split} for key {key}"
                 );
             }
         }

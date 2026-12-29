@@ -72,6 +72,21 @@ impl PlatformProfile {
             .map(|(line, id)| Self { id, line: *line })
     }
 
+    /// Профиль линии набора, а при неизвестной или неописанной линии — профиль
+    /// младшей описанной линии. Рабочий код берёт профиль здесь: имя линии
+    /// названо один раз, в самом профиле, и не расходится по вызовам
+    /// (#2980).
+    ///
+    /// Подстановка младшей линии относится к **таблицам профиля** — модулям,
+    /// ролям и маршрутам, — где линии 8.5 законно держат таблицы 8.3.27,
+    /// и это измерено. К **каталогу событий** она не относится: у каждой
+    /// описанной линии каталог свой, подстановки там нет
+    /// (`INV.PLATFORM.MODULE-EVENT-CATALOG`). Не читайте эту функцию как
+    /// разрешение обслужить набор чужими событиями.
+    pub fn for_line_or_base(line: Option<PlatformLine>) -> Self {
+        line.and_then(Self::for_line).unwrap_or_else(Self::v8_3_27)
+    }
+
     pub const fn line(self) -> PlatformLine {
         self.line
     }
@@ -314,6 +329,15 @@ mod tests {
             );
             assert!(reached.insert(address.to_string()), "{}", case.case);
         }
-        assert_eq!(reached.len(), 25);
+        for address in [
+            "main:Sequence.Probe.Module.RecordSet",
+            "main:CalculationRegister.Начисления.Recalculation.Перерасчет1.Module.RecordSet",
+        ] {
+            assert!(
+                reached.contains(address),
+                "missing profile address {address}"
+            );
+        }
+        assert_eq!(reached.len(), 27);
     }
 }

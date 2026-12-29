@@ -757,10 +757,12 @@ pub enum V5ToolIdentity {
     Run,
     #[serde(rename = "unica.docs")]
     Docs,
+    #[serde(rename = "unica.dependencies.install")]
+    DependenciesInstall,
 }
 
 impl V5ToolIdentity {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::View,
         Self::Apply,
         Self::Resolve,
@@ -769,6 +771,7 @@ impl V5ToolIdentity {
         Self::Diff,
         Self::Run,
         Self::Docs,
+        Self::DependenciesInstall,
     ];
 
     pub const fn wire_name(self) -> &'static str {
@@ -781,6 +784,7 @@ impl V5ToolIdentity {
             Self::Diff => "unica.diff",
             Self::Run => "unica.run",
             Self::Docs => "unica.docs",
+            Self::DependenciesInstall => "unica.dependencies.install",
         }
     }
 

@@ -102,12 +102,31 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(result.failures, ["fs::tests::moves"])
         self.assertEqual(result.skipped, ["fs::tests::links", "fs::tests::slow"])
 
-    def test_a_build_failure_is_a_failure_without_line_numbers(self):
+    def test_a_build_that_did_not_happen_is_unverified_not_a_failure(self):
+        """Ни одной строки `Running` при ненулевом коде: ни один тест не исполнился."""
         output = ("error[E0425]: cannot find value `x` in this scope\n --> src/lib.rs:3:5\n"
                   "error: could not compile `unica-x` (lib test) due to 1 previous error\n")
         result = CHECK.parse_libtest(output, 101)
-        self.assertEqual(result.failures, ["сборка: cannot find value `x` in this scope"])
-        self.assertEqual(CHECK.parse_libtest("killed\n", 1).failures, ["сборка или запуск не прошли, код 1"])
+        self.assertEqual((result.failures, result.unverified, result.complete),
+                         ([], ["сборка: cannot find value `x` in this scope"], True))
+        killed = CHECK.parse_libtest("killed\n", 1)
+        self.assertEqual((killed.failures, killed.unverified, killed.complete), ([], [], False))
+
+    def test_a_compiler_panic_or_missing_artifacts_are_unverified(self):
+        # Улика — отсутствие запуска, а не текст: любые ошибки сборки дают одно.
+        for output in ("error: the compiler unexpectedly panicked. this is a bug.\n"
+                       "error: could not compile `unica-coder` (lib test)\n",
+                       "error[E0463]: can't find crate for `serde_spanned`\n"
+                       "error[E0461]: only metadata stub found for `rlib` dependency `core`\n"
+                       "error: could not compile `unica-daemon` (lib test) due to 2 previous errors\n"):
+            with self.subTest(output=output.splitlines()[0]):
+                result = CHECK.parse_libtest(output, 101)
+                self.assertEqual(result.failures, [])
+                self.assertTrue(result.unverified and result.complete)
+
+    def test_a_real_failure_after_running_is_still_a_failure(self):
+        result = CHECK.parse_libtest(LIBTEST, 101)
+        self.assertEqual((result.failures, result.unverified), (["fs::tests::moves"], []))
 
     def test_a_binary_that_dies_mid_run_is_a_failure_beyond_known_ones(self):
         output = "test a ... FAILED\nthread 'b' has overflowed its stack\n"
@@ -116,7 +135,7 @@ class ParsingTests(unittest.TestCase):
         split = "test a ... FAILED\ntest b ... child output\nFAILED\ntest result: FAILED. 0 passed; 2 failed\n"
         self.assertEqual(CHECK.parse_libtest(split, 101).failures, ["a", "прогон оборвался или итог неполон, код 101"])
 
-    def test_a_cargo_build_in_class_setup_is_a_build_failure(self):
+    def test_a_cargo_build_in_class_setup_is_unverified(self):
         output = (
             "ERROR: setUpClass (m.Corpus)\n" + "-" * 70 + "\n"
             "Traceback (most recent call last):\n"
@@ -125,10 +144,11 @@ class ParsingTests(unittest.TestCase):
             "FAIL: test_b (m.A.test_b)\nAssertionError: 1 != 2\n"
         )
         result = CHECK.parse_unittest(output, 1)
-        self.assertEqual(result.failures, ["m.A.test_b", "m.Corpus"])
-        self.assertEqual(result.build, ["m.Corpus"])
-        self.assertEqual(CHECK.parse_libtest("error[E0425]: x\n", 101).build, ["сборка: x"])
-        self.assertEqual(CHECK.parse_libtest("killed\n", 1).build, [])
+        # Набор, собирающий бинарь: упавшая сборка — «не проверено», остальное — падения.
+        self.assertEqual((result.failures, result.unverified), (["m.A.test_b"], ["m.Corpus"]))
+        only_build = output.split("=" * 70)[0]
+        self.assertEqual(CHECK.parse_unittest(only_build, 1).failures, [])
+        self.assertEqual(CHECK.parse_libtest("error[E0425]: x\n", 101).unverified, ["сборка: x"])
 
     def test_a_product_run_or_a_later_section_is_not_a_build_failure(self):
         output = (
@@ -161,6 +181,67 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(result.failures, ["test_mod.ATests.test_b", "test_mod.BTests.test_d"])
         self.assertEqual(result.skipped, ["test_mod.ATests.test_c"])
         self.assertEqual(CHECK.parse_unittest("ImportError\n", 1).failures, ["набор упал без списка тестов, код 1"])
+
+
+# Сокращённый вывод `cargo test --tests --no-fail-fast` на Windows: упавший
+# тест в библиотеке, аварийно вышедшая цель без строки итога, проходящая цель.
+CARGO_TARGETS = """\
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.76s
+     Running unittests src\\lib.rs (target\\debug\\deps\\probe-9abf6b1a8c694067.exe)
+
+running 2 tests
+test tests::bad ... FAILED
+test tests::good ... ok
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+error: test failed, to rerun pass `--lib`
+     Running tests\\crash.rs (target\\debug\\deps\\crash-de074afcf8420d8f.exe)
+
+running 1 test
+error: test failed, to rerun pass `--test crash`
+
+Caused by:
+  process didn't exit successfully: `crash-de074afcf8420d8f.exe --show-output` (exit code: 0xc0000409)
+     Running tests\\zfine.rs (target\\debug\\deps\\zfine-e3f98eda0f0883c0.exe)
+
+running 1 test
+test fine ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: 2 targets failed:
+    `--lib`
+    `--test crash`
+"""
+
+
+class CompletenessTests(unittest.TestCase):
+    """Проверка досчитана, когда её прогон закончился сам, а не оборван."""
+
+    def test_a_unittest_run_without_its_closing_line_is_unfinished(self):
+        killed = "test_a (test_mod.ATests.test_a) ... ok\ntest_b (test_mod.ATests.test_b) ... FAIL\n"
+        result = CHECK.parse_unittest(killed, 1)
+        self.assertFalse(result.complete)
+        finished = killed + "\n" + "-" * 70 + "\nRan 2 tests in 0.1s\n\nFAILED (failures=1)\n"
+        self.assertTrue(CHECK.parse_unittest(finished, 1).complete)
+
+    def test_a_cargo_test_run_is_finished_only_by_its_closing_line(self):
+        # Вывод `cargo test --tests --no-fail-fast`: после одной упавшей цели
+        # прогон идёт дальше, досчитан он только строкой `error: N targets failed:`.
+        killed = CARGO_TARGETS.split("     Running tests\\zfine.rs")[0]
+        result = CHECK.parse_libtest(killed, 1)
+        self.assertFalse(result.complete)
+        result = CHECK.parse_libtest(CARGO_TARGETS, 101)
+        self.assertTrue(result.complete)
+        self.assertEqual(result.failures, ["tests::bad", "цель --test crash упала без итога"])
+        passing = CARGO_TARGETS.split("     Running tests\\crash.rs")[0].replace("FAILED", "ok")
+        self.assertTrue(CHECK.parse_libtest(passing, 0).complete)
+        self.assertTrue(CHECK.parse_libtest("error: could not compile `unica-x`\n", 101).complete)
+        self.assertFalse(CHECK.parse_clippy("    Checking unica-x\n", 1, REPO_ROOT).complete)
+        self.assertTrue(CHECK.parse_clippy("error: could not compile `unica-x`\n", 101, REPO_ROOT).complete)
+        self.assertFalse(CHECK.parse_fmt("", 1, REPO_ROOT).complete)
+        self.assertTrue(CHECK.parse_fmt("Diff in a.rs:3:\n", 1, REPO_ROOT).complete)
 
 
 class BaselineTests(unittest.TestCase):
@@ -214,14 +295,79 @@ class BaselineTests(unittest.TestCase):
             checks = [CHECK.Check("fmt", "fmt"), CHECK.Check("python:tests/ci", "python", "tests/ci")]
             with mock.patch.object(CHECK, "run_check", fake_run), mock.patch.object(CHECK, "add_base_tree"), \
                     mock.patch.object(CHECK, "remove_base_tree"), redirect_stdout(io.StringIO()):
-                result = CHECK.baseline(checks, "sha", cache_dir, {})
+                result, unfinished = CHECK.baseline(checks, "sha", cache_dir, {})
             self.assertEqual(ran, ["python:tests/ci"])
-            self.assertEqual(result, {"fmt": [], "python:tests/ci": ["base failure"]})
+            self.assertEqual((result, unfinished), ({"fmt": [], "python:tests/ci": ["base failure"]}, []))
             self.assertEqual(CHECK.load_cache(cache_dir / "baseline.json", "sha"), result)
+
+    def test_an_interrupted_base_check_is_not_cached_and_is_counted_again(self):
+        """Прогон, оборванный на базе, не оставляет кеша, которому верит следующий."""
+        with tempfile.TemporaryDirectory() as directory:
+            cache_dir = Path(directory)
+            checks = [CHECK.Check("python:tests/ci", "python", "tests/ci"),
+                      CHECK.Check("python:tests/dev", "python", "tests/dev")]
+            outcomes = {"python:tests/ci": CHECK.Result(["m.A.known"]),
+                        "python:tests/dev": CHECK.Result(["набор упал без списка тестов, код 1"], complete=False)}
+            with mock.patch.object(CHECK, "run_check", lambda check, *rest: outcomes[check.key]), \
+                    mock.patch.object(CHECK, "add_base_tree"), mock.patch.object(CHECK, "remove_base_tree"), \
+                    redirect_stdout(io.StringIO()):
+                result, unfinished = CHECK.baseline(checks, "sha", cache_dir, {})
+            self.assertEqual((result, unfinished), ({"python:tests/ci": ["m.A.known"]}, ["python:tests/dev"]))
+            self.assertEqual(CHECK.load_cache(cache_dir / "baseline.json", "sha"), {"python:tests/ci": ["m.A.known"]})
+            self.assertEqual(list(cache_dir.glob("*.partial")), [])
+
+    def test_a_build_crash_on_the_base_is_not_cached(self):
+        """Авария сборки на базе, закешированная полным итогом, спрятала бы те же ошибки ветки."""
+        with tempfile.TemporaryDirectory() as directory:
+            cache_dir = Path(directory)
+            checks = [CHECK.Check("test:unica-x", "test", "unica-x")]
+            crashed = CHECK.Result([], unverified=["сборка: can't find crate for `std`"])
+            with mock.patch.object(CHECK, "run_check", lambda *args: crashed), \
+                    mock.patch.object(CHECK, "crate_exists_on_base", return_value=True), \
+                    mock.patch.object(CHECK, "add_base_tree"), mock.patch.object(CHECK, "remove_base_tree"), \
+                    redirect_stdout(io.StringIO()):
+                result, unfinished = CHECK.baseline(checks, "sha", cache_dir, {})
+            self.assertEqual((result, unfinished), ({}, ["test:unica-x"]))
+            self.assertEqual(CHECK.load_cache(cache_dir / "baseline.json", "sha"), {})
+
+    def test_a_crash_is_repeated_once_and_both_attempts_are_named(self):
+        check = CHECK.Check("test:unica-x", "test", "unica-x")
+        with tempfile.TemporaryDirectory() as directory:
+            logs = Path(directory)
+            CHECK.log_path(logs, check.key).write_text("first attempt", encoding="utf-8")
+            fixed = CHECK.Result([])
+            with mock.patch.object(CHECK, "run_check", return_value=fixed) as run, redirect_stdout(io.StringIO()) as out:
+                result, first = CHECK.repeat_after_crash(check, REPO_ROOT, {}, logs)
+            self.assertIs(result, fixed)
+            run.assert_called_once()
+            self.assertEqual(first.read_text(encoding="utf-8"), "first attempt")
+            self.assertIn("сборка не состоялась, повтор test:unica-x", out.getvalue())
+        gone = CHECK.crash_report({}, {"test:unica-x": first}, logs)
+        self.assertEqual(gone, [f"Авария сборки ушла при повторе: test:unica-x — журнал первой попытки: {first}"])
+        stayed = CHECK.crash_report({"test:unica-x": ["сборка: boom"]}, {"test:unica-x": first}, logs)
+        self.assertEqual(len(stayed), 1)
+        self.assertTrue(stayed[0].startswith("Не проверено, сборка не состоялась: test:unica-x — тесты этих целей "
+                                             "не исполнялись; первая ошибка: сборка: boom;"))
+        self.assertIn("Повтор был, авария повторилась.", stayed[0])
+        self.assertIn("смотрите Clippy", stayed[0])
+
+    def test_a_cache_of_the_previous_version_is_not_trusted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "baseline.json"
+            path.write_text(__import__("json").dumps({"version": 1, "base": "sha", "platform": sys.platform,
+                                                      "checks": {"python:tests/dev": ["набор упал"]}}),
+                            encoding="utf-8")
+            self.assertEqual(CHECK.load_cache(path, "sha"), {})
+
+
+# Последние строки законченного прогона `unittest`: без них прогон оборван.
+UNITTEST_CLOSING = "\n" + "-" * 70 + "\nRan 2 tests in 0.1s\n\nFAILED (failures=1)\n"
 
 
 class RecheckTests(unittest.TestCase):
     def recheck(self, check, fresh, output, returncode):
+        if check.kind == "python":
+            output += UNITTEST_CLOSING
         completed = mock.Mock(stdout=output, returncode=returncode)
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.object(CHECK.subprocess, "run", return_value=completed) as run, \
@@ -263,12 +409,14 @@ class RecheckTests(unittest.TestCase):
         # новым своим ключом, падение соседа на базе его не прячет.
         check = CHECK.Check("python:tests/ci", "python", "tests/ci")
         output = ("ERROR: setUpClass (m.C)\n" + "-" * 70 + "\n"
-                  "CalledProcessError: Command '['cargo', 'build']' returned non-zero exit status 101.\n")
+                  "CalledProcessError: Command '['cargo', 'build']' returned non-zero exit status 101.\n"
+                  + UNITTEST_CLOSING)
         completed = mock.Mock(stdout=output, returncode=1)
         with mock.patch.object(CHECK.subprocess, "run", return_value=completed), redirect_stdout(io.StringIO()), \
                 tempfile.TemporaryDirectory() as directory:
             repeated, unstable = CHECK.recheck(check, ["m.C.test_a"], REPO_ROOT, {}, Path(directory))
-        self.assertEqual((repeated.failures, repeated.build, unstable), (["m.C.test_a"], ["m.C.test_a"], []))
+        # Повтор сам не собрался: доверять ему нечему, падение остаётся.
+        self.assertEqual((repeated.failures, unstable), (["m.C.test_a"], []))
         base = {"python:tests/ci": ["m.C.test_z"]}
         self.assertEqual(CHECK.new_failures({"python:tests/ci": repeated}, base), {"python:tests/ci": ["m.C.test_a"]})
 
@@ -375,15 +523,105 @@ class DiffTests(unittest.TestCase):
         self.assertEqual(CHECK.touched_crates([*lines, "Cargo.toml", "crates/README.md"]),
                          ["crates/x", "crates/y"])
 
-    def test_plan_tests_libraries_and_test_targets_of_crates_without_one(self):
-        packages = {"crates/a": ("unica-a", True), "crates/b-tests": ("unica-b-tests", False)}
-        checks, notes = CHECK.plan(["crates/a", "crates/b-tests", "crates/unica-research"], packages)
-        commands = {check.key: check.command("py") for check in checks}
-        self.assertEqual(commands["test:unica-a"][:5], ["cargo", "test", "-p", "unica-a", "--lib"])
-        self.assertEqual(commands["test:unica-b-tests"][:5], ["cargo", "test", "-p", "unica-b-tests", "--tests"])
-        self.assertIn("-D", commands["clippy:unica-a"])
-        self.assertEqual({"fmt", "modules-fmt", "python:tests/ci", "python:tests/dev"} - set(commands), set())
-        self.assertEqual(len(notes), 1)
+    def test_plan_runs_every_test_target_of_touched_crates_and_then_of_their_dependents(self):
+        packages = {
+            "crates/a": CHECK.Package("unica-a"),
+            "crates/b-tests": CHECK.Package("unica-b-tests", ("unica-a",)),
+            "crates/c": CHECK.Package("unica-c", ("unica-b-tests",)),
+            "crates/d": CHECK.Package("unica-d"),
+        }
+        planned = CHECK.plan(["crates/a", "crates/unica-research"], packages)
+        keys = [check.key for check in planned.checks]
+        self.assertEqual(keys[:4], ["test:unica-a", "test:unica-b-tests", "test:unica-c", "clippy"])
+        self.assertNotIn("test:unica-d", keys)
+        self.assertNotIn("removed-tests", keys)
+        self.assertEqual((planned.touched, planned.users), (["unica-a"], ["unica-b-tests", "unica-c"]))
+        commands = {check.key: check.command("py") for check in planned.checks}
+        self.assertEqual(commands["test:unica-c"][:6],
+                         ["cargo", "test", "-p", "unica-c", "--tests", "--no-fail-fast"])
+        # Clippy as the PR gate runs it: the whole workspace, all targets and features.
+        self.assertEqual(commands["clippy"][:6],
+                         ["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--locked"])
+        self.assertEqual({"fmt", "version-contract", "open-marks", "python:tests/ci",
+                          "python:tests/dev"} - set(commands), set())
+        self.assertEqual([check.kind for check in planned.checks].count("fmt"), 1)
+        self.assertNotIn("modules-fmt", commands)
+        self.assertEqual(commands["fmt"], ["py", "scripts/ci/check-discovered-modules-format.py"])
+        self.assertEqual(commands["open-marks"], ["py", "scripts/ci/open_marks.py", "pr", "--description", ""])
+        self.assertEqual(len(planned.notes), 1)
+
+    def test_a_dependency_change_selects_the_whole_workspace_as_the_queue_does(self):
+        """Признак берётся у очереди: внешние зависимости, корневой манифест, тулчейн."""
+        queue = CHECK.load_queue_tests()
+        members = {"unica-a"}
+        cases = (
+            (["Cargo.lock"], False, "Cargo.lock"),        # поднята внешняя зависимость
+            (["Cargo.lock", "crates/a/Cargo.toml"], True, None),  # только записи крейтов рабочей области
+            (["Cargo.toml"], True, "Cargo.toml"),
+            ([".cargo/config.toml", "crates/a/src/lib.rs"], True, ".cargo/config.toml"),
+            (["crates/a/src/lib.rs", "docs/x.md"], True, None),   # зависимостей не трогает
+        )
+        for files, keeps, expected in cases:
+            with self.subTest(files=files), mock.patch.object(queue, "lock_keeps_external", return_value=keeps), \
+                    mock.patch.object(CHECK, "load_queue_tests", return_value=queue):
+                self.assertEqual(CHECK.whole_build_reason(files, "base", members), expected)
+
+    def test_a_lock_that_cannot_be_read_selects_the_whole_workspace(self):
+        queue = CHECK.load_queue_tests()
+        failure = mock.Mock(side_effect=CHECK.subprocess.CalledProcessError(128, "git"))
+        with mock.patch.object(queue, "lock_keeps_external", failure), \
+                mock.patch.object(CHECK, "load_queue_tests", return_value=queue):
+            self.assertEqual(CHECK.whole_build_reason(["Cargo.lock"], "base", set()), "Cargo.lock")
+
+    def test_the_gate_loads_the_queue_rule_in_a_clean_interpreter(self):
+        """Как при обычном запуске: без модуля очереди, уже загруженного соседним набором."""
+        script = ("import importlib.util, sys\n"
+                  "spec = importlib.util.spec_from_file_location('gate', sys.argv[1])\n"
+                  "gate = importlib.util.module_from_spec(spec)\n"
+                  "sys.modules['gate'] = gate\n"
+                  "spec.loader.exec_module(gate)\n"
+                  "assert 'queue_tests' not in sys.modules or sys.argv[2] == 'loaded'\n"
+                  "print(gate.whole_build_reason(['Cargo.toml'], 'HEAD', set()),"
+                  " gate.whole_build_reason(['docs/x.md'], 'HEAD', set()))\n")
+        completed = subprocess.run([sys.executable, "-I", "-c", script,
+                                    str(REPO_ROOT / "scripts" / "dev" / "pre-ready-check.py"), "fresh"],
+                                   cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout.strip(), "Cargo.toml None")
+
+    def test_the_gate_and_the_queue_share_one_whole_build_rule(self):
+        queue = CHECK.load_queue_tests()
+        source = (REPO_ROOT / "scripts" / "dev" / "pre-ready-check.py").read_text(encoding="utf-8")
+        self.assertNotIn("WHOLE_BUILD", source)
+        self.assertIn("whole_build(", source)
+        self.assertEqual(queue.whole_build(["Cargo.lock"], lock_is_internal=True), None)
+
+    def test_without_rust_changes_clippy_is_not_planned(self):
+        keys = [check.key for check in CHECK.plan(["crates/unica-research"], {}).checks]
+        self.assertNotIn("clippy", keys)
+        self.assertIn("version-contract", keys)
+
+    def test_a_description_file_checks_removed_tests_from_the_base(self):
+        planned = CHECK.plan([], {}, "abc123", "/tmp/pr.md")
+        [removed] = [check for check in planned.checks if check.key == "removed-tests"]
+        self.assertEqual(removed.command("py"), ["py", "scripts/ci/removed_tests.py", "--base", "abc123",
+                                                 "--description-file", "/tmp/pr.md"])
+
+    def test_dependents_follow_path_dependencies_of_every_kind_transitively(self):
+        metadata = {"packages": [
+            {"name": "unica-a", "manifest_path": str(REPO_ROOT / "crates/a/Cargo.toml"), "dependencies": [
+                {"name": "serde"}]},
+            {"name": "unica-b", "manifest_path": str(REPO_ROOT / "crates/b/Cargo.toml"), "dependencies": [
+                {"name": "unica-a", "path": "../a", "kind": "dev"}]},
+            {"name": "unica-c", "manifest_path": str(REPO_ROOT / "crates/c/Cargo.toml"), "dependencies": [
+                {"name": "unica-b", "path": "../b", "kind": None}, {"name": "serde"}]},
+        ]}
+        completed = mock.Mock(returncode=0, stdout=__import__("json").dumps(metadata))
+        with mock.patch.object(CHECK.subprocess, "run", return_value=completed):
+            packages = CHECK.workspace_packages(REPO_ROOT, {})
+        self.assertEqual(packages["crates/c"], CHECK.Package("unica-c", ("unica-b",)))
+        self.assertEqual(CHECK.dependents(["unica-a"], packages), ["unica-b", "unica-c"])
+        self.assertEqual(CHECK.dependents(["unica-c"], packages), [])
 
 
 class CfgTests(unittest.TestCase):
@@ -453,7 +691,8 @@ class UnrunTests(unittest.TestCase):
             "python:tests/ci": CHECK.Result([], ["test_mod.ATests.test_c", "test_mod.ATests.test_a",
                                                  "test_mod.BTests.test_d"]),
         }
-        report = CHECK.unrun_tests(lines, sources.get, results, {"crates/fs": "unica-fs"}, WINDOWS)
+        report, elsewhere = CHECK.unrun_tests(lines, sources.get, results, {"crates/fs": "unica-fs"}, WINDOWS)
+        self.assertEqual(elsewhere, [])
         self.assertEqual(report, [
             "crates/fs/src/lib.rs::unix_only — #[cfg(unix)]",
             'crates/fs/src/lib.rs::linux_only — #[cfg_attr(not(target_os = "linux"), '
@@ -463,9 +702,199 @@ class UnrunTests(unittest.TestCase):
             "tests/ci/test_mod.py::BTests.test_d — skipped",
         ])
 
+    def test_an_ignored_test_whose_reason_names_an_existing_runner_is_reported_apart(self):
+        source = (
+            '#[test]\n'
+            '#[ignore = "vendor help: needs the help; run scripts/dev/check-help.py"]\n'
+            'fn oracle() {}\n'
+            '\n'
+            '#[test]\n'
+            '#[ignore = "research: writes the fixture; run scripts/research/gone.sh"]\n'
+            'fn stale() {}\n'
+        )
+        sources = {"crates/docs/tests/oracle.rs": source, "scripts/dev/check-help.py": ""}
+        lines = {"crates/docs/tests/oracle.rs": {3, 7}}
+        results = {"test:unica-docs": CHECK.Result([], ["oracle", "stale"])}
+        report, elsewhere = CHECK.unrun_tests(lines, sources.get, results, {"crates/docs": "unica-docs"}, WINDOWS)
+        self.assertEqual(elsewhere, ["crates/docs/tests/oracle.rs::oracle — scripts/dev/check-help.py"])
+        # Скрипта по ссылке нет: тест не прячется и остаётся к разбору.
+        self.assertEqual(report, ["crates/docs/tests/oracle.rs::stale — пропущен на хосте"])
+
+
+class TargetOwnerTests(unittest.TestCase):
+    """Каталог сборки собирает одну рабочую копию; чужой каталог — отказ."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+        self.target = self.base / "target"
+        self.copy = self.copy_root("this")
+        self.other = self.copy_root("other")
+
+    def copy_root(self, name):
+        root = self.base / name
+        (root / "crates" / "unica-core").mkdir(parents=True)
+        (root / "crates" / "unica-core" / "Cargo.toml").write_text("", encoding="utf-8")
+        return root
+
+    def dep_info(self, name, manifest, layout=("debug",)):
+        deps = self.target.joinpath(*layout, "deps")
+        deps.mkdir(parents=True, exist_ok=True)
+        escaped = str(manifest).replace("\\", "\\\\")
+        (deps / f"{name}.d").write_text(
+            f"{deps / name}.d: src/lib.rs\n\nsrc/lib.rs:\n\n# env-dep:CARGO_MANIFEST_DIR={escaped}\n",
+            encoding="utf-8")
+
+    def test_a_crate_built_from_another_copy_is_found(self):
+        self.dep_info("own", self.copy / "crates" / "unica-core")
+        self.dep_info("foreign", self.other / "crates" / "unica-core")
+        self.dep_info("registry", self.base / "registry" / "serde-1.0.0")
+        self.dep_info("unknown", self.base / "elsewhere" / "crates" / "not-ours")
+        found = CHECK.built_copies(self.target, self.copy)
+        self.assertEqual([os.path.normcase(path) for path in found], [os.path.normcase(self.other)])
+
+    def test_a_build_under_a_target_triple_or_another_profile_is_found(self):
+        for layout in (("x86_64-pc-windows-msvc", "debug"), ("test",)):
+            with self.subTest(layout=layout):
+                shutil.rmtree(self.target, ignore_errors=True)
+                self.dep_info("foreign", self.other / "crates" / "unica-core", layout)
+                found = CHECK.built_copies(self.target, self.copy)
+                self.assertEqual([os.path.normcase(path) for path in found], [os.path.normcase(self.other)])
+        shutil.rmtree(self.target, ignore_errors=True)
+        # The base tree of the check builds in its own directory inside.
+        self.dep_info("base", self.other / "crates" / "unica-core",
+                      (CHECK.CACHE_DIR_NAME, "base-build", "debug"))
+        self.assertEqual(CHECK.built_copies(self.target, self.copy), [])
+
+    def test_the_first_copy_claims_the_directory_and_may_use_it_again(self):
+        self.dep_info("own", self.copy / "crates" / "unica-core")
+        CHECK.claim_target(self.target, self.copy)
+        CHECK.claim_target(self.target, self.copy)
+        self.assertEqual((self.target / CHECK.TARGET_OWNER).read_text(encoding="utf-8").strip(), str(self.copy))
+
+    def test_a_directory_of_another_copy_is_refused(self):
+        CHECK.claim_target(self.target, self.other)
+        with self.assertRaises(CHECK.Refusal) as refused:
+            CHECK.claim_target(self.target, self.copy)
+        self.assertIn(str(self.other), str(refused.exception))
+        self.assertIn("свой CARGO_TARGET_DIR", str(refused.exception))
+        self.assertEqual((self.target / CHECK.TARGET_OWNER).read_text(encoding="utf-8").strip(), str(self.other))
+
+    def test_a_plain_cargo_build_from_another_copy_is_refused_without_the_owner_file(self):
+        self.dep_info("foreign", self.other / "crates" / "unica-core")
+        with self.assertRaises(CHECK.Refusal) as refused:
+            CHECK.claim_target(self.target, self.copy)
+        self.assertIn(str(self.other), str(refused.exception))
+        self.assertFalse((self.target / CHECK.TARGET_OWNER).exists())
+
+
+class GateParityTests(unittest.TestCase):
+    WORKFLOW = {"jobs": {
+        "admission": {"steps": [{"name": "Допуск", "if": "${{ github.event_name == 'pull_request' }}", "run": "x"}]},
+        "ci": {"if": "${{ needs.admission.outputs.admitted == 'true' }}", "steps": [
+            {"uses": "actions/checkout@v1"},
+            {"run": "python -m pip install -r r.txt\necho"},
+            {"name": "Формат", "run": "cargo fmt"},
+            {"name": "Тесты Rust # zizmor: note", "if": "${{ github.event_name == 'merge_group' }}", "run": "q"},
+        ]},
+        "queue": {"if": "github.event_name == 'merge_group'", "steps": [
+            {"name": "Приёмка", "run": "a"}, {"name": "Формат", "run": "cargo fmt"}]},
+    }}
+
+    def test_steps_split_into_pull_request_gates_and_queue_only(self):
+        pull, queue = CHECK.gates(self.WORKFLOW)
+        self.assertEqual(pull, ["Допуск", "python -m pip install -r r.txt", "Формат"])
+        self.assertEqual(queue, ["Тесты Rust", "Приёмка"])
+
+    def test_every_pull_request_gate_of_the_workflow_is_known_to_the_gate(self):
+        """Шаг ворот PR без записи в PR_GATES — расхождение гейта с воротами."""
+        import yaml
+        workflow = yaml.safe_load((REPO_ROOT / CHECK.CI_WORKFLOW).read_text(encoding="utf-8"))
+        pull, _ = CHECK.gates(workflow)
+        self.assertEqual([name for name in pull if name not in CHECK.PR_GATES], [])
+        # A gate that left the workflow leaves the map too.
+        self.assertEqual([name for name in CHECK.PR_GATES if name not in pull], [])
+        planned_kinds = {check.kind for check in CHECK.plan(["crates/a"], {"crates/a": CHECK.Package("a")},
+                                                            "b", "d").checks}
+        self.assertEqual({kind for kind in CHECK.PR_GATES.values() if kind} - planned_kinds, set())
+
+    def test_an_unknown_gate_and_what_the_gate_does_not_run_are_named(self):
+        workflow = {"jobs": {"ci": {"steps": [
+            {"name": "Новый страж", "if": "github.event_name == 'pull_request'", "run": "x"},
+            {"name": "Удалённые тесты объявлены", "run": "y"},
+            {"name": "Пометки незакрытого", "run": "m"},
+            {"name": "Тесты Rust", "if": "github.event_name == 'merge_group'", "run": "z"}]}}}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / CHECK.CI_WORKFLOW
+            path.parent.mkdir(parents=True)
+            import yaml
+            path.write_text(yaml.safe_dump(workflow, allow_unicode=True), encoding="utf-8")
+            lines = CHECK.parity(Path(directory), described=False)
+            described = CHECK.parity(Path(directory), described=True)
+        self.assertEqual(lines[0], "Ворота PR, которых гейт не знает: Новый страж — сверьте PR_GATES "
+                                   "в scripts/dev/pre-ready-check.py с .github/workflows/ci.yml")
+        nightly = ("сверка с ночным инвентарём не выполняется: ей нужны артефакты прогонов GitHub, "
+                   "которых на этом хосте нет")
+        self.assertTrue(lines[1].startswith("Не проверено гейтом: Удалённые тесты объявлены — описание PR не "
+                                            "задано (`--description-file`), исчезнувшие тесты только напечатаны; "
+                                            f"{nightly}; "))
+        self.assertEqual(described[1], f"Не проверено гейтом: Удалённые тесты объявлены — {nightly}")
+        self.assertTrue(lines[1].endswith("; Пометки незакрытого — описание PR не задано (`--description-file`): "
+                                          "пометки на задачи, которые закрывает этот PR, не сверены"))
+        self.assertEqual(lines[2], "Только в очереди, гейт не гоняет: Тесты Rust")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / CHECK.CI_WORKFLOW
+            path.parent.mkdir(parents=True)
+            path.write_text(yaml.safe_dump(workflow, allow_unicode=True), encoding="utf-8")
+            dirty = CHECK.parity(Path(directory), described=True, dirty=True)
+        self.assertTrue(dirty[1].startswith("Не проверено гейтом: Удалённые тесты объявлены — незакоммиченные "
+                                            "правки не учтены: исчезнувшие тесты считаются по HEAD; "))
+
+    def test_a_removed_test_is_a_reminder_without_a_description(self):
+        output = ("python: test m.A.gone disappeared; declare 'Removes-test: m.A.gone' (or a literal prefix "
+                  "ending in *) in the pull request description\n")
+        completed = mock.Mock(returncode=1, stdout=output)
+        with mock.patch.object(CHECK.subprocess, "run", return_value=completed) as run:
+            reminder = CHECK.removed_reminder(REPO_ROOT, "abc", {})
+        self.assertEqual(reminder, "Исчезнувшие тесты — добавьте эти строки в описание PR:\n"
+                                   "    Removes-test: m.A.gone")
+        self.assertIn("--description", run.call_args.args[0])
+        with mock.patch.object(CHECK.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")):
+            self.assertEqual(CHECK.removed_reminder(REPO_ROOT, "abc", {}), "Исчезнувшие тесты: нет")
+
+    def test_removed_tests_and_scripts_report_their_refusals(self):
+        line = "python: test m.A.gone disappeared; declare 'Removes-test: m.A.gone'"
+        self.assertEqual(CHECK.parse_removed(f"::error::{line}\n", 1).failures, [line])
+        self.assertEqual(CHECK.parse_removed(f"{CHECK.REMOVED_NONE}\n", 0).failures, [])
+        self.assertFalse(CHECK.parse_removed("git failed\n", 2).complete)
+        self.assertEqual(CHECK.parse_script("version mismatch\n", 1).failures, ["version mismatch"])
+        self.assertEqual(CHECK.parse_script("", 1).failures, ["отказ без пояснения, код 1"])
+        self.assertEqual(CHECK.parse_script("note\n::error::Пометка без номера\n", 1).failures,
+                         ["Пометка без номера"])
+        crashed = CHECK.parse_script("Traceback (most recent call last):\nRuntimeError: gh api: offline\n", 1)
+        self.assertFalse(crashed.complete)
+
+    def test_removed_tests_and_open_marks_are_not_subtracted_by_the_base(self):
+        """Отказ ворот PR по описанию этого PR остаётся отказом, даже если база отказала бы так же."""
+        checks = [CHECK.Check("removed-tests", "removed-tests", "d", "b"), CHECK.Check("open-marks", "open-marks")]
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(CHECK, "add_base_tree"), mock.patch.object(CHECK, "remove_base_tree"), \
+                mock.patch.object(CHECK, "run_check") as run:
+            cached, incomplete = CHECK.baseline(checks, "b" * 40, Path(directory), {})
+        run.assert_not_called()
+        self.assertEqual((cached, incomplete), ({"removed-tests": [], "open-marks": []}, []))
+
+    def test_open_marks_read_the_description_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "pr.md"
+            path.write_text("Closes #7\n", encoding="utf-8")
+            [marks] = [check for check in CHECK.plan([], {}, "b", str(path)).checks if check.key == "open-marks"]
+            self.assertEqual(marks.command("py")[-2:], ["--description", "Closes #7\n"])
+
 
 class MainTests(unittest.TestCase):
-    def run_main(self, results, base):
+    def run_main(self, results, base, base_unfinished=()):
         out, err = io.StringIO(), io.StringIO()
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": directory}), \
@@ -474,8 +903,10 @@ class MainTests(unittest.TestCase):
                 mock.patch.object(CHECK, "workspace_packages", return_value={}), \
                 mock.patch.object(CHECK, "run_check", side_effect=lambda check, *rest: results.get(
                     check.key, CHECK.Result([]))), \
-                mock.patch.object(CHECK, "baseline", return_value=base), \
+                mock.patch.object(CHECK, "baseline", return_value=(base, list(base_unfinished))), \
                 mock.patch.object(CHECK, "recheck", side_effect=lambda check, fresh, *rest: (CHECK.Result(fresh), [])), \
+                mock.patch.object(CHECK, "removed_reminder", return_value="Исчезнувшие тесты: нет"), \
+                mock.patch.object(CHECK, "parity", return_value=["Ворота PR: все шаги сверены с гейтом"]), \
                 redirect_stdout(out), redirect_stderr(err):
             code = CHECK.main([])
         return code, out.getvalue()
@@ -485,11 +916,58 @@ class MainTests(unittest.TestCase):
         code, output = self.run_main(results, {"python:tests/ci": ["m.A.known"]})
         self.assertEqual(code, 0)
         self.assertIn("Новые падения: нет", output)
+        self.assertIn("Исчезнувшие тесты: нет", output)
+        self.assertIn("Ворота PR: все шаги сверены с гейтом", output)
         results = {"python:tests/ci": CHECK.Result(["m.A.known", "m.A.fresh"])}
         code, output = self.run_main(results, {"python:tests/ci": ["m.A.known"]})
         self.assertEqual(code, 1)
         self.assertIn("m.A.fresh", output)
         self.assertIn("Новые падения: 1", output)
+
+    def test_an_interrupted_branch_check_gives_no_verdict(self):
+        """Прогон, оборванный на ветке, не печатает «Новые падения: нет»."""
+        results = {"python:tests/dev": CHECK.Result(["набор упал без списка тестов, код 1"], complete=False)}
+        code, output = self.run_main(results, {})
+        self.assertEqual(code, CHECK.INCOMPLETE_EXIT)
+        self.assertNotIn("Новые падения: нет", output)
+        self.assertIn("[не досчитано] python:tests/dev", output)
+        self.assertIn("Итога нет: не досчитаны python:tests/dev, поэтому о новых падениях судить нельзя. "
+                      "Повторите прогон.", output)
+
+    def test_an_interrupted_base_check_gives_no_verdict_and_new_failures_elsewhere_still_show(self):
+        results = {"python:tests/ci": CHECK.Result(["m.A.fresh"]), "python:tests/dev": CHECK.Result(["m.B.x"])}
+        code, output = self.run_main(results, {"python:tests/ci": []}, ["python:tests/dev"])
+        self.assertEqual(code, CHECK.INCOMPLETE_EXIT)
+        self.assertIn("[не досчитано на базе] python:tests/dev", output)
+        self.assertIn("Новые падения в досчитанных проверках: 1", output)
+        self.assertNotIn("Новые падения: ", output)
+
+    def test_cargo_builds_without_incremental_artifacts_as_in_ci(self):
+        """Шаги гейта получают `CARGO_INCREMENTAL=0`, как в CI; явное значение остаётся."""
+        def step_env(extra):
+            seen = []
+            def run_check(check, root, env, *rest):
+                seen.append(env)
+                return CHECK.Result([])
+
+            with (tempfile.TemporaryDirectory() as directory,
+                  mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": directory, **extra}),
+                  mock.patch.object(CHECK, "git", side_effect=lambda root, *args: {
+                      "merge-base": "abc123\n", "status": ""}.get(args[0], "")),
+                  mock.patch.object(CHECK, "workspace_packages", return_value={}),
+                  mock.patch.object(CHECK, "run_check", side_effect=run_check),
+                  mock.patch.object(CHECK, "baseline", return_value=({}, [])),
+                  mock.patch.object(CHECK, "removed_reminder", return_value="Исчезнувшие тесты: нет"),
+                  mock.patch.object(CHECK, "parity", return_value=[]),
+                  redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
+                if not extra:
+                    os.environ.pop("CARGO_INCREMENTAL", None)
+                CHECK.main([])
+            self.assertTrue(seen)
+            return {env.get("CARGO_INCREMENTAL") for env in seen}
+
+        self.assertEqual(step_env({}), {"0"})
+        self.assertEqual(step_env({"CARGO_INCREMENTAL": "1"}), {"1"})
 
     def test_without_the_build_directory_the_check_refuses(self):
         err = io.StringIO()
@@ -497,6 +975,14 @@ class MainTests(unittest.TestCase):
             os.environ.pop("CARGO_TARGET_DIR", None)
             self.assertEqual(CHECK.main([]), 2)
         self.assertIn("CARGO_TARGET_DIR", err.getvalue())
+
+    def test_a_build_directory_of_another_copy_refuses_before_any_check(self):
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory,                 mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": directory}),                 mock.patch.object(CHECK, "run_check") as run_check,                 redirect_stdout(io.StringIO()), redirect_stderr(err):
+            (Path(directory) / CHECK.TARGET_OWNER).write_text(str(Path(directory) / "other-copy"), encoding="utf-8")
+            self.assertEqual(CHECK.main([]), 2)
+        run_check.assert_not_called()
+        self.assertIn("собирали другую рабочую копию", err.getvalue())
 
 
 if __name__ == "__main__":

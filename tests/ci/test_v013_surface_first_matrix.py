@@ -20,6 +20,7 @@ CANONICAL = {
     "unica.diff",
     "unica.run",
     "unica.docs",
+    "unica.dependencies.install",
 }
 COMPATIBILITY = {
     "unica.task.get",

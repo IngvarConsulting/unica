@@ -19,6 +19,7 @@ unsafe-libyaml.workspace = true
 unica-xml-format = { path = "../unica-xml-format" }
 unica-address = { path = "../unica-address" }
 roxmltree.workspace = true
+xml.workspace = true
 unica-source-contract = { path = "../unica-source-contract" }
 
 [package.metadata.unica]

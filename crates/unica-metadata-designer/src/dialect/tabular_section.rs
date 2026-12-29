@@ -12,27 +12,13 @@ pub(crate) fn supports_root(xml: &str, root: roxmltree::Node<'_, '_>) -> bool {
         .is_some_and(unica_source_contract::format_identity::supports_tabular_section_properties)
 }
 
-type ScalarEdits = (Range<usize>, Vec<(Range<usize>, String)>);
-
 /// Stage byte ranges before mutating the descriptor, preserving namespace
 /// declarations and all properties that were not requested.
 pub(crate) fn edits(
     xml: &str,
-    section_range: Range<usize>,
+    section: roxmltree::Node<'_, '_>,
     update: &MetaElementUpdate,
-) -> Result<ScalarEdits, MetaDiagnostic> {
-    let refused = || {
-        typed_diagnostic(
-            MetaDiagnosticCode::InvalidArguments,
-            "tabular section must have one metadata Properties element",
-            None,
-        )
-    };
-    let doc = roxmltree::Document::parse(xml).map_err(|_| refused())?;
-    let section = doc
-        .descendants()
-        .find(|node| node.is_element() && node.range() == section_range)
-        .ok_or_else(refused)?;
+) -> Result<Vec<(Range<usize>, String)>, MetaDiagnostic> {
     let mut replacements = Vec::new();
     for (tag, field, desired, allowed) in [
         (
@@ -64,11 +50,7 @@ pub(crate) fn edits(
             }
         }
     }
-    let properties = section
-        .children()
-        .find(|n| n.is_element() && n.tag_name().name() == "Properties")
-        .ok_or_else(refused)?;
-    Ok((properties.range(), replacements))
+    Ok(replacements)
 }
 
 pub(crate) fn value(

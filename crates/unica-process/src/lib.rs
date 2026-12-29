@@ -8,6 +8,7 @@ pub use platform::process::{
     ManagedStartupChild, PendingProcessHandoff, PendingRunFailure, ProcessLineReply,
     RuntimeProcessTreeHandle, RuntimeProcessTreeState, StreamControl, STDERR_CAPTURE_LIMIT,
     STDOUT_CAPTURE_LIMIT, STREAM_LINE_TOO_LONG_ERROR, STREAM_RECORD_UNTERMINATED_ERROR,
+    STREAM_REPLY_LIMIT,
 };
 pub use platform::process_metrics::{process_peak_rss_bytes, process_started_at};
 #[cfg(any(test, feature = "test-support"))]

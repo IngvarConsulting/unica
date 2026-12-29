@@ -396,9 +396,25 @@ fn enum_value_properties(text: &str) -> Vec<String> {
 /// The files an `object.borrow` of `from` writes into the `empty_extension`
 /// corpus of 2.21 over the `all_kinds` corpus of the same format.
 fn borrow_in_2_21(from: &str) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
-    use unica_source_contract::format_identity::PlatformLine;
-    let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/formats/platform_xml/2.21");
+    borrow_in(
+        CORPUS_2_21,
+        unica_source_contract::format_identity::PlatformLine::new(8, 5, 1),
+        from,
+    )
+}
+
+/// The corpora of formats 2.21 and 2.22.
+const CORPUS_2_21: &str = "../../tests/fixtures/formats/platform_xml/2.21";
+const CORPUS_2_22: &str = "../../tests/fixtures/formats/platform_xml/2.22";
+
+/// The files an `object.borrow` of `from` writes into the `empty_extension`
+/// corpus of the format at `corpus` over its `all_kinds` corpus.
+fn borrow_in(
+    corpus: &str,
+    line: unica_source_contract::format_identity::PlatformLine,
+    from: &str,
+) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join(corpus);
     let root = tempfile::tempdir().unwrap();
     let workspace_root = std::fs::canonicalize(root.path()).unwrap();
     let main = workspace_root.join("cf");
@@ -410,7 +426,7 @@ fn borrow_in_2_21(from: &str) -> std::collections::BTreeMap<std::path::PathBuf, 
         "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: cf\n  - name: ext\n    type: EXTENSION\n    path: ext\n",
     )
     .unwrap();
-    let profile = SourceProfile::platform_xml_of_line(PlatformLine::new(8, 5, 1)).unwrap();
+    let profile = SourceProfile::platform_xml_of_line(line).unwrap();
     let context = WorkspaceContext {
         cwd: workspace_root.clone(),
         workspace_root: workspace_root.clone(),
@@ -522,6 +538,284 @@ fn a_borrowed_form_of_format_2_21_is_what_the_platform_exports() {
             fresh(&files[Path::new(relative)]),
             fresh(&std::fs::read(corpus.join(platform)).unwrap()),
             "{relative}"
+        );
+    }
+}
+
+/// What a borrowed object or member of 2.22 does when its configuration
+/// object is missing, as the platform writes it after the parent link.
+const ACTION_ON_MISSING: &str =
+    "<ActionOnConfigurationObjectMissing>Auto</ActionOnConfigurationObjectMissing>";
+
+/// The local names of the properties of the first descriptor object of
+/// `bytes`.
+fn property_names(bytes: &[u8]) -> Vec<String> {
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let document = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')).unwrap();
+    let properties = document
+        .descendants()
+        .find(|node| node.has_tag_name("Properties"))
+        .unwrap();
+    properties
+        .children()
+        .filter(|node| node.is_element())
+        .map(|node| node.tag_name().name().to_string())
+        .collect()
+}
+
+/// A borrowed enumeration value of an extension 2.22 names what it does when
+/// its configuration value is missing, as 8.5.4 exports it.
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+#[test]
+fn a_borrowed_enumeration_value_of_format_2_22_has_the_platform_shape() {
+    use unica_source_contract::format_identity::PlatformLine;
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/formats/platform_xml/2.22");
+    let files = borrow_in(
+        CORPUS_2_22,
+        PlatformLine::new(8, 5, 4),
+        "main:Enum.СпособыУстановкиКурсаВалюты.EnumValue.ЗагрузкаИзИнтернета",
+    );
+    let written =
+        String::from_utf8(files[Path::new("Enums/СпособыУстановкиКурсаВалюты.xml")].clone())
+            .unwrap();
+    let platform =
+        std::fs::read_to_string(corpus.join("cfe_borrow/extension-enum-value.xml")).unwrap();
+    assert_eq!(
+        enum_value_properties(&written),
+        enum_value_properties(&platform)
+    );
+    assert!(enum_value_properties(&written).contains(&ACTION_ON_MISSING.to_string()));
+}
+
+/// A form borrowed into an extension 2.22 is the descriptor and Form.xml 8.5.4
+/// exports for it, with the actions on a missing object and on an extension
+/// change error.
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+#[test]
+fn a_borrowed_form_of_format_2_22_is_what_the_platform_exports() {
+    use unica_source_contract::format_identity::PlatformLine;
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/formats/platform_xml/2.22/cfe_borrow");
+    let files = borrow_in(
+        CORPUS_2_22,
+        PlatformLine::new(8, 5, 4),
+        "main:Catalog.Валюты.Form.ФормаЭлемента",
+    );
+    for (relative, platform) in [
+        (
+            "Catalogs/Валюты/Forms/ФормаЭлемента.xml",
+            "extension-form-borrowed.xml",
+        ),
+        (
+            "Catalogs/Валюты/Forms/ФормаЭлемента/Ext/Form.xml",
+            "extension-form-borrowed-Form.xml",
+        ),
+    ] {
+        // The form's own uuid is fresh for each borrow.
+        let fresh = |bytes: &[u8]| {
+            let text = String::from_utf8(bytes.to_vec()).unwrap();
+            match text.find("<Form uuid=\"") {
+                Some(start) => {
+                    let value = start + "<Form uuid=\"".len();
+                    format!("{}{}", &text[..value], &text[value + 36..])
+                }
+                None => text,
+            }
+        };
+        assert_eq!(
+            fresh(&files[Path::new(relative)]),
+            fresh(&std::fs::read(corpus.join(platform)).unwrap()),
+            "{relative}"
+        );
+    }
+}
+
+/// A borrowed object of an extension 2.22 names what it does when its
+/// configuration object is missing right after its parent link, as 8.5.4
+/// exports it.
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+#[test]
+fn a_borrowed_object_of_format_2_22_names_its_action_on_a_missing_object() {
+    use unica_source_contract::format_identity::PlatformLine;
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/formats/platform_xml/2.22/cfe_borrow");
+    let catalog = borrow_in(
+        CORPUS_2_22,
+        PlatformLine::new(8, 5, 4),
+        "main:Catalog.Валюты",
+    );
+    assert_eq!(
+        property_names(&catalog[Path::new("Catalogs/Валюты.xml")]),
+        property_names(&std::fs::read(corpus.join("extension-catalog-members.xml")).unwrap())
+    );
+    let document = borrow_in(
+        CORPUS_2_22,
+        PlatformLine::new(8, 5, 4),
+        "main:Document.Приход",
+    );
+    let written = property_names(&document[Path::new("Documents/Приход.xml")]);
+    let platform = property_names(&std::fs::read(corpus.join("extension-document.xml")).unwrap());
+    assert_eq!(written, platform);
+    assert_eq!(written[4], "ActionOnConfigurationObjectMissing");
+    // 8.5.1 writes no such property.
+    let earlier = borrow_in(
+        CORPUS_2_21,
+        PlatformLine::new(8, 5, 1),
+        "main:Catalog.Валюты",
+    );
+    assert!(
+        !String::from_utf8(earlier[Path::new("Catalogs/Валюты.xml")].clone())
+            .unwrap()
+            .contains("ActionOnConfigurationObjectMissing")
+    );
+}
+
+/// A borrowed document names its register records, empty, as 8.3.27 exports
+/// it (#2996).
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+#[test]
+fn a_borrowed_document_of_format_2_20_has_empty_register_records() {
+    use unica_source_contract::format_identity::PlatformLine;
+    let document = borrow_in(
+        "../../tests/fixtures/formats/platform_xml/2.20",
+        PlatformLine::new(8, 3, 27),
+        "main:Document.Приход",
+    );
+    let written = &document[Path::new("Documents/Приход.xml")];
+    let platform = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../tests/fixtures/formats/platform_xml/2.20/incomplete_borrowed/extension-document.xml",
+    ))
+    .unwrap();
+    assert_eq!(property_names(written), property_names(&platform));
+    assert!(String::from_utf8(written.clone())
+        .unwrap()
+        .contains("<RegisterRecords/>"));
+}
+
+/// `text` with its line endings and byte order mark set aside and every UUID
+/// but the parent reference masked: what a borrowed descriptor says, not the
+/// identities a borrowing draws fresh.
+fn borrowed_shape(text: &str) -> String {
+    fn is_uuid(token: &[u8]) -> bool {
+        token.len() == 36
+            && token.iter().enumerate().all(|(at, byte)| match at {
+                8 | 13 | 18 | 23 => *byte == b'-',
+                _ => byte.is_ascii_hexdigit(),
+            })
+    }
+    text.trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .lines()
+        .map(|line| {
+            if line.contains("<ExtendedConfigurationObject>") {
+                return line.to_string();
+            }
+            let bytes = line.as_bytes();
+            let mut masked = String::new();
+            let mut at = 0;
+            while at < bytes.len() {
+                if at + 36 <= bytes.len() && is_uuid(&bytes[at..at + 36]) {
+                    masked.push_str("<uuid>");
+                    at += 36;
+                } else {
+                    let ch = line[at..].chars().next().unwrap();
+                    masked.push(ch);
+                    at += ch.len_utf8();
+                }
+            }
+            masked
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Every kind Unica borrows is written as 8.3.27 (format 2.20) and 8.5.4
+/// (format 2.22) export it after loading; the corpus `cfe_borrow_kinds`
+/// holds one object of each kind of `all_kinds`.
+///
+/// The corpus is a round trip: Unica borrowed, the platform loaded and
+/// exported. It proves what the platform adds or rewrites on that trip —
+/// property states, `TemplateType`, an empty `Content`, the generated types
+/// it refuses a descriptor without. What the platform keeps as it was
+/// written it does not prove; of that it shows only that the platform
+/// accepts it.
+/// rule: INV.SOURCE.WRITABLE-PROFILE
+#[test]
+fn every_borrowed_kind_has_the_platform_shape() {
+    use unica_source_contract::format_identity::PlatformLine;
+    for (corpus, line) in [
+        (
+            "../../tests/fixtures/formats/platform_xml/2.20",
+            PlatformLine::new(8, 3, 27),
+        ),
+        (CORPUS_2_22, PlatformLine::new(8, 5, 4)),
+    ] {
+        let kinds = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(corpus)
+            .join("cfe_borrow_kinds");
+        // The evidence is what its manifest pins: every file, its hash and
+        // size, and the platform build it was exported by.
+        let manifest: Value =
+            serde_json::from_str(&std::fs::read_to_string(kinds.join("manifest.json")).unwrap())
+                .unwrap();
+        let pinned = manifest["files"].as_object().unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut checked = 0;
+        for dir in std::fs::read_dir(&kinds).unwrap() {
+            let dir = dir.unwrap().path();
+            if !dir.is_dir() {
+                continue;
+            }
+            for file in std::fs::read_dir(&dir).unwrap() {
+                let file = file.unwrap().path();
+                let bytes = std::fs::read(&file).unwrap();
+                let key = file
+                    .strip_prefix(&kinds)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let entry = &pinned[&key];
+                {
+                    use sha2::{Digest, Sha256};
+                    let digest = Sha256::digest(&bytes)
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>();
+                    assert_eq!(entry["sha256"], digest.as_str(), "{corpus}: {key}");
+                    assert_eq!(entry["size"], bytes.len(), "{corpus}: {key}");
+                }
+                seen.insert(key);
+                let platform = String::from_utf8(bytes).unwrap();
+                let object = platform.split("\n\t<").nth(1).unwrap();
+                let kind = object.split([' ', '>']).next().unwrap();
+                let name = platform
+                    .split("<Name>")
+                    .nth(1)
+                    .unwrap()
+                    .split("</Name>")
+                    .next()
+                    .unwrap();
+                let relative = file.strip_prefix(&kinds).unwrap();
+                let written = borrow_in(corpus, line, &format!("main:{kind}.{name}"));
+                let written = String::from_utf8(written[relative].clone()).unwrap();
+                assert_eq!(
+                    borrowed_shape(&written),
+                    borrowed_shape(&platform),
+                    "{corpus}: {kind}.{name}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 44, "{corpus}: {checked} kinds");
+        assert_eq!(
+            seen,
+            pinned.keys().cloned().collect(),
+            "{corpus}: the manifest names exactly the files of the corpus"
+        );
+        assert_eq!(
+            manifest["formatVersion"],
+            corpus.rsplit('/').next().unwrap()
         );
     }
 }

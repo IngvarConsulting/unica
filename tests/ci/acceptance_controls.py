@@ -158,6 +158,15 @@ def xml_root(raw):
     return ET.fromstring(text)
 
 
+def validate_xml_select(select):
+    if not isinstance(select, str) or not select:
+        raise ValueError("XML select must be nonempty")
+    try:
+        ET.Element("root").findall(select)
+    except (SyntaxError, TypeError, KeyError) as error:
+        raise ValueError("invalid XML select") from error
+
+
 def file_value(workspace, descriptor):
     if descriptor["kind"] == "exists":
         return observation_path(workspace, descriptor["path"]).exists()
@@ -317,12 +326,7 @@ def validate_controls(step, declared=None):
                 elif kind in {"xml", "xmlTags"}:
                     if set(assertion) != {"path", "kind", "select", op} or op in {"absent", "noneMatches"}:
                         raise ValueError("unknown XML assertion field or operator")
-                    if not isinstance(assertion["select"], str) or not assertion["select"]:
-                        raise ValueError("XML select must be nonempty")
-                    try:
-                        ET.Element("root").findall(assertion["select"])
-                    except (SyntaxError, TypeError, KeyError) as error:
-                        raise ValueError("invalid XML select") from error
+                    validate_xml_select(assertion["select"])
                 else:
                     raise ValueError("unknown file observation kind")
                 expected = assertion[op]
@@ -342,6 +346,9 @@ def validate_controls(step, declared=None):
             pointer_tokens(descriptor["pointer"])
         elif set(descriptor) == {"file", "kind"} and descriptor["kind"] == "sha256":
             relative_file(descriptor["file"])
+        elif set(descriptor) == {"file", "kind", "select"} and descriptor["kind"] == "xml":
+            relative_file(descriptor["file"])
+            validate_xml_select(descriptor["select"])
         else:
             raise ValueError("unknown capture descriptor")
     if "knownGap" in step:
@@ -363,7 +370,7 @@ def capture_values(step, structured, workspace, context):
             raise ValueError(f"capture {name!r} was already set")
         value = (pointer_value(structured, descriptor["pointer"]) if "pointer" in descriptor
                  else file_value(workspace, descriptor))
-        if value is MISSING:
+        if value is MISSING or (descriptor.get("kind") == "xml" and not value):
             raise ValueError(f"capture {name!r} points at missing data")
         captured[name] = value
     return captured

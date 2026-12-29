@@ -10,6 +10,7 @@
 mod canonical_cancellation;
 mod catalog;
 mod daemon_router;
+mod frame_writer;
 mod human_choice;
 mod in_flight;
 mod surface;
@@ -104,6 +105,7 @@ enum SurfaceToolOutcome {
     Legacy(Box<OperationResult>),
     /// A compatibility Task tool answered with a canonical result to project.
     Canonical(unica_execution_contract::invocation::DomainResult),
+    TaskReceipt(unica_execution_contract::invocation::DomainResult),
     CompatibilityTask {
         result: CompatibilityTaskResult,
         timing: TaskObservationTimer,
@@ -144,13 +146,21 @@ pub fn run_stdio(connect: fn() -> Result<V5DaemonClient, String>) {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("failed to start unica mcp runtime: {error}");
+            unica_error_reporting::capture_internal(
+                unica_error_reporting::InternalError::McpRuntimeStart,
+            );
             return;
         }
     };
     runtime.block_on(async move {
-        let (stdin, stdout) = rmcp::transport::stdio();
-        let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(stdin, stdout);
-        let transport = DiscoveryProbeTransport::new(transport, &server);
+        let output = match frame_writer::StdioWriter::new() {
+            Ok(output) => output,
+            Err(error) => {
+                eprintln!("failed to configure MCP output pipe: {error}");
+                return;
+            }
+        };
+        let transport = DiscoveryProbeTransport::new(tokio::io::stdin(), output, &server);
         match ObservedServer(server).serve(transport).await {
             Ok(running) => {
                 let _ = running.waiting().await;
@@ -277,9 +287,11 @@ impl UnicaServer {
     ) -> Self {
         Self {
             router: SurfaceToolRouter::CanonicalV13(CanonicalDaemonRouter {
+                choice_scope: Arc::new(|_, _| false),
                 call,
                 get,
                 wait,
+                retained_result: None,
                 cancel,
             }),
             in_flight: Arc::new(InFlightRegistry::default()),
@@ -355,13 +367,14 @@ impl UnicaServer {
                 }
                 other => other,
             };
+            let pending = matches!(&outcome, Ok(SurfaceToolOutcome::TaskReceipt(_)));
             match project_surface_outcome(self, tool, outcome, response_budget, started)? {
                 CallToolResponse::Complete(result) => {
-                    let step = human_choice::StepReport::of(tool, arguments, &result);
+                    let step = human_choice::StepReport::of(tool, arguments, &result, pending);
                     let refused = step.refused;
                     steps.push(step);
                     last = Some(result);
-                    if refused {
+                    if refused || pending {
                         break;
                     }
                 }
@@ -444,7 +457,7 @@ fn execute_surface_tool(
     cancellation: impl Into<CanonicalCancellation>,
     progress: Arc<dyn ProgressSink>,
     deadline: FrontendInvocationDeadline,
-    client_supports_tasks: bool,
+    delivery: TaskDelivery,
 ) -> Result<SurfaceToolOutcome, ErrorData> {
     let cancellation = cancellation.into();
     let SurfaceToolCall {
@@ -463,15 +476,21 @@ fn execute_surface_tool(
             if let Some(request) =
                 crate::application::v13::task_tools::parse_task_tool_call(name, arguments)
             {
-                if client_supports_tasks {
+                if delivery == TaskDelivery::Native {
                     return Err(ErrorData::invalid_params(
-                        "compatibility task tools are unavailable when native Tasks is active",
+                        "use native task methods when the request declares Tasks",
                         None,
                     ));
                 }
                 let cutoff = request.as_ref().ok().map(|_| deadline.transport_cutoff());
-                let result =
-                    execute_compatibility_task_tool(router, request, deadline, cancellation);
+                let result = execute_compatibility_task_tool(
+                    router,
+                    request,
+                    deadline,
+                    cancellation,
+                    host,
+                    delivery,
+                );
                 return Ok(match cutoff {
                     Some(cutoff) => SurfaceToolOutcome::CompatibilityTask {
                         result,
@@ -488,12 +507,19 @@ fn execute_surface_tool(
                 CanonicalCallOutcome::Choice { refusal, choice } => {
                     Ok(SurfaceToolOutcome::Choice { refusal, choice })
                 }
-                CanonicalCallOutcome::Task(snapshot) if client_supports_tasks => {
-                    Ok(SurfaceToolOutcome::Task(snapshot))
-                }
-                CanonicalCallOutcome::Task(snapshot) => Ok(SurfaceToolOutcome::Canonical(
-                    project_compatibility_snapshot(&snapshot, CompatibilityProjection::State),
-                )),
+                CanonicalCallOutcome::Task(snapshot) => match delivery {
+                    TaskDelivery::Native => Ok(SurfaceToolOutcome::Task(snapshot)),
+                    TaskDelivery::Receipt | TaskDelivery::ModernReceipt => Ok(
+                        SurfaceToolOutcome::TaskReceipt(project_compatibility_snapshot(
+                            &snapshot,
+                            if delivery == TaskDelivery::ModernReceipt {
+                                CompatibilityProjection::Handoff
+                            } else {
+                                CompatibilityProjection::State
+                            },
+                        )),
+                    ),
+                },
             }
         }
     }
@@ -525,6 +551,8 @@ fn execute_compatibility_task_tool(
     request: Result<crate::application::v13::task_tools::TaskToolRequest, TaskToolError>,
     deadline: FrontendInvocationDeadline,
     cancellation: CanonicalCancellation,
+    host: &unica_bootstrap::HostRequest,
+    delivery: TaskDelivery,
 ) -> CompatibilityTaskResult {
     let request = match request {
         Ok(request) => request,
@@ -540,6 +568,25 @@ fn execute_compatibility_task_tool(
             (router.wait)(request.task_id, wait_ms, deadline, cancellation)
         }
         TaskToolAction::Cancel => (router.cancel)(request.task_id, deadline),
+    };
+    let (exchange, archived) = match (exchange, request.action, &router.retained_result) {
+        (
+            Err(V5TaskExchangeError::TaskNotFoundAtInstance(instance)),
+            TaskToolAction::Result { wait_ms },
+            Some(read),
+        ) => (
+            read(
+                request.task_id,
+                instance,
+                host,
+                daemon_router::daemon_wait_cutoff(wait_ms, deadline)
+                    .checked_sub(unica_execution::invocation::RESPONSE_SERIALIZATION_MARGIN)
+                    .unwrap_or(deadline.received_at()),
+                deadline.transport_cutoff(),
+            ),
+            true,
+        ),
+        (other, ..) => (other, false),
     };
     let snapshot = match exchange {
         Ok(snapshot) if snapshot.task_id() == request.task_id => snapshot,
@@ -565,7 +612,14 @@ fn execute_compatibility_task_tool(
         TaskToolAction::Result { .. } => CompatibilityProjection::TerminalResult,
         TaskToolAction::Get | TaskToolAction::Cancel => CompatibilityProjection::State,
     };
-    CompatibilityTaskResult::Snapshot(project_compatibility_snapshot(&snapshot, projection))
+    let mut result = project_compatibility_snapshot(&snapshot, projection);
+    if result.human_choice.is_some()
+        && (archived
+            || (delivery == TaskDelivery::ModernReceipt && !(router.choice_scope)(host, &snapshot)))
+    {
+        result.human_choice = None;
+    }
+    CompatibilityTaskResult::Snapshot(result)
 }
 
 /// The host-facing CallToolResult is built before the last cutoff check.
@@ -578,7 +632,7 @@ fn compatibility_result_before(
     timing: TaskObservationTimer,
     after_projection: impl FnOnce() -> Instant,
 ) -> Result<CallToolResult, crate::task_projection::TaskProjectionError> {
-    let projected = crate::task_projection::call_tool_result(result.result(), budget);
+    let projected = crate::task_projection::compatibility_task_result(result.result(), budget);
     // Preserve an already established exchange failure, including the phase
     // and generation that localized it. Only a snapshot can become late here.
     if matches!(result, CompatibilityTaskResult::Refusal(_)) {
@@ -623,9 +677,8 @@ thread_local! {
 
 fn compatibility_task_exchange_error(error: V5TaskExchangeError) -> TaskToolError {
     match error {
-        V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound) => {
-            TaskToolError::TaskNotFound
-        }
+        V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound)
+        | V5TaskExchangeError::TaskNotFoundAtInstance(_) => TaskToolError::TaskNotFound,
         V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskExpired) => TaskToolError::TaskExpired,
         V5TaskExchangeError::Protocol(code) => {
             TaskToolError::TaskBackendFailed(backend_detail(code))
@@ -656,7 +709,8 @@ fn project_compatibility_snapshot(
         snapshot.ttl_ms(),
         snapshot.poll_interval_ms(),
     )
-    .with_awaiting_interrupted_work(snapshot.awaits_interrupted_work());
+    .with_awaiting_interrupted_work(snapshot.awaits_interrupted_work())
+    .with_progress(snapshot.progress().cloned());
     crate::application::v13::task_tools::project_task_snapshot(&state, projection).unwrap_or_else(
         |_| {
             crate::application::v13::task_tools::task_tool_error_result(
@@ -770,6 +824,16 @@ fn v13_tool_definition(name: &str, description: Option<&str>, schema: Value) -> 
     if description.is_none() {
         tool.description = None;
     }
+    match name {
+        "view" | "resolve" | "search" | "check" | "diff" | "docs" | "task.get" => {
+            tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(true));
+        }
+        // Reading a failed task can execute the action chosen by the user.
+        "dependencies.install" | "task.result" => {
+            tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(false));
+        }
+        _ => {}
+    }
     if returns_source_text(name) {
         // `view` отдаёт исходный текст в пределах бюджета клиента, а
         // `task.result` — тот же сохранённый ответ, переданный в задание.
@@ -785,7 +849,7 @@ fn v13_tool_definition(name: &str, description: Option<&str>, schema: Value) -> 
 
 /// Инструменты, чей ответ может нести исходный текст BSL.
 fn returns_source_text(name: &str) -> bool {
-    matches!(name, "view" | "task.result")
+    matches!(name, "view" | "apply" | "task.result")
 }
 
 /// Ключ `_meta`, которым клиент без `initialize` (протокол 2026-07-28)
@@ -1018,7 +1082,8 @@ impl ServerHandler for UnicaServer {
         // daemon work, so a transport closing during this exchange cannot
         // strand accepted work.
         let roots = if matches!(self.router, SurfaceToolRouter::CanonicalV13(_))
-            && V5ToolIdentity::from_wire_name(&request.name).is_some()
+            && (V5ToolIdentity::from_wire_name(&request.name).is_some()
+                || (request.name == "unica.task.result" && !native_task_capability(&context)))
         {
             client_roots(&context, &metadata).await
         } else {
@@ -1047,7 +1112,17 @@ impl ServerHandler for UnicaServer {
             ));
         }
         let input_responses = request.input_responses;
-        let request_state = request.request_state;
+        let receipt_id = if name == "unica.task.result" && modern_protocol_authority(&context) {
+            request
+                .arguments
+                .as_ref()
+                .and_then(|args| args.get("taskId"))
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse().ok())
+        } else {
+            None
+        };
+        let request_state = request.request_state.as_deref();
         let outcome = invoke_surface_tool(
             self,
             SurfaceInvocation {
@@ -1073,14 +1148,24 @@ impl ServerHandler for UnicaServer {
                 // Only a person answers a question of a Task: a client that
                 // cannot ask gets the stored refusal, nothing runs unasked.
                 choice.proceeds_unasked = false;
+                let mut observed_at = Instant::now();
                 let refusal = compatibility_result_before(
                     &CompatibilityTaskResult::Snapshot(result),
                     response_budget,
                     received_at,
                     timing,
-                    Instant::now,
+                    || {
+                        observed_at = Instant::now();
+                        observed_at
+                    },
                 )
                 .map_err(crate::task_projection::projection_error)?;
+                if timing
+                    .failed(TaskObservationStage::ProjectResult, observed_at, None)
+                    .cutoff_expired
+                {
+                    return Ok(CallToolResponse::from(refusal));
+                }
                 (refusal, choice)
             }
             outcome => {
@@ -1095,7 +1180,12 @@ impl ServerHandler for UnicaServer {
             context.client_capabilities().as_ref(),
             modern_peer(&context),
         );
-        let retried = human_choice::RetriedChain::parse(request_state.as_deref());
+        use human_choice::ChoiceFailure;
+        let protocol = context
+            .protocol_version()
+            .filter(|version| SUPPORTED_PROTOCOL_VERSIONS.contains(version));
+        let protocol = protocol.as_ref().map(ProtocolVersion::as_str);
+        let retried = human_choice::RetriedChain::parse(request_state);
         let mut answered: Vec<(
             Box<unica_execution_contract::invocation::HumanChoice>,
             rmcp::model::ElicitResult,
@@ -1105,31 +1195,46 @@ impl ServerHandler for UnicaServer {
                 // A confirmation runs for a client that cannot ask, as before
                 // the question existed; a choice keeps its refusal.
                 human_choice::ChoiceChannel::None if choice.proceeds_unasked => {
-                    Some(human_choice::unasked_confirmation(&choice))
+                    Ok(human_choice::unasked_confirmation(&choice))
                 }
-                human_choice::ChoiceChannel::None => None,
-                human_choice::ChoiceChannel::Request => elicit_choice(&context, &choice).await,
+                human_choice::ChoiceChannel::None => Err(ChoiceFailure::Unsupported),
+                human_choice::ChoiceChannel::Request => {
+                    human_choice::log_question(channel, &choice, protocol);
+                    elicit_choice(&context, &choice).await
+                }
                 human_choice::ChoiceChannel::InputRequired => {
-                    match retried.answer(index, &choice, input_responses.as_ref()) {
-                        Some(answer) => Some(answer),
+                    match retried.answer(index, &choice, input_responses.as_ref(), receipt_id) {
+                        Some(answer) => answer,
                         None => {
                             let before = answered
                                 .iter()
                                 .map(|(question, answer)| (question.as_ref(), answer))
                                 .collect::<Vec<_>>();
-                            return Ok(CallToolResponse::from(human_choice::input_required_after(
-                                &choice, &before,
-                            )));
+                            let question =
+                                human_choice::input_required_after(&choice, &before, receipt_id);
+                            human_choice::log_question(channel, &choice, protocol);
+                            return Ok(CallToolResponse::from(question));
                         }
                     }
                 }
             };
-            let Some(option) = answer
-                .as_ref()
-                .and_then(|answer| human_choice::chosen(&choice, answer))
-                .cloned()
-            else {
-                return Ok(CallToolResponse::from(refusal));
+            let answer = match answer {
+                Ok(answer) => answer,
+                Err(failure) => {
+                    return Ok(CallToolResponse::from(failure.describe(
+                        channel.label(),
+                        &choice,
+                        refusal,
+                    )));
+                }
+            };
+            let Some(option) = human_choice::chosen(&choice, &answer).cloned() else {
+                let failure = ChoiceFailure::from_answer(&answer);
+                return Ok(CallToolResponse::from(failure.describe(
+                    channel.label(),
+                    &choice,
+                    refusal,
+                )));
             };
             match self
                 .run_chosen(
@@ -1162,7 +1267,7 @@ impl ServerHandler for UnicaServer {
                     refusal: next_refusal,
                     choice: next_choice,
                 } => {
-                    answered.push((choice, answer.expect("an option was chosen")));
+                    answered.push((choice, answer));
                     refusal = next_refusal;
                     choice = next_choice;
                 }
@@ -1188,12 +1293,16 @@ impl ServerHandler for UnicaServer {
         // A Task that ended in a refusal with a question shows the question
         // until the person answers it (INV.MCP.HUMAN-CHOICE); what the answer
         // made of the Task is shown after.
+        let mut choice_diagnostic = None;
         let detailed = match answered {
             None => match task_question(&snapshot) {
                 Some(choice) => human_choice::task_asking(detailed, &choice),
                 None => detailed,
             },
-            Some(AnsweredTask::Declined) => detailed,
+            Some(AnsweredTask::Declined(diagnostic)) => {
+                choice_diagnostic = Some(diagnostic);
+                detailed
+            }
             Some(AnsweredTask::Asks { choice, .. }) => human_choice::task_asking(detailed, &choice),
             Some(AnsweredTask::Completed(result)) => {
                 human_choice::task_completed(detailed, &result)
@@ -1208,7 +1317,17 @@ impl ServerHandler for UnicaServer {
                 projected
             }
         };
-        Ok(GetTaskResult::new(detailed))
+        let mut result = GetTaskResult::new(detailed);
+        if let Some(diagnostic) = choice_diagnostic {
+            result.meta = Some(rmcp::model::MetaObject(Map::from_iter([(
+                human_choice::CHOICE_DIAGNOSTIC_META_KEY.to_owned(),
+                diagnostic,
+            )])));
+            if crate::task_projection::ensure_projection_bounded(&result).is_err() {
+                result.meta = None;
+            }
+        }
+        Ok(result)
     }
 
     async fn update_task(
@@ -1256,9 +1375,18 @@ impl ServerHandler for UnicaServer {
         let Some(answer) = human_choice::task_answer(&request.input_responses) else {
             return Err(task_input_not_supported());
         };
-        let Some(option) = human_choice::chosen(&choice, &answer).cloned() else {
-            self.remember_answer(&request.task_id, AnsweredTask::Declined);
-            return Ok(());
+        let decision = answer.and_then(|answer| {
+            human_choice::chosen(&choice, &answer)
+                .cloned()
+                .ok_or_else(|| human_choice::ChoiceFailure::from_answer(&answer))
+        });
+        let option = match decision {
+            Ok(option) => option,
+            Err(failure) => {
+                let (diagnostic, _) = failure.diagnostic("tasks/update", &choice);
+                self.remember_answer(&request.task_id, AnsweredTask::Declined(diagnostic));
+                return Ok(());
+            }
         };
         let mut metadata = context.meta.0 .0.clone();
         if let Some(request_meta) = request.meta.as_ref() {
@@ -1366,6 +1494,26 @@ async fn client_roots(
     }
 }
 
+/// How a call that became a Task reaches its client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskDelivery {
+    /// 2026-07-28 with Tasks declared in this request: a native Task.
+    Native,
+    /// A request without native Tasks reads the accepted work by receipt.
+    Receipt,
+    ModernReceipt,
+}
+
+fn task_delivery(context: &RequestContext<RoleServer>) -> TaskDelivery {
+    if native_task_capability(context) {
+        TaskDelivery::Native
+    } else if modern_protocol_authority(context) {
+        TaskDelivery::ModernReceipt
+    } else {
+        TaskDelivery::Receipt
+    }
+}
+
 fn native_task_capability(context: &RequestContext<RoleServer>) -> bool {
     // Request metadata is allowed to shape one response, but it cannot replace
     // the protocol authority established by initialize. A direct-first request
@@ -1444,12 +1592,11 @@ fn backend_detail(code: V5DaemonErrorCode) -> RefusalDetail {
 
 fn project_task_exchange_error(error: V5TaskExchangeError, received_at: Instant) -> ErrorData {
     match error {
-        V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound) => {
-            ErrorData::invalid_params(
-                "task_not_found",
-                Some(serde_json::json!({"code": "task_not_found"})),
-            )
-        }
+        V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskNotFound)
+        | V5TaskExchangeError::TaskNotFoundAtInstance(_) => ErrorData::invalid_params(
+            "task_not_found",
+            Some(serde_json::json!({"code": "task_not_found"})),
+        ),
         V5TaskExchangeError::Protocol(V5DaemonErrorCode::TaskExpired) => ErrorData::invalid_params(
             "task_expired",
             Some(serde_json::json!({"code": "task_expired"})),
@@ -1510,7 +1657,7 @@ async fn invoke_surface_tool(
         progress_token,
         received_at,
     } = invocation;
-    let client_supports_tasks = native_task_capability(context);
+    let delivery = task_delivery(context);
     let admission = server
         .in_flight
         .admit()
@@ -1590,7 +1737,7 @@ async fn invoke_surface_tool(
             cancellation,
             progress,
             deadline,
-            client_supports_tasks,
+            delivery,
         )
     })
     .await;
@@ -1627,6 +1774,11 @@ fn project_surface_outcome(
         }
         SurfaceToolOutcome::CompatibilityTask { result, timing } => {
             compatibility_result_before(&result, response_budget, received_at, timing, Instant::now)
+                .map(CallToolResponse::from)
+                .map_err(crate::task_projection::projection_error)
+        }
+        SurfaceToolOutcome::TaskReceipt(result) => {
+            crate::task_projection::compatibility_task_result(&result, response_budget)
                 .map(CallToolResponse::from)
                 .map_err(crate::task_projection::projection_error)
         }
@@ -1673,14 +1825,14 @@ fn task_input_not_supported() -> ErrorData {
 async fn elicit_choice(
     context: &RequestContext<RoleServer>,
     choice: &unica_execution_contract::invocation::HumanChoice,
-) -> Option<rmcp::model::ElicitResult> {
+) -> Result<rmcp::model::ElicitResult, human_choice::ChoiceFailure> {
     let asked = context.peer.create_elicitation_with_timeout(
         human_choice::elicitation_params(choice),
         Some(human_choice::ELICITATION_TIMEOUT),
     );
     tokio::select! {
-        answer = asked => answer.ok(),
-        () = context.ct.cancelled() => None,
+        answer = asked => answer.map_err(Into::into),
+        () = context.ct.cancelled() => Err(human_choice::ChoiceFailure::CallCancelled),
     }
 }
 
@@ -1710,8 +1862,12 @@ fn progress_notification(
     meta.0
         .insert(event.meta_key.to_string(), event.payload.clone());
     let mut notification = ProgressNotificationParam::new(progress_token, event.progress)
-        .with_total(event.total)
         .with_message(event.message.clone());
+    // A zero total is no total: a wait knows how long it has waited, not
+    // how long the operation takes.
+    if event.total > 0.0 {
+        notification = notification.with_total(event.total);
+    }
     notification.meta = Some(meta);
     notification
 }
@@ -1760,3 +1916,6 @@ fn call_tool_result(
 mod human_choice_tests;
 #[cfg(test)]
 mod medium_tests;
+
+#[cfg(test)]
+mod medium_receipt_routing_tests;

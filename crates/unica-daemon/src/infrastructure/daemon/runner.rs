@@ -24,7 +24,7 @@ use unica_work_control::cancellation::{CancellationToken, CANCELLED_PREFIX};
 use unica_workspace::paths::normalize_path_identity;
 use unica_workspace::runner_lock::{RunnerLock, RunnerLockFailure};
 
-pub(super) const VERSION: &str = "0.17.1";
+pub(super) const VERSION: &str = crate::application::v13::tool_catalog::PINNED_RUNNER.version;
 pub(super) fn check_version(version: &str) -> Result<(), String> {
     if version == VERSION {
         Ok(())
@@ -75,7 +75,7 @@ impl PinnedRunner {
             return;
         };
         let code = envelope["error"]["code"].as_str();
-        if code == Some("cancelled") || !envelope["ok"].is_boolean() {
+        if answers_the_cancel(&envelope) || !envelope["ok"].is_boolean() {
             return;
         }
         output.cancelled = false;
@@ -84,6 +84,19 @@ impl PinnedRunner {
             self.abandoned
                 .store(true, std::sync::atomic::Ordering::Release);
         }
+    }
+
+    fn run_staged_with(
+        &self,
+        command: &ProcessCommand,
+        dispatch: impl FnOnce(&ProcessCommand) -> Result<ProcessOutput, ProcessStreamFailure>,
+    ) -> Result<ProcessOutput, ProcessStreamFailure> {
+        let _lock = lock_for(command).map_err(ProcessStreamFailure::Run)?;
+        let answers = command.cancellation.interrupt_answers();
+        let mut output = dispatch(command)?;
+        self.take_answer_to_interrupt(command, answers, &mut output);
+        self.note(&output);
+        Ok(output)
     }
 
     /// Whether the runner abandoned a command of its Designer agent.
@@ -106,6 +119,15 @@ impl PinnedRunner {
     }
 }
 
+/// Whether the runner's answer to an interrupt is the cancel itself.
+///
+/// A cancel that arrives before the command reached its live agent is
+/// `cancelled` too: since v8-runner 0.17.3 the live agent's keeper carries
+/// every kind of agent refusal as the one-shot agent answers it.
+fn answers_the_cancel(envelope: &serde_json::Value) -> bool {
+    envelope["error"]["code"] == "cancelled"
+}
+
 impl ProcessRunner for PinnedRunner {
     fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
         let _lock = lock_for(command)?;
@@ -120,12 +142,18 @@ impl ProcessRunner for PinnedRunner {
     /// a failed launch of the runner: it is reported as a failure after start,
     /// never as an unstartable engine.
     fn run_staged(&self, command: &ProcessCommand) -> Result<ProcessOutput, ProcessStreamFailure> {
-        let _lock = lock_for(command).map_err(ProcessStreamFailure::Run)?;
-        let answers = command.cancellation.interrupt_answers();
-        let mut output = BreakawayProcessRunner.run_staged(command)?;
-        self.take_answer_to_interrupt(command, answers, &mut output);
-        self.note(&output);
-        Ok(output)
+        self.run_staged_with(command, |command| {
+            BreakawayProcessRunner.run_staged(command)
+        })
+    }
+
+    fn run_staged_without_windows_interrupt(
+        &self,
+        command: &ProcessCommand,
+    ) -> Result<ProcessOutput, ProcessStreamFailure> {
+        self.run_staged_with(command, |command| {
+            BreakawayProcessRunner.run_staged_without_windows_interrupt(command)
+        })
     }
 
     fn run_pending_handoff(
@@ -147,6 +175,72 @@ impl ProcessRunner for PinnedRunner {
         let (output, handoff) = BreakawayProcessRunner.run_pending_handoff_staged(command)?;
         self.note(&output);
         Ok((output, handoff))
+    }
+
+    fn run_streaming_staged(
+        &self,
+        command: &ProcessCommand,
+        max_line_bytes: usize,
+        on_line: &mut dyn FnMut(usize, &[u8]) -> unica_process::StreamControl,
+    ) -> Result<unica_process::runner::ProcessStreamOutput, ProcessStreamFailure> {
+        let _lock = lock_for(command).map_err(ProcessStreamFailure::Run)?;
+        let answers = command.cancellation.interrupt_answers();
+        let mut last = Vec::new();
+        let mut stream = BreakawayProcessRunner.run_controlled_streaming_staged(
+            command,
+            max_line_bytes,
+            &mut |index, line| {
+                last.clear();
+                last.extend_from_slice(line);
+                match on_line(index, line) {
+                    unica_process::StreamControl::Continue => {
+                        unica_process::ProcessLineReply::Continue
+                    }
+                    unica_process::StreamControl::Stop => unica_process::ProcessLineReply::Stop,
+                }
+            },
+        )?;
+        if stream.line_error.is_none() && !stream.stopped_by_consumer {
+            let mut output = ProcessOutput {
+                status_success: stream.status_success,
+                status: stream.status.clone(),
+                stdout: String::from_utf8(last).unwrap_or_default(),
+                stderr: String::new(),
+                timed_out: stream.timed_out,
+                cancelled: stream.cancelled,
+                stdout_truncated: false,
+                stderr_truncated: false,
+                stdout_had_invalid_utf8: false,
+                stderr_had_invalid_utf8: false,
+            };
+            self.take_answer_to_interrupt(command, answers, &mut output);
+            self.note(&output);
+            stream.cancelled = output.cancelled;
+        }
+        Ok(stream)
+    }
+
+    fn run_jsonl_staged(
+        &self,
+        command: &ProcessCommand,
+        max_line_bytes: usize,
+        consumer: &mut dyn unica_process::runner::JsonlConsumer,
+    ) -> Result<ProcessOutput, ProcessStreamFailure> {
+        self.run_staged_with(command, |command| {
+            BreakawayProcessRunner.run_jsonl_staged(command, max_line_bytes, consumer)
+        })
+    }
+
+    /// The runner's line protocol (`--publication-stdio`) under the same lock
+    /// as its other commands; waiting for the lock is not a failed launch.
+    fn run_controlled_streaming_staged(
+        &self,
+        command: &ProcessCommand,
+        max_line_bytes: usize,
+        on_line: &mut dyn FnMut(usize, &[u8]) -> unica_process::ProcessLineReply,
+    ) -> Result<unica_process::runner::ProcessStreamOutput, ProcessStreamFailure> {
+        let _lock = lock_for(command).map_err(ProcessStreamFailure::Run)?;
+        BreakawayProcessRunner.run_controlled_streaming_staged(command, max_line_bytes, on_line)
     }
 }
 
@@ -214,25 +308,41 @@ pub(super) fn with_bundled_runner(
     cancellation: CancellationToken,
     run: impl FnOnce(&PinnedRunner, CancellationToken) -> DomainResult,
 ) -> DomainResult {
-    let runner = PinnedRunner::default();
     let Ok(resolved) = super::v13_infobase_exports::resolve_bundled_runner(cwd) else {
-        return run(&runner, cancellation);
+        return run(&PinnedRunner::default(), cancellation);
     };
+    with_resolved_runner(root, &resolved.tool.program, at, cancellation, run)
+}
+
+pub(super) fn with_resolved_runner(
+    root: &Path,
+    program: &Path,
+    at: &str,
+    cancellation: CancellationToken,
+    run: impl FnOnce(&PinnedRunner, CancellationToken) -> DomainResult,
+) -> DomainResult {
+    with_runner_receipt(root, program, |runner| {
+        with_prepared_working_copy(root, at, cancellation, |cancellation| {
+            run(runner, cancellation)
+        })
+    })
+}
+
+/// Records the runner's agent and warnings for operations with their own preparation.
+pub(super) fn with_runner_receipt(
+    root: &Path,
+    program: &Path,
+    run: impl FnOnce(&PinnedRunner) -> DomainResult,
+) -> DomainResult {
+    let runner = PinnedRunner::default();
     let agents = super::live_agent::live_agents();
     agents.touch(root, std::time::Instant::now());
-    let mut result = with_prepared_working_copy(root, at, cancellation, |cancellation| {
-        run(&runner, cancellation)
-    });
+    let mut result = run(&runner);
     result.warnings.extend(abandoned_warning(root, &runner));
     let Some(mut agent) = runner.agent() else {
         return result;
     };
-    let after = agents.after_command(
-        root,
-        &resolved.tool.program,
-        &agent,
-        std::time::Instant::now(),
-    );
+    let after = agents.after_command(root, program, &agent, std::time::Instant::now());
     // Holding and letting go take the runner lock of a working copy: they run
     // apart from the answer, which another command of that copy could hold up.
     if !after.marks.is_empty() {
@@ -740,6 +850,34 @@ pub(super) enum OriginKind {
 }
 
 pub(super) fn origin_kind(root: &Path) -> Result<OriginKind, String> {
+    origin_kind_for_connection(root, declares_a_file_infobase)
+}
+
+pub(super) fn origin_kind_for_connection(
+    root: &Path,
+    is_file: impl FnOnce(&str) -> bool,
+) -> Result<OriginKind, String> {
+    let Some(origin) = origin_section(root)? else {
+        return Ok(OriginKind::Undeclared);
+    };
+    if origin
+        .get("standalone")
+        .is_some_and(|value| !value.is_null())
+    {
+        return Ok(OriginKind::Standalone);
+    }
+    let file = origin
+        .get("connection")
+        .and_then(Value::as_str)
+        .is_some_and(is_file);
+    Ok(if file {
+        OriginKind::File
+    } else {
+        OriginKind::Cluster
+    })
+}
+
+pub(super) fn origin_section(root: &Path) -> Result<Option<Value>, String> {
     let mut origin: Option<Value> = None;
     for file in [BASE_NAME, LOCAL_NAME] {
         let Some(mut layer) = read_yaml_config(root, file)? else {
@@ -752,52 +890,11 @@ pub(super) fn origin_kind(root: &Path) -> Result<OriginKind, String> {
             }
         }
     }
-    let Some(origin) = origin else {
-        return Ok(OriginKind::Undeclared);
-    };
-    if origin
-        .get("standalone")
-        .is_some_and(|value| !value.is_null())
-    {
-        return Ok(OriginKind::Standalone);
-    }
-    let file = origin
-        .get("connection")
-        .and_then(Value::as_str)
-        .is_some_and(declares_a_file_infobase);
-    Ok(if file {
-        OriginKind::File
-    } else {
-        OriginKind::Cluster
-    })
+    Ok(origin)
 }
 
-/// The runner's reading of a declared connection (`declared_parameters`):
-/// non-empty `;` parts, each `key=value` with the key trimmed and compared
-/// without case; a part without `=` makes the string undeclared, and a file
-/// infobase has a non-empty `File` value. Raw argv names it with `/F`.
-fn declares_a_file_infobase(connection: &str) -> bool {
-    let text = connection.trim();
-    if text.starts_with(['/', '-']) {
-        return text
-            .split_whitespace()
-            .any(|token| token.eq_ignore_ascii_case("/F"));
-    }
-    let parts: Option<Vec<(String, &str)>> = text
-        .split(';')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            part.split_once('=')
-                .map(|(key, value)| (key.trim().to_ascii_lowercase(), value.trim()))
-        })
-        .collect();
-    parts.is_some_and(|parts| {
-        parts
-            .iter()
-            .any(|(key, value)| key == "file" && !value.is_empty())
-    })
-}
+pub(super) mod file_connection;
+use file_connection::declares_a_file_infobase;
 
 /// The runner's own layer merge: mappings merge key by key, anything else is
 /// replaced by the overlay.
@@ -1343,6 +1440,23 @@ source-set:
             answered(cancelled, true),
             (true, FactualOutcomeAuthority::Cancellable, false)
         );
+        // Since v8-runner 0.17.3 a failed agent start is a failed start even
+        // when a cancel was sent: the runner answers an early cancel with
+        // `cancelled`. Any layer is the runner's own answer.
+        let agent_start = serde_json::json!({"ok": false, "error": {
+            "code": "environment_unavailable", "kind": "environment", "layer": "agent_start"
+        }});
+        assert_eq!(
+            answered(agent_start, true),
+            (false, FactualOutcomeAuthority::AnsweredInterrupt, false)
+        );
+        let endpoint = serde_json::json!({"ok": false, "error": {
+            "code": "environment_unavailable", "kind": "environment", "layer": "agent_endpoint"
+        }});
+        assert_eq!(
+            answered(endpoint, true),
+            (false, FactualOutcomeAuthority::AnsweredInterrupt, false)
+        );
         assert_eq!(
             answered(abandoned, false),
             (true, FactualOutcomeAuthority::Cancellable, false)
@@ -1493,18 +1607,46 @@ source-set:
             ("fIlE  =  'db'", true),
             ("File=ib;", true),
             ("File=ib;junk", false),
+            ("File=db;Srvr=srv;Ref=ref", true),
+            ("Srvr=srv;Ref=ref;File=db", true),
+            ("File='O''Brien;папка';Locale=ru;", true),
+            (r#"Usr="Имя"";номер";File=db"#, true),
+            ("-F db", true),
             ("File=", false),
             ("Srvr=srv;Ref=demo", false),
             ("/F /abs/ib", true),
         ] {
             assert_eq!(declares_a_file_infobase(connection), file, "{connection}");
+            assert_eq!(
+                file_connection::profile_directory(connection).is_some(),
+                file,
+                "{connection}"
+            );
         }
+        assert_eq!(
+            file_connection::profile_directory(r#"/L ru -f "dir/my infobase""#).as_deref(),
+            Some("dir/my infobase")
+        );
+        assert_eq!(
+            file_connection::profile_directory(" File = 'dir/my infobase' ;").as_deref(),
+            Some("dir/my infobase")
+        );
+        assert_eq!(
+            file_connection::profile_directory("File='O''Brien;папка';Locale=ru;").as_deref(),
+            Some("O'Brien;папка")
+        );
+        assert_eq!(file_connection::profile_directory("/F"), None);
+        assert_eq!(
+            file_connection::profile_directory(r#"File=da"ta"#).as_deref(),
+            Some(r#"da"ta"#)
+        );
+        assert_eq!(file_connection::creation_directory(r#"File=da"ta"#), None);
     }
 
     #[test]
     fn unknown_runner_versions_are_not_probed_by_executing_an_operation() {
         assert!(check_version(VERSION).is_ok());
-        assert!(check_version("0.17.1").is_ok());
+        assert!(check_version("0.19.14").is_ok());
         for version in [
             "0.9.0",
             "0.11.3",
@@ -1518,8 +1660,26 @@ source-set:
             "0.15.3",
             "0.16.0",
             "0.17.0",
-            "0.17.1-rc.1",
+            "0.17.1",
             "0.17.2",
+            "0.17.3",
+            "0.17.4",
+            "0.17.5",
+            "0.18.0-rc.1",
+            "0.18.0",
+            "0.18.1",
+            "0.18.2",
+            "0.19.0",
+            "0.19.1",
+            "0.19.2",
+            "0.19.3",
+            "0.19.4",
+            "0.19.5",
+            "0.19.6",
+            "0.19.8",
+            "0.19.11",
+            "0.19.12",
+            "0.19.13",
             "1.0.0",
             "1.0.0-rc.1",
             "",

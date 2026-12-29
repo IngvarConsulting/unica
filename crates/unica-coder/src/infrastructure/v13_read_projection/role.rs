@@ -9,7 +9,7 @@ use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_source_designer::layout::metadata_kind;
 
 /// Свойства роли под именами платформы; слева имя в сведениях читателя.
-const ROLE_PLATFORM_PROPS: &[(&str, &str)] = &[("synonym", "Synonym")];
+const ROLE_PLATFORM_PROPS: &[(&str, &str)] = &[("synonym", "Synonym"), ("comment", "Comment")];
 
 #[derive(Debug, Clone)]
 struct RoleObject {
@@ -27,11 +27,17 @@ pub(super) fn project_role(
     let objects = role_objects(payload)?;
     if suffix.is_empty() {
         let mut props = platform_scalar_props(payload, ROLE_PLATFORM_PROPS);
-        // Синоним длиннее предела не пропадает молча: предел называет
+        // Свойство длиннее предела не пропадает молча: предел называет
         // адрес, по которому он читается целиком.
-        let limits = dropped_by_size(payload, &props, address, |probe| {
+        let mut limits = dropped_by_size(payload, &props, address, |probe| {
             platform_scalar_props(probe, ROLE_PLATFORM_PROPS)
         });
+        if let Some(message) = payload.get("synonymError").and_then(Value::as_str) {
+            limits.push(format!("properties.Synonym is unreadable: {message}"));
+        }
+        if let Some(message) = payload.get("commentError").and_then(Value::as_str) {
+            limits.push(format!("Comment: {message}"));
+        }
         if let Some(totals) = payload.get("totals") {
             props.extend(
                 selected_scalar_props(totals, &["allowed", "denied"])
@@ -40,7 +46,14 @@ pub(super) fn project_role(
             );
         }
         let mut branches = Vec::new();
-        if !objects.is_empty() {
+        if !objects.is_empty()
+            || ["allowed", "denied"].iter().all(|key| {
+                payload
+                    .get(*key)
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+            })
+        {
             branches.push(BranchRef::new(format!("{}.Right", address), objects.len()));
         }
         return Ok(NodeViewData::Node(
@@ -50,8 +63,14 @@ pub(super) fn project_role(
                 payload
                     .get("synonym")
                     .and_then(Value::as_str)
-                    .or_else(|| payload.get("name").and_then(Value::as_str))
-                    .unwrap_or("Role"),
+                    .and_then(super::localized_display_text)
+                    .or_else(|| {
+                        payload
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| "Role".to_string()),
                 props,
             )
             .with_branches(branches)
@@ -277,12 +296,7 @@ fn role_object_node(address: &QualifiedAddress, object: &RoleObject) -> NodeView
             ("objectKind".to_string(), json!(object.kind)),
         ]),
     )
-    .with_branches(
-        (restricted > 0)
-            .then(|| BranchRef::new(format!("{}.RLS", address), restricted))
-            .into_iter()
-            .collect(),
-    )
+    .with_branches(vec![BranchRef::new(format!("{address}.RLS"), restricted)])
 }
 
 fn restricted_rights(object: &RoleObject) -> BTreeMap<String, Value> {
@@ -361,11 +375,7 @@ mod tests {
             );
             assert!(metadata_kind(kind).is_some());
         }
-        for kind in [
-            NodeKind::WebSocketClient,
-            NodeKind::ExternalDataProcessor,
-            NodeKind::ExternalReport,
-        ] {
+        for kind in [NodeKind::ExternalDataProcessor, NodeKind::ExternalReport] {
             assert!(metadata_kind(kind.as_str()).is_none());
         }
     }

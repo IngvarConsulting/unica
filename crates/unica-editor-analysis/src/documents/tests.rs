@@ -141,6 +141,35 @@ fn module_bodies_are_documents_and_two_mains_do_not_mix() {
 }
 
 #[test]
+fn reference_buffers_include_other_sets_of_the_same_space() {
+    let (first, second) = (space(""), space(""));
+    let mut first_layout = layout("first", &first.root);
+    first_layout.source_sets.push(SourceSetLayout {
+        name: "ext".into(),
+        kind: SourceSetKind::Extension,
+        root: first.root.join("ext"),
+        profile: PlatformProfile::v8_3_27(),
+    });
+    let mut editor =
+        LspDocuments::new("editor", vec![first_layout, layout("second", &second.root)]);
+    let overlay = DocumentOverlay::default();
+    let target = body_uri(&editor, "first", BODY);
+    let extension = body_uri(&editor, "first", "ext:CommonModule.Consumer.Body");
+    let foreign = body_uri(&editor, "second", BODY);
+    editor.open(&overlay, &target, 1, "target".into()).unwrap();
+    editor
+        .open(&overlay, &extension, 1, "caller".into())
+        .unwrap();
+    editor
+        .open(&DocumentOverlay::default(), &foreign, 1, "foreign".into())
+        .unwrap();
+    assert_eq!(
+        editor.other_module_buffers(&editor.locate(&target).unwrap()),
+        [("ext:CommonModule.Consumer".to_owned(), "caller".to_owned())]
+    );
+}
+
+#[test]
 fn an_open_buffer_is_what_its_connection_reads_and_the_disk_is_untouched() {
     let ut = space("Процедура А()\nКонецПроцедуры\n");
     let overlay = DocumentOverlay::default();

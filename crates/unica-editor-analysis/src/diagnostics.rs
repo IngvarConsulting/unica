@@ -308,6 +308,8 @@ pub(crate) struct AnalysisKey {
     workspace: String,
     module: String,
     saved_digest: [u8; 32],
+    declaration_revision: Option<[u8; 32]>,
+    source_roots_revision: [u8; 32],
 }
 
 impl AnalysisKey {
@@ -320,7 +322,19 @@ impl AnalysisKey {
             workspace: workspace.into(),
             module: module.into(),
             saved_digest: Sha256::digest(saved.as_bytes()).into(),
+            declaration_revision: None,
+            source_roots_revision: [0; 32],
         }
+    }
+
+    pub(crate) fn with_source_revision(
+        mut self,
+        declaration: Option<[u8; 32]>,
+        roots: [u8; 32],
+    ) -> Self {
+        self.declaration_revision = declaration;
+        self.source_roots_revision = roots;
+        self
     }
 
     fn same_module(&self, other: &Self) -> bool {

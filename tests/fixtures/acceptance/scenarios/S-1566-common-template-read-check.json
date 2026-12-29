@@ -4,6 +4,12 @@
   "area": "Метаданные",
   "task": "Прочитать зарегистрированный общий MXL до Rectangle/Body/Parameter по выданным адресам, проверить MXL/DCS валидаторы и диагностику испорченной палитры; HTML заканчивается известным видом без чтения тела.",
   "workspace": "tests/fixtures/acceptance/workspace-common-template",
+  "journey": {
+    "client": "agent",
+    "request": "Проверь общий табличный макет Print перед изменением печати. Что в его области и какой параметр она принимает?",
+    "outcome": "Область содержит Changed, шаблон [Label] и Shared. В списке параметров есть Probe.",
+    "last": 7
+  },
   "wire": [
     {
       "tool": "unica.view",
@@ -148,7 +154,7 @@
         },
         {
           "pointer": "/data/props/Synonym",
-          "eq": "Общий Print"
+          "eq": "ru = 'Общий Print'"
         }
       ],
       "captures": {
@@ -374,7 +380,7 @@
           "pointer": "/data/branches/1/at"
         },
         "commonDcsParameters": {
-          "pointer": "/data/branches/2/at"
+          "pointer": "/data/branches/4/at"
         }
       }
     },
@@ -482,7 +488,7 @@
         },
         {
           "pointer": "/data/props/Synonym",
-          "eq": "Общий Html"
+          "eq": "ru = 'Общий Html'"
         },
         {
           "pointer": "/data/branches",
@@ -515,7 +521,12 @@
         },
         {
           "pointer": "/data/branches",
-          "absent": true
+          "eq": [
+            {
+              "at": "main:CommonTemplate.Empty.Area",
+              "count": 0
+            }
+          ]
         },
         {
           "pointer": "/data/title",

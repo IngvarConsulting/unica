@@ -37,6 +37,7 @@ EXPECTED_PUBLIC_TOOLS = {
     "unica.diff",
     "unica.run",
     "unica.docs",
+    "unica.dependencies.install",
     "unica.task.get",
     "unica.task.result",
     "unica.task.cancel",
@@ -537,8 +538,23 @@ def parse_tool_payload(response: dict[str, Any]) -> tuple[dict[str, Any] | None,
         payload = result.get("structuredContent")
         if not isinstance(payload, dict):
             return None, ["tool structuredContent is not a JSON object"]
-        if result.get("content") not in (None, []):
-            return None, ["canonical v0.13 tool response duplicates structuredContent"]
+        content = result.get("content")
+        if content is not None and not isinstance(content, list):
+            return None, ["canonical v0.13 tool response contains invalid text content blocks"]
+        # Compatibility Tasks add a receipt or a summary. Diagnostic text can
+        # also carry the complete `next` list. The structured result remains authoritative.
+        for block in content or ():
+            if (
+                not isinstance(block, dict)
+                or block.get("type") != "text"
+                or not isinstance(block.get("text"), str)
+            ):
+                return None, ["canonical v0.13 tool response contains invalid text content blocks"]
+            try:
+                if json.loads(block["text"]) == payload:
+                    return None, ["canonical v0.13 tool response duplicates structuredContent"]
+            except (ValueError, RecursionError):
+                continue
         return payload, []
     try:
         text = response["result"]["content"][0]["text"]

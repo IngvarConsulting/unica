@@ -12,9 +12,13 @@ use std::sync::Arc;
 use unica_address::address::{NodeKind, QualifiedAddress};
 use unica_bsl::profile::PlatformProfile;
 use unica_refusal::{RefusalCode, RefusalDetail};
-use unica_source_contract::read::{FileIdentity, SourceDirectory, SourceEntry, SourceFile};
+use unica_source_contract::read::{
+    FileIdentity, SourceDirectory, SourceEntry, SourceFile, SOURCE_TREE_TRAVERSAL_MAX_DEPTH,
+};
 use unica_source_contract::SourceSetKind;
-use unica_source_designer::layout::metadata_kind_by_directory;
+use unica_source_designer::layout::{
+    metadata_kind_by_directory, ORDINARY_INTERFACE_DIRECTORY, ORDINARY_INTERFACE_XML_TAG,
+};
 use unica_source_designer::module_layout::{module_relative, module_source_address};
 use unica_work_control::cancellation::CancellationToken;
 use unica_work_control::provider_deadline::ProviderDeadline;
@@ -36,13 +40,13 @@ const MAX_SOURCE_SETS: usize = 64;
 // class: format
 // unit: depth
 // scope: request
-// value: 7
-// resource: Число компонентов пути, по которому find сопоставляет точный путь ресурса.
+// value: 8
+// resource: Число компонентов обычного точечного маршрута. Цепочки подсистем имеют собственный предел.
 // status: unproven
 // origin: 4288eaccd (#1510)
 // problem: неизвестно
-// on-reach: тихо: путь глубже 7 компонентов не сопоставляется как точный ресурс.
-const MAX_POINT_PATH_DEPTH: usize = 7;
+// on-reach: тихо: обычный путь глубже 8 компонентов не сопоставляется как точный ресурс.
+const MAX_POINT_PATH_DEPTH: usize = 8;
 // resource-limit: find.directory-documents
 // class: corpus
 // unit: count
@@ -118,6 +122,15 @@ const NESTED_FAMILIES: [(&str, NodeKind); 3] = [
     ("Commands", NodeKind::Command),
 ];
 
+/// Звено цепочки вложенных объектов при поиске описания по пути.
+struct NestedLink<'a> {
+    parent: &'a SourceDirectory,
+    parent_relative: PathBuf,
+    kind: &'a str,
+    chain: Vec<String>,
+    owner_descriptor: Option<PathBuf>,
+}
+
 /// Файловые ресурсы только для точечного поиска, не индексируемые как факты имени.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AttachedPathResource {
@@ -125,6 +138,7 @@ enum AttachedPathResource {
     FormModule,
     RoleModule,
     WsDefinition,
+    JobSchedule,
 }
 
 impl AttachedPathResource {
@@ -143,11 +157,17 @@ impl AttachedPathResource {
             };
         }
         match parts {
+            ["websocketclients", _, "ext", "module.bsl"] => Some(Self::RoleModule),
             ["wsreferences", _, "ext", "wsdefinition.xml"] => Some(Self::WsDefinition),
+            ["scheduledjobs", _, "ext", "schedule.xml"] => Some(Self::JobSchedule),
             ["commonforms", _, "ext", "form.xml"] => Some(Self::Form),
             ["commonforms", _, "ext", "form", "module.bsl"] => Some(Self::FormModule),
             [_, _, "forms", _, "ext", "form.xml"] => Some(Self::Form),
             [_, _, "forms", _, "ext", "form", "module.bsl"] => Some(Self::FormModule),
+            ["httpservices" | "webservices" | "integrationservices", _, "ext", "module.bsl"] => {
+                Some(Self::RoleModule)
+            }
+            ["bots", _, "ext", "module.bsl"] => Some(Self::RoleModule),
             [.., "ext", file] if file.ends_with("module.bsl") && *file != "module.bsl" => {
                 Some(Self::RoleModule)
             }
@@ -277,7 +297,11 @@ impl Default for WorkspaceFindDirectoryBuilder {
     }
 }
 
+mod live_names;
+use live_names::LiveNames;
+
 struct DirectoryBuild {
+    live: Option<LiveNames>,
     documents: Vec<FindDocument>,
     fact_bytes: usize,
     attempted_entries: usize,
@@ -451,10 +475,7 @@ impl WorkspaceFindDirectoryBuilder {
     /// A name search lists a collection whole; the layout directory that
     /// address resolution and call-graph neighbours hold keeps its limit.
     fn collection_limit(&self, build: &DirectoryBuild) -> Option<usize> {
-        build
-            .ranker
-            .is_none()
-            .then_some(self.max_collection_entries)
+        (build.ranker.is_none() && build.live.is_none()).then_some(self.max_collection_entries)
     }
 
     fn build_internal(
@@ -478,6 +499,7 @@ impl WorkspaceFindDirectoryBuilder {
             attempted_fact_bytes: 0,
             omissions: FindOmissions::default(),
             include_module_aliases,
+            live: None,
             ranker,
             repeated_kind: None,
         };
@@ -557,7 +579,7 @@ impl WorkspaceFindDirectoryBuilder {
             }
         } else {
             for source in sources {
-                source_matches.push((1..=parts.len().min(MAX_POINT_PATH_DEPTH)).any(|depth| {
+                source_matches.push(point_path_depths(&parts).any(|depth| {
                     let tail = parts[parts.len() - depth..].join("/");
                     normalized != tail && source_path_ends_with_query(source, &normalized, &tail)
                 }));
@@ -572,7 +594,7 @@ impl WorkspaceFindDirectoryBuilder {
         // The full index chooses the longest stored path. Probe equal-length
         // candidates in every source set before trying shorter fallbacks, so
         // a damaged, unrelated fallback cannot block an exact target.
-        for depth in [7, 6, 5, 4, 3, 2, 1] {
+        for depth in point_path_depths(&parts).rev() {
             let tail = parts
                 .len()
                 .checked_sub(depth)
@@ -721,6 +743,22 @@ impl WorkspaceFindDirectoryBuilder {
                 .as_ref()
                 .and_then(|names| names.get(index).copied())
         };
+        let tail = &parts[parts.len() - depth..];
+        if nested_subsystem_path(tail)
+            && matches!(
+                source.kind,
+                SourceSetKind::Configuration | SourceSetKind::Extension
+            )
+        {
+            return locate_nested_subsystem_path(
+                source,
+                tail,
+                physical_names.as_deref(),
+                deadline,
+                cancellation,
+                located,
+            );
+        }
         if matches!(
             source.kind,
             SourceSetKind::ExternalProcessor | SourceSetKind::ExternalReport
@@ -848,7 +886,24 @@ impl WorkspaceFindDirectoryBuilder {
                 let Some(directory_name) = directory.to_str() else {
                     continue;
                 };
-                let Some(layout) = metadata_kind_by_directory(directory_name) else {
+                let ordinary = source.kind == SourceSetKind::Configuration
+                    && directory_name.eq_ignore_ascii_case(ORDINARY_INTERFACE_DIRECTORY)
+                    && source
+                        .root
+                        .child_names_equivalent(
+                            &directory,
+                            OsStr::new(ORDINARY_INTERFACE_DIRECTORY),
+                        )
+                        .map_err(child_read_error)?;
+                let (descriptor_tag, address_kind, layout_directory) = if ordinary {
+                    (
+                        ORDINARY_INTERFACE_XML_TAG,
+                        NodeKind::OrdinaryInterface.as_str(),
+                        ORDINARY_INTERFACE_DIRECTORY,
+                    )
+                } else if let Some(layout) = metadata_kind_by_directory(directory_name) {
+                    (layout.tag, layout.tag, directory_name)
+                } else {
                     continue;
                 };
                 let collection =
@@ -864,11 +919,26 @@ impl WorkspaceFindDirectoryBuilder {
                     deadline,
                     cancellation,
                 )? {
-                    let Some(stem) = entry.to_str().and_then(|name| name.strip_suffix(".xml"))
-                    else {
+                    let Some(filename) = entry.to_str() else {
                         continue;
                     };
-                    let relative = PathBuf::from(directory_name).join(&entry);
+                    let Some((stem, extension)) = filename.rsplit_once('.') else {
+                        continue;
+                    };
+                    let relative = if ordinary && extension.eq_ignore_ascii_case("xml") {
+                        let canonical_name = format!("{stem}.xml");
+                        if !collection
+                            .child_names_equivalent(&entry, OsStr::new(&canonical_name))
+                            .map_err(child_read_error)?
+                        {
+                            continue;
+                        }
+                        PathBuf::from(layout_directory).join(canonical_name)
+                    } else if extension == "xml" {
+                        PathBuf::from(layout_directory).join(&entry)
+                    } else {
+                        continue;
+                    };
                     let file =
                         match retain_enumerated_child(&collection, &entry, deadline, cancellation)?
                         {
@@ -879,7 +949,7 @@ impl WorkspaceFindDirectoryBuilder {
                         &file,
                         &relative,
                         source,
-                        layout.tag,
+                        descriptor_tag,
                         Some(stem),
                         deadline,
                         cancellation,
@@ -888,8 +958,8 @@ impl WorkspaceFindDirectoryBuilder {
                         located,
                         find_document(
                             source,
-                            &format!("{}:{}.{stem}", source.name, layout.tag),
-                            layout.tag,
+                            &format!("{}:{address_kind}.{stem}", source.name),
+                            address_kind,
                             stem,
                             synonym.as_deref(),
                             &relative,
@@ -897,6 +967,16 @@ impl WorkspaceFindDirectoryBuilder {
                     )?;
                 }
             }
+        }
+        if depth >= 4 && depth.is_multiple_of(2) && parts.len() >= depth {
+            self.locate_declared_nested_path(
+                source,
+                &parts[parts.len() - depth..],
+                physical_names.as_deref(),
+                deadline,
+                cancellation,
+                located,
+            )?;
         }
         if depth == 4 && parts.len() >= 4 {
             let tail = &parts[parts.len() - 4..];
@@ -958,19 +1038,22 @@ impl WorkspaceFindDirectoryBuilder {
         if resource == AttachedPathResource::RoleModule {
             return self.locate_role_module_path(source, tail, deadline, cancellation, located);
         }
-        let (address_suffix, file_suffix, is_module) = match resource {
-            AttachedPathResource::WsDefinition => (".Definition", "/Ext/WSDefinition.xml", false),
-            AttachedPathResource::Form => ("", "/Ext/Form.xml", false),
-            AttachedPathResource::FormModule => (".Module.Form", "/Ext/Form/Module.bsl", true),
+        let (address_suffix, file_suffix, kind) = match resource {
+            AttachedPathResource::WsDefinition => {
+                (".Definition", "/Ext/WSDefinition.xml", "Definition")
+            }
+            AttachedPathResource::JobSchedule => (".Schedule", "/Ext/Schedule.xml", "Schedule"),
+            AttachedPathResource::Form => ("", "/Ext/Form.xml", "Form"),
+            AttachedPathResource::FormModule => (".Module.Form", "/Ext/Form/Module.bsl", "Module"),
             AttachedPathResource::RoleModule => unreachable!("ветка обработана выше"),
         };
+        let uses_descriptor_owner = matches!(
+            resource,
+            AttachedPathResource::WsDefinition | AttachedPathResource::JobSchedule
+        );
         let descriptor_parts = match source.kind {
             SourceSetKind::ExternalProcessor | SourceSetKind::ExternalReport => 3,
-            _ if tail.first() == Some(&"commonforms")
-                || resource == AttachedPathResource::WsDefinition =>
-            {
-                2
-            }
+            _ if tail.first() == Some(&"commonforms") || uses_descriptor_owner => 2,
             _ => 4,
         };
         let descriptor_query = format!("{}.xml", tail[..descriptor_parts].join("/"));
@@ -986,17 +1069,18 @@ impl WorkspaceFindDirectoryBuilder {
         };
         let descriptor_address =
             QualifiedAddress::parse(owner.at()).map_err(|_| unsafe_layout_entry())?;
-        let form_address = if resource == AttachedPathResource::WsDefinition {
+        let owner_address = if uses_descriptor_owner {
             descriptor_address
         } else {
             descriptor_address
                 .form_metadata_owner()
                 .ok_or_else(unsafe_layout_entry)?
         };
-        let at = format!("{form_address}{address_suffix}");
+        let at = format!("{owner_address}{address_suffix}");
         let address = QualifiedAddress::parse(&at).map_err(|_| unsafe_layout_entry())?;
-        if is_module
-            && unica_bsl::profile::PlatformProfile::v8_3_27()
+        // Вопрос к маршрутам модулей, а не к событиям: от линии не зависит.
+        if resource == AttachedPathResource::FormModule
+            && unica_bsl::profile::PlatformProfile::for_line_or_base(None)
                 .module_capability(&address)
                 .is_none()
         {
@@ -1017,19 +1101,7 @@ impl WorkspaceFindDirectoryBuilder {
             Err(error) => return Err(child_read_error(error)),
         }
         let descriptor_witness = owner.owner_descriptor().map(str::to_string);
-        let mut document = FindDocument::new(
-            at,
-            if is_module {
-                "Module"
-            } else if resource == AttachedPathResource::WsDefinition {
-                "Definition"
-            } else {
-                "Form"
-            },
-            owner.at(),
-            Vec::new(),
-        )
-        .with_path(relative);
+        let mut document = FindDocument::new(at, kind, owner.at(), Vec::new()).with_path(relative);
         if let Some(descriptor) = descriptor_witness {
             document = document.with_owner_descriptor(descriptor);
         }
@@ -1101,7 +1173,8 @@ impl WorkspaceFindDirectoryBuilder {
             format!("{owner_address}.Module")
         };
         let branch = QualifiedAddress::parse(&branch).map_err(|_| unsafe_layout_entry())?;
-        let profile = PlatformProfile::v8_3_27();
+        // Состав модулей ветки — маршруты модулей, от линии не зависят.
+        let profile = PlatformProfile::for_line_or_base(None);
         let requested = tail.join("/");
         let Some((expected, relative)) = profile
             .module_children(&branch)
@@ -1284,6 +1357,223 @@ impl WorkspaceFindDirectoryBuilder {
                 } else if !*ambiguous_alias {
                     add_path_match(located, candidate)?;
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Описание вложенного объекта, который объявляет место во владельце:
+    /// `<Каталог>/<Владелец>{/<Каталог вида>/<Имя>}.xml`, например таблица
+    /// или таблица измерения куба внешнего источника. Каждое звено цепочки
+    /// доказывается своим описанием.
+    fn locate_declared_nested_path(
+        &self,
+        source: &LayoutFindSource<'_>,
+        tail: &[&str],
+        physical: Option<&[&OsStr]>,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+        located: &mut Option<FindDocument>,
+    ) -> Result<(), FindBuildError> {
+        if tail.len() < 4 || !tail.len().is_multiple_of(2) {
+            return Ok(());
+        }
+        let physical = physical.unwrap_or(&[]);
+        for directory in matching_names(
+            source.root,
+            tail[0],
+            physical.first().copied(),
+            deadline,
+            cancellation,
+        )? {
+            let Some(directory_name) = directory.to_str() else {
+                continue;
+            };
+            let Some(layout) = metadata_kind_by_directory(directory_name) else {
+                continue;
+            };
+            let collection =
+                match retain_enumerated_child(source.root, &directory, deadline, cancellation)? {
+                    SourceEntry::Directory(collection) => collection,
+                    _ => return Err(unsafe_layout_entry()),
+                };
+            let link = NestedLink {
+                parent: &collection,
+                parent_relative: PathBuf::from(directory_name),
+                kind: layout.tag,
+                chain: Vec::new(),
+                owner_descriptor: None,
+            };
+            self.locate_declared_nested_link(
+                source,
+                link,
+                &tail[1..],
+                physical.get(1..).unwrap_or(&[]),
+                deadline,
+                cancellation,
+                located,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Одно звено цепочки: `rest[0]` — имя объекта вида `link.kind` в каталоге
+    /// `link.parent`; дальше — каталог вложенного вида и остаток цепочки.
+    #[allow(clippy::too_many_arguments)]
+    fn locate_declared_nested_link(
+        &self,
+        source: &LayoutFindSource<'_>,
+        link: NestedLink<'_>,
+        rest: &[&str],
+        physical: &[&OsStr],
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+        located: &mut Option<FindDocument>,
+    ) -> Result<(), FindBuildError> {
+        if let [leaf] = rest {
+            // Последнее звено — само описание; описание верхнего владельца
+            // находит обычный поиск коллекции.
+            let Some(owner_descriptor) = &link.owner_descriptor else {
+                return Ok(());
+            };
+            for entry in matching_names(
+                link.parent,
+                leaf,
+                physical.first().copied(),
+                deadline,
+                cancellation,
+            )? {
+                let Some(stem) = entry.to_str().and_then(|name| name.strip_suffix(".xml")) else {
+                    continue;
+                };
+                let relative = link.parent_relative.join(&entry);
+                let file =
+                    match retain_enumerated_child(link.parent, &entry, deadline, cancellation)? {
+                        SourceEntry::RegularFile(file) => file,
+                        _ => return Err(unsafe_layout_entry()),
+                    };
+                let (_, synonym) = require_target_identity(self.read_target_identity(
+                    &file,
+                    &relative,
+                    source,
+                    link.kind,
+                    Some(stem),
+                    deadline,
+                    cancellation,
+                )?)?;
+                let mut segments = link.chain.clone();
+                segments.extend([link.kind.to_string(), stem.to_string()]);
+                add_path_match(
+                    located,
+                    find_document(
+                        source,
+                        &format!("{}:{}", source.name, segments.join(".")),
+                        link.kind,
+                        stem,
+                        synonym.as_deref(),
+                        &relative,
+                    )?
+                    .with_owner_descriptor(path_text(owner_descriptor)),
+                )?;
+            }
+            return Ok(());
+        }
+        let [owner_query, family_query, rest @ ..] = rest else {
+            return Ok(());
+        };
+        for owner_name in matching_names(
+            link.parent,
+            owner_query,
+            physical.first().copied(),
+            deadline,
+            cancellation,
+        )? {
+            let Some(owner_name_text) = owner_name.to_str() else {
+                continue;
+            };
+            let owner_root =
+                match retain_enumerated_child(link.parent, &owner_name, deadline, cancellation)? {
+                    SourceEntry::Directory(owner_root) => owner_root,
+                    SourceEntry::RegularFile(_) => continue,
+                    _ => return Err(unsafe_layout_entry()),
+                };
+            let mut families = Vec::new();
+            for family_name in matching_names(
+                &owner_root,
+                family_query,
+                physical.get(1).copied(),
+                deadline,
+                cancellation,
+            )? {
+                let Some(family_text) = family_name.to_str() else {
+                    continue;
+                };
+                if let Some(child_kind) =
+                    unica_address::kinds::nested_kind_by_directory(link.kind, family_text)
+                {
+                    families.push((family_name.clone(), family_text.to_string(), child_kind));
+                }
+            }
+            if families.is_empty() {
+                continue;
+            }
+            let descriptor_name = format!("{owner_name_text}.xml");
+            let descriptor_relative = link.parent_relative.join(&descriptor_name);
+            let Some(SourceEntry::RegularFile(owner_file)) = retain_optional_child(
+                link.parent,
+                OsStr::new(&descriptor_name),
+                deadline,
+                cancellation,
+            )?
+            else {
+                return Err(FindBuildError::new(
+                    RefusalCode::InvalidSource,
+                    format!(
+                        "owner descriptor `{}` of the requested object is missing",
+                        path_text(&descriptor_relative)
+                    ),
+                ));
+            };
+            let (logical_owner_name, _) = require_target_identity(self.read_target_identity(
+                &owner_file,
+                &descriptor_relative,
+                source,
+                link.kind,
+                Some(owner_name_text),
+                deadline,
+                cancellation,
+            )?)?;
+            let mut owner_chain = link.chain.clone();
+            owner_chain.extend([link.kind.to_string(), logical_owner_name]);
+            for (family_name, family_text, child_kind) in families {
+                let family = match retain_enumerated_child(
+                    &owner_root,
+                    &family_name,
+                    deadline,
+                    cancellation,
+                )? {
+                    SourceEntry::Directory(family) => family,
+                    _ => return Err(unsafe_layout_entry()),
+                };
+                let child = NestedLink {
+                    parent: &family,
+                    parent_relative: link
+                        .parent_relative
+                        .join(owner_name_text)
+                        .join(&family_text),
+                    kind: child_kind,
+                    chain: owner_chain.clone(),
+                    owner_descriptor: Some(descriptor_relative.clone()),
+                };
+                self.locate_declared_nested_link(
+                    source,
+                    child,
+                    rest,
+                    physical.get(2..).unwrap_or(&[]),
+                    deadline,
+                    cancellation,
+                    located,
+                )?;
             }
         }
         Ok(())
@@ -1474,6 +1764,7 @@ impl WorkspaceFindDirectoryBuilder {
             attempted_fact_bytes: 0,
             omissions: FindOmissions::default(),
             include_module_aliases: false,
+            live: None,
             ranker: None,
             repeated_kind: None,
         };
@@ -1518,20 +1809,25 @@ impl WorkspaceFindDirectoryBuilder {
             return self.add_external_source(source, build, deadline, cancellation);
         }
         let configuration = Path::new("Configuration.xml");
-        let configuration_file = match retain_optional_child(
-            source.root,
-            OsStr::new("Configuration.xml"),
-            deadline,
-            cancellation,
-        ) {
-            Ok(Some(SourceEntry::RegularFile(file))) => Some(file),
-            Ok(Some(_)) => return Err(unsafe_layout_entry()),
-            Ok(None) => None,
-            Err(error) if error.is_local_unreadable() => {
-                build.record_omission(source.name, "descriptor_unreadable");
-                None
+        let visit_configuration = build.enter_live_unit(source.name, "", "");
+        let configuration_file = if !visit_configuration {
+            None
+        } else {
+            match retain_optional_child(
+                source.root,
+                OsStr::new("Configuration.xml"),
+                deadline,
+                cancellation,
+            ) {
+                Ok(Some(SourceEntry::RegularFile(file))) => Some(file),
+                Ok(Some(_)) => return Err(unsafe_layout_entry()),
+                Ok(None) => None,
+                Err(error) if error.is_local_unreadable() => {
+                    build.record_omission(source.name, "descriptor_unreadable");
+                    None
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
         };
         if let Some(head) = configuration_file
             .as_ref()
@@ -1578,6 +1874,16 @@ impl WorkspaceFindDirectoryBuilder {
             let Some(directory) = entry.to_str() else {
                 continue;
             };
+            if build.live.as_ref().is_some_and(|live| live.full()) {
+                return Ok(());
+            }
+            if build
+                .live
+                .as_ref()
+                .is_some_and(|live| live.before_directory(source.name, directory))
+            {
+                continue;
+            }
             let Some(layout) = metadata_kind_by_directory(directory) else {
                 continue;
             };
@@ -1602,6 +1908,16 @@ impl WorkspaceFindDirectoryBuilder {
                 let Some(owner_name) = owner.to_str() else {
                     continue;
                 };
+                if build.live.is_some() {
+                    if build.live.as_ref().is_some_and(|live| live.full()) {
+                        return Ok(());
+                    }
+                    if !owner_name.ends_with(".xml")
+                        || !build.enter_live_unit(source.name, directory, owner_name)
+                    {
+                        continue;
+                    }
+                }
                 let owner_child =
                     match retain_enumerated_child(&collection, &owner, deadline, cancellation) {
                         Ok(child) => child,
@@ -1651,6 +1967,66 @@ impl WorkspaceFindDirectoryBuilder {
                             stem.to_string(),
                             (build.documents.len() > document_index).then_some(document_index),
                         );
+                        if build.ranker.is_some() || build.live.is_some() {
+                            let full;
+                            let xml = if head.len() < DESCRIPTOR_HEAD_BYTES {
+                                &head
+                            } else {
+                                match file.read_bounded(super::debug_sources::MAX_DESCRIPTOR_BYTES)
+                                {
+                                    Ok(bytes) => full = bytes,
+                                    Err(_) => {
+                                        build.record_omission(source.name, "descriptor_unreadable");
+                                        continue;
+                                    }
+                                }
+                                &full
+                            };
+                            file.validate_named_identity()
+                                .map_err(|_| unsafe_layout_entry())?;
+                            let owner_at = format!("{}:{}.{stem}", source.name, layout.tag);
+                            match unica_source_designer::owner::parse_platform_xml_document(
+                                &relative, xml,
+                            ) {
+                                Ok((_, doc)) => {
+                                    use unica_source_designer::owner::MD_CLASSES_NS;
+                                    if let Some(owner) = doc
+                                        .root_element()
+                                        .children()
+                                        .find(|n| n.has_tag_name((MD_CLASSES_NS, layout.tag)))
+                                    {
+                                        self.offer_nested_fields(
+                                            build, source, &owner_at, owner, &relative, true,
+                                        )?;
+                                    }
+                                }
+                                Err(_) => {
+                                    build.record_omission(source.name, "descriptor_unreadable")
+                                }
+                            }
+                        }
+
+                        if build.live.is_some() {
+                            match retain_optional_child(
+                                &collection,
+                                OsStr::new(stem),
+                                deadline,
+                                cancellation,
+                            )? {
+                                Some(SourceEntry::Directory(root)) => self.add_nested_families(
+                                    source,
+                                    build,
+                                    &root,
+                                    layout.tag,
+                                    stem,
+                                    &PathBuf::from(directory).join(stem),
+                                    deadline,
+                                    cancellation,
+                                )?,
+                                None => {}
+                                Some(_) => return Err(unsafe_layout_entry()),
+                            }
+                        }
                     }
                     SourceEntry::Directory(owner_root) => {
                         if owner_name.ends_with(".xml") {
@@ -1957,6 +2333,40 @@ impl WorkspaceFindDirectoryBuilder {
         Ok(())
     }
 
+    fn offer_nested_fields(
+        &self,
+        build: &mut DirectoryBuild,
+        source: &LayoutFindSource<'_>,
+        owner_at: &str,
+        owner: roxmltree::Node<'_, '_>,
+        relative: &Path,
+        include_sections: bool,
+    ) -> Result<(), FindBuildError> {
+        use unica_source_designer::owner::{metadata_artifact_property, MD_CLASSES_NS};
+        let children = owner
+            .children()
+            .filter(|n| n.has_tag_name((MD_CLASSES_NS, "ChildObjects")))
+            .flat_map(|n| n.children())
+            .filter(|n| n.is_element() && n.tag_name().namespace() == Some(MD_CLASSES_NS));
+        for child in children {
+            let kind = child.tag_name().name();
+            if !matches!(kind, "Attribute" | "Dimension")
+                && !(include_sections && kind == "TabularSection")
+            {
+                continue;
+            }
+            let Some(name) = metadata_artifact_property(child, "Name") else {
+                continue;
+            };
+            let at = format!("{owner_at}.{kind}.{name}");
+            self.push(build, source, &at, kind, &name, None, relative)?;
+            if kind == "TabularSection" {
+                self.offer_nested_fields(build, source, &at, child, relative, false)?;
+            }
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn push(
         &self,
@@ -1977,6 +2387,10 @@ impl WorkspaceFindDirectoryBuilder {
             if !seen.insert(at.to_string()) {
                 return Ok(());
             }
+        }
+        if let Some(live) = build.live.as_mut() {
+            live.offer(at, kind, name, synonym);
+            return Ok(());
         }
         let _ = source;
         let path = path_text(relative);
@@ -2059,6 +2473,76 @@ impl WorkspaceFindDirectoryBuilder {
             )),
         }
     }
+}
+
+/// Match the physical spelling through retained handles. The logical reader
+/// proves the registrations and descriptor names after path ambiguity is settled.
+fn locate_nested_subsystem_path(
+    source: &LayoutFindSource<'_>,
+    tail: &[&str],
+    physical_names: Option<&[&OsStr]>,
+    deadline: ProviderDeadline,
+    cancellation: &CancellationToken,
+    located: &mut Option<FindDocument>,
+) -> Result<(), FindBuildError> {
+    let mut directory = source.root.clone();
+    let mut relative = PathBuf::new();
+    let mut address = format!("{}:", source.name);
+    let kind = NodeKind::Subsystem.as_str();
+    for (index, component) in tail.iter().enumerate() {
+        let physical = physical_names.and_then(|names| names.get(index)).copied();
+        let Some(entry) = matching_names(&directory, component, physical, deadline, cancellation)?
+            .into_iter()
+            .next()
+        else {
+            return Ok(());
+        };
+        let Some(name) = entry.to_str() else {
+            return Ok(());
+        };
+        if index % 2 == 0 {
+            let collection = OsStr::new("Subsystems");
+            if !directory
+                .child_names_equivalent(&entry, collection)
+                .map_err(child_read_error)?
+            {
+                return Ok(());
+            }
+            relative.push(collection);
+            if index != 0 {
+                address.push('.');
+            }
+            address.push_str(kind);
+            address.push('.');
+        } else if index + 1 < tail.len() {
+            relative.push(&entry);
+            address.push_str(name);
+        }
+        match retain_enumerated_child(&directory, &entry, deadline, cancellation)? {
+            SourceEntry::Directory(next) if index + 1 < tail.len() => directory = next,
+            SourceEntry::RegularFile(file) if index + 1 == tail.len() => {
+                let Some((stem, _)) = name.rsplit_once('.') else {
+                    return Ok(());
+                };
+                let descriptor = format!("{stem}.xml");
+                if !directory
+                    .child_names_equivalent(&entry, OsStr::new(&descriptor))
+                    .map_err(child_read_error)?
+                {
+                    return Ok(());
+                }
+                relative.push(descriptor);
+                address.push_str(stem);
+                file.validate_named_identity().map_err(child_read_error)?;
+                return add_path_match(
+                    located,
+                    find_document(source, &address, kind, stem, None, &relative)?,
+                );
+            }
+            _ => return Err(unsafe_layout_entry()),
+        }
+    }
+    Ok(())
 }
 
 fn matching_names(
@@ -2355,6 +2839,26 @@ fn absolute_query_relative_path(
     Ok(None)
 }
 
+fn nested_subsystem_path(parts: &[&str]) -> bool {
+    // The final component is the descriptor, not a traversed directory.
+    (4..=SOURCE_TREE_TRAVERSAL_MAX_DEPTH + 1).contains(&parts.len())
+        && parts.len().is_multiple_of(2)
+        && parts.last().is_some_and(|name| name.ends_with(".xml"))
+        && parts.iter().step_by(2).all(|part| *part == "subsystems")
+}
+
+fn point_path_depths<'a>(parts: &'a [&'a str]) -> impl DoubleEndedIterator<Item = usize> + 'a {
+    (1..=parts.len().min(SOURCE_TREE_TRAVERSAL_MAX_DEPTH + 1)).filter(|&depth| {
+        depth <= MAX_POINT_PATH_DEPTH || nested_subsystem_path(&parts[parts.len() - depth..])
+    })
+}
+
+fn is_nested_subsystem_relative_path(relative: &Path) -> bool {
+    let normalized = normalize_layout_path(&relative.to_string_lossy());
+    let parts = normalized.split('/').collect::<Vec<_>>();
+    nested_subsystem_path(&parts)
+}
+
 /// The selected source retains exactly the requested target through its own
 /// root; unrelated source trees and their descriptors are not consulted.
 fn retain_absolute_target(
@@ -2364,7 +2868,8 @@ fn retain_absolute_target(
     cancellation: &CancellationToken,
 ) -> Result<Option<AbsoluteTargetWitness>, FindBuildError> {
     let depth = relative.components().count();
-    if !(1..=MAX_POINT_PATH_DEPTH).contains(&depth) {
+    if !(1..=MAX_POINT_PATH_DEPTH).contains(&depth) && !is_nested_subsystem_relative_path(relative)
+    {
         return Ok(None);
     }
     let mut current = source.root.clone();
@@ -2427,7 +2932,7 @@ fn absolute_query_matches_placement(
     let requested = witness.relative.components().collect::<Vec<_>>();
     let placed = Path::new(placed_path).components().collect::<Vec<_>>();
     let depth = requested.len();
-    if depth != placed.len() || !(1..=MAX_POINT_PATH_DEPTH).contains(&depth) {
+    if depth != placed.len() {
         return Ok(false);
     }
     let mut parent = source.root.clone();
@@ -3826,23 +4331,63 @@ mod tests {
 
     /// rule: INV.SOURCE.SOURCE-PATH-RESOLUTION
     #[test]
+    fn point_lookup_ordinary_interface_respects_filesystem_case_rules() {
+        let fixture = Fixture::new();
+        let path = "interfaces/Probe.XML";
+        write(
+            &fixture.source.join(path),
+            &owner("Probe", "Interface", "Probe", ""),
+        );
+        let root = unica_workspace::read::open_source_directory(&fixture.source).unwrap();
+        let source = LayoutFindSource::new("main", SourceSetKind::Configuration, &root);
+        let absolute = fs::canonicalize(&fixture.source).unwrap().join(path);
+        for query in [path, absolute.to_str().unwrap()] {
+            let result = WorkspaceFindDirectoryBuilder::default()
+                .locate_path(
+                    std::slice::from_ref(&source),
+                    query,
+                    ProviderDeadline::no_deadline(),
+                    &CancellationToken::new(),
+                )
+                .unwrap();
+            if fixture.source.join("Interfaces/Probe.xml").is_file() {
+                let found = result.expect("the physical file occupies the canonical path");
+                assert_eq!(found.at(), "main:OrdinaryInterface.Probe");
+                assert_eq!(found.placed_path(), Some("Interfaces/Probe.xml"));
+            } else {
+                assert!(
+                    result.is_none(),
+                    "the canonical path is absent on this volume"
+                );
+            }
+        }
+    }
+
+    /// rule: INV.SOURCE.SOURCE-PATH-RESOLUTION
+    #[test]
     fn point_lookup_refuses_ambiguous_paths_across_admitted_sources() {
         let first = Fixture::new();
         let second = Fixture::new();
+        let subsystem_path = "Subsystems/Sales/Subsystems/Returns.xml";
+        for source in [&first.source, &second.source] {
+            write(&source.join(subsystem_path), "<broken");
+        }
         let first_root = unica_workspace::read::open_source_directory(&first.source).unwrap();
         let second_root = unica_workspace::read::open_source_directory(&second.source).unwrap();
-        let error = WorkspaceFindDirectoryBuilder::default()
-            .locate_path(
-                &[
-                    LayoutFindSource::new("main", SourceSetKind::Configuration, &first_root),
-                    LayoutFindSource::new("other", SourceSetKind::Configuration, &second_root),
-                ],
-                "Catalogs/Валюты.xml",
-                ProviderDeadline::from_budget(Duration::from_secs(7)),
-                &CancellationToken::new(),
-            )
-            .expect_err("a suffix shared by two objects cannot select one");
-        assert_eq!(error.code(), RefusalCode::BadValue);
+        for path in ["Catalogs/Валюты.xml", subsystem_path] {
+            let error = WorkspaceFindDirectoryBuilder::default()
+                .locate_path(
+                    &[
+                        LayoutFindSource::new("main", SourceSetKind::Configuration, &first_root),
+                        LayoutFindSource::new("other", SourceSetKind::Configuration, &second_root),
+                    ],
+                    path,
+                    ProviderDeadline::from_budget(Duration::from_secs(7)),
+                    &CancellationToken::new(),
+                )
+                .expect_err("a path shared by two candidates cannot select one");
+            assert_eq!(error.code(), RefusalCode::BadValue, "{path}");
+        }
     }
 
     /// rule: INV.SOURCE.SOURCE-PATH-RESOLUTION
@@ -4049,6 +4594,92 @@ mod tests {
             )
             .expect_err("the existing external target must declare its actual kind");
         assert_eq!(error.code(), RefusalCode::InvalidSource);
+    }
+
+    #[test]
+    fn nested_subsystem_point_paths_count_directories_excluding_the_descriptor() {
+        use super::{nested_subsystem_path, point_path_depths, SOURCE_TREE_TRAVERSAL_MAX_DEPTH};
+
+        // The layout adds two directories per level. Its nearest valid
+        // descriptor paths lie one directory below and above the even limit.
+        let mut path = Vec::new();
+        for _ in 1..SOURCE_TREE_TRAVERSAL_MAX_DEPTH.div_ceil(2) {
+            path.extend(["subsystems", "parent"]);
+        }
+        path.extend(["subsystems", "level.xml"]);
+        assert_eq!(path.len() - 1, SOURCE_TREE_TRAVERSAL_MAX_DEPTH - 1);
+        assert!(nested_subsystem_path(&path));
+        assert_eq!(point_path_depths(&path).next_back(), Some(path.len()));
+        path.splice(0..0, ["subsystems", "parent"]);
+        assert_eq!(path.len() - 1, SOURCE_TREE_TRAVERSAL_MAX_DEPTH + 1);
+        assert!(!nested_subsystem_path(&path));
+        assert_ne!(point_path_depths(&path).next_back(), Some(path.len()));
+    }
+
+    /// Описания и модули вложенных объектов внешнего источника находятся по
+    /// пути выгрузки платформы на полной глубине.
+    /// rule: INV.SOURCE.SOURCE-PATH-RESOLUTION
+    #[test]
+    fn point_lookup_resolves_external_data_source_objects_at_full_depth() {
+        let export = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src")
+            .canonicalize()
+            .unwrap();
+        let root = unica_workspace::read::open_source_directory(&export).unwrap();
+        let source = [LayoutFindSource::new(
+            "main",
+            SourceSetKind::Configuration,
+            &root,
+        )];
+        let builder = WorkspaceFindDirectoryBuilder::default();
+        let at = "main:ExternalDataSource.AllKindsExternalSource";
+        for (path, expected) in [
+            (
+                "ExternalDataSources/AllKindsExternalSource/Tables/Items.xml",
+                format!("{at}.Table.Items"),
+            ),
+            (
+                "ExternalDataSources/AllKindsExternalSource/Tables/Items/Ext/RecordSetModule.bsl",
+                format!("{at}.Table.Items.Module.RecordSet"),
+            ),
+            (
+                "ExternalDataSources/AllKindsExternalSource/Cubes/Sales/Ext/ManagerModule.bsl",
+                format!("{at}.Cube.Sales.Module.Manager"),
+            ),
+            (
+                "ExternalDataSources/AllKindsExternalSource/Cubes/Sales/DimensionTables/Products.xml",
+                format!("{at}.Cube.Sales.DimensionTable.Products"),
+            ),
+            (
+                "ExternalDataSources/AllKindsExternalSource/Cubes/Sales/DimensionTables/Products/Ext/ObjectModule.bsl",
+                format!("{at}.Cube.Sales.DimensionTable.Products.Module.Object"),
+            ),
+            (
+                "ExternalDataSources/AllKindsExternalSource/Cubes/Sales/DimensionTables/Products/Ext/ManagerModule.bsl",
+                format!("{at}.Cube.Sales.DimensionTable.Products.Module.Manager"),
+            ),
+        ] {
+            let document = builder
+                .locate_path(
+                    &source,
+                    path,
+                    ProviderDeadline::from_budget(Duration::from_secs(7)),
+                    &CancellationToken::new(),
+                )
+                .unwrap_or_else(|error| panic!("{path}: {error:?}"))
+                .unwrap_or_else(|| panic!("{path} is not found"));
+            assert_eq!(document.at(), expected, "{path}");
+        }
+        // У куба нет модуля объекта: путь не ведёт ни к какому адресу.
+        assert!(builder
+            .locate_path(
+                &source,
+                "ExternalDataSources/AllKindsExternalSource/Cubes/Sales/Ext/ObjectModule.bsl",
+                ProviderDeadline::from_budget(Duration::from_secs(7)),
+                &CancellationToken::new(),
+            )
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -4561,6 +5192,7 @@ mod tests {
             attempted_fact_bytes: 0,
             omissions: super::FindOmissions::default(),
             include_module_aliases: false,
+            live: None,
             ranker: None,
             repeated_kind: None,
         };

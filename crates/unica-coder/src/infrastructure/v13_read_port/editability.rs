@@ -4,11 +4,12 @@
 
 use super::{ProviderReadAuthority, ViewError};
 use crate::infrastructure::native_operations::apply_families::{
-    removes_support_node, support_gate_facts, SupportGateFacts, SupportGateMarker,
+    removes_support_node, support_gate_facts, GateSupport, SupportGateFacts, SupportGateMarker,
 };
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use unica_address::address::{NodeKind, QualifiedAddress};
+use unica_metadata::applicability::object_copy_collection;
 use unica_refusal::RefusalDetail;
 use unica_source_contract::proposal::{SupportLockKind, SupportPolicyMode};
 use unica_source_contract::read::{SourceDirectory, SourceEntry};
@@ -64,6 +65,7 @@ pub const fn policy_name(policy: SupportPolicyMode) -> &'static str {
 pub struct NodeEditability {
     pub reason: SupportReason,
     pub policy: SupportPolicyMode,
+    detail: Option<String>,
     /// The support cannot be read — a damaged marker or an owner whose
     /// descriptor names no uuid: `apply` refuses under `deny` and `off` alike
     /// (INV.SAFETY.APPLY-SUPPORT-GATE).
@@ -83,7 +85,8 @@ impl NodeEditability {
 }
 
 /// Whether `at` is a node that belongs to an object of a configuration or
-/// extension set: the root, or any address under a named top-level object.
+/// extension set: the root and its modules, or an address under a named
+/// top-level object.
 pub fn shows_editability(at: &QualifiedAddress, kind: SourceSetKind) -> bool {
     if !matches!(
         kind,
@@ -95,26 +98,38 @@ pub fn shows_editability(at: &QualifiedAddress, kind: SourceSetKind) -> bool {
     // nodes, otherwise the named top-level object. A branch of a kind has no
     // owner of its own: its items carry `support`.
     match at.segments() {
+        // Adding a copy here edits the configuration's registration.
+        segments if object_copy_collection(segments).is_some() => {
+            kind == SourceSetKind::Configuration
+        }
         [root, ..] if root.kind() == NodeKind::Configuration => true,
+        [module, ..] if module.kind() == NodeKind::Module => module.name().is_some(),
         [owner, ..] => owner.kind().is_metadata_kind() && owner.name().is_some(),
         [] => false,
     }
+}
+
+fn is_support_owner(at: &QualifiedAddress) -> bool {
+    matches!(at.segments(), [owner] if owner.kind() != NodeKind::Module
+        && (owner.kind() == NodeKind::Configuration || owner.name().is_some()))
 }
 
 const SUPPORT_OPERATIONS: &[&str] = &["supportCapability.set", "supportRule.set"];
 
 impl ProviderReadAuthority {
     /// The gate's facts for `at` from the retained root.
-    pub(crate) fn support_gate_facts_for(
+    fn support_gate_facts_for(
         &self,
         at: &QualifiedAddress,
         removes: bool,
+        marker: Option<std::sync::Arc<unica_metadata::support_state::SupportState>>,
     ) -> Result<SupportGateFacts, ViewError> {
         let root = &self.root;
         support_gate_facts(
             at,
             self.source_set_kind,
             removes,
+            GateSupport::Retained(marker),
             &mut |relative| self.read_optional_relative_whole(relative),
             &mut |relative| descriptor_tree(root, relative),
         )
@@ -133,25 +148,28 @@ impl ProviderReadAuthority {
                 NodeEditability {
                     reason: SupportReason::Extension,
                     policy,
+                    detail: None,
                     marker_unreadable: false,
                 },
                 none,
             ));
         }
-        if let Err(error) = self.support_marker(&mut || Ok(())) {
-            if error.detail() == Some(RefusalDetail::SourceUnreadable) {
+        let marker = match self.support_marker(&mut || Ok(())) {
+            Ok(marker) => marker,
+            Err(error) if error.detail() == Some(RefusalDetail::SourceUnreadable) => {
                 return Ok((
                     NodeEditability {
                         reason: SupportReason::Unknown,
                         policy,
+                        detail: Some("the vendor support state cannot be read".to_owned()),
                         marker_unreadable: true,
                     },
                     none,
                 ));
             }
-            return Err(error);
-        }
-        let facts = match self.support_gate_facts_for(at, false) {
+            Err(error) => return Err(error),
+        };
+        let facts = match self.support_gate_facts_for(at, false, marker) {
             Ok(facts) => facts,
             // The marker or the owner's descriptor cannot be read: not "not
             // on support".
@@ -160,6 +178,7 @@ impl ProviderReadAuthority {
                     NodeEditability {
                         reason: SupportReason::Unknown,
                         policy,
+                        detail: Some("the vendor support state cannot be read".to_owned()),
                         marker_unreadable: false,
                     },
                     none,
@@ -194,11 +213,17 @@ impl ProviderReadAuthority {
         } else {
             facts.owner_rule
         };
+        let marker_unreadable = facts.unreadable.is_some();
+        let detail = facts
+            .unreadable
+            .map(|unreadable| unreadable.reason)
+            .or_else(|| facts.lock.map(|lock| lock.reason));
         Ok((
             NodeEditability {
                 reason,
                 policy,
-                marker_unreadable: facts.unreadable.is_some(),
+                detail,
+                marker_unreadable,
             },
             OwnerRecord {
                 rule,
@@ -212,7 +237,7 @@ impl ProviderReadAuthority {
     /// and the owner's descriptor; `None` without one.
     fn owner_record_rule(&self, at: &QualifiedAddress) -> Result<Option<u8>, ViewError> {
         use crate::infrastructure::native_operations::apply_families::support_owner_relative;
-        let Some((_, relative)) = support_owner_relative(at, self.source_set_kind) else {
+        let Some((owner, relative)) = support_owner_relative(at, self.source_set_kind) else {
             return Ok(None);
         };
         let Some(state) = self.support_marker(&mut || Ok(()))? else {
@@ -221,8 +246,13 @@ impl ProviderReadAuthority {
         Ok(self
             .read_optional_relative_whole(&relative)?
             .and_then(|bytes| {
-                crate::infrastructure::family_codecs::metadata_read_codec()
-                    .support_root_uuid(&bytes)
+                let codec = crate::infrastructure::family_codecs::metadata_read_codec();
+                if owner == "Configuration" && self.source_set_kind == SourceSetKind::Configuration
+                {
+                    codec.configuration_support_uuid(&bytes)
+                } else {
+                    codec.support_root_uuid(&bytes)
+                }
             })
             .and_then(|uuid| state.object_rule(&uuid)))
     }
@@ -253,7 +283,10 @@ impl ProviderReadAuthority {
         }
         // A lock on the object or on one of its own children: either way the
         // removal is refused for a `locked` rule.
-        match self.support_gate_facts_for(at, true) {
+        match self
+            .support_marker(&mut || Ok(()))
+            .and_then(|marker| self.support_gate_facts_for(at, true, marker))
+        {
             Ok(facts) => Ok(facts.lock.map(|_| SupportReason::Locked)),
             Err(error) if error.detail() == Some(RefusalDetail::SourceUnreadable) => {
                 Ok(Some(SupportReason::Unknown))
@@ -348,11 +381,8 @@ fn rule_name(rule: u8) -> Option<&'static str> {
     }
 }
 
-/// Replaces the support facts of a projected node with one
-/// `props.support {editable, reason, policy, rule?, objects?}` and marks the
-/// node's `can` entries that `apply` would refuse under `deny` without a
-/// support change. `own_rule` is the rule of the node's own record when it
-/// has one (the object itself, a form).
+/// Shows full support facts on owners and nodes with their own record.
+/// Other nodes explain a support lock through their limits and blocked edits.
 pub(crate) fn attach_editability(
     data: &mut Value,
     at: &QualifiedAddress,
@@ -381,20 +411,37 @@ pub(crate) fn attach_editability(
     ] {
         props.remove(key);
     }
-    let mut support = json!({
-        "editable": editability.editable(),
-        "reason": editability.reason.as_str(),
-        "policy": policy_name(editability.policy),
-    });
-    if let Some(rule) = own_rule {
-        support["rule"] = json!(rule);
+    let shows_support_record = is_support_owner(at) || own_rule.is_some();
+    if shows_support_record {
+        let mut support = json!({
+            "editable": editability.editable(),
+            "reason": editability.reason.as_str(),
+            "policy": policy_name(editability.policy),
+        });
+        if let Some(rule) = own_rule {
+            support["rule"] = json!(rule);
+        }
+        if let Some(objects) = objects {
+            support["objects"] = objects;
+        }
+        props.insert("support".to_string(), support);
+    } else if props.is_empty() {
+        node.remove("props");
     }
-    if let Some(objects) = objects {
-        support["objects"] = objects;
-    }
-    props.insert("support".to_string(), support);
 
     let edit_blocked = (!editability.editable()).then_some(editability.reason);
+    if let (false, Some(reason)) = (shows_support_record, edit_blocked) {
+        let explanation = editability.detail.as_deref().unwrap_or(reason.as_str());
+        if let Some(limits) = node
+            .entry("limits")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+        {
+            limits.push(json!(format!(
+                "Editing blocked by vendor support: {explanation}"
+            )));
+        }
+    }
     if let Some(Value::Array(entries)) = node.get_mut("can") {
         for entry in entries {
             let Some(op) = entry.get("op").and_then(Value::as_str) else {
@@ -439,8 +486,7 @@ pub(crate) fn own_rule(
             _ => None,
         };
     }
-    let is_owner = at.segments().len() == 1;
-    if is_owner {
+    if is_support_owner(at) {
         return owner.rule.and_then(rule_name);
     }
     // A nested node with its own record (a nested subsystem) names its own
@@ -502,6 +548,7 @@ mod tests {
         let editability = NodeEditability {
             reason: SupportReason::Unknown,
             policy: SupportPolicyMode::Deny,
+            detail: None,
             marker_unreadable: false,
         };
         attach_editability(
@@ -532,6 +579,7 @@ mod tests {
             let editability = NodeEditability {
                 reason: SupportReason::Unknown,
                 policy,
+                detail: None,
                 marker_unreadable: true,
             };
             assert_eq!(editability.editable(), editable, "{policy:?}");
@@ -551,6 +599,7 @@ mod tests {
             let editability = NodeEditability {
                 reason: SupportReason::Locked,
                 policy,
+                detail: None,
                 marker_unreadable: false,
             };
             attach_editability(&mut data, &catalog(), &editability, Some("locked"), None);
@@ -571,6 +620,7 @@ mod tests {
         let editability = NodeEditability {
             reason: SupportReason::EditableWithSupport,
             policy: SupportPolicyMode::Deny,
+            detail: None,
             marker_unreadable: false,
         };
         attach_editability(&mut data, &catalog(), &editability, None, None);

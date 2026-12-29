@@ -1,7 +1,13 @@
 include!(concat!(env!("OUT_DIR"), "/v13_read_port_modules.rs"));
+pub(crate) use child_resources::ChildResourceRevision;
 pub(crate) use editability::{attach_editability, own_rule, shows_editability};
 pub use editability::{NodeEditability, SupportReason};
+pub(super) use form::form_payload_value;
 use metadata::identity_metadata_payload_from_evidence;
+pub use module_completion_api::{
+    CompletionApiLookup, CompletionApiMethod, CompletionModuleApi, CompletionModuleApiCache,
+    CompletionModuleApiReader,
+};
 pub(crate) use support::object_support_by_uuid;
 use support::{metadata_support_status, object_support_from_state, object_support_rule};
 use unica_execution_contract::view_error::ViewError;
@@ -65,6 +71,9 @@ pub struct FormValidationInput {
     pub(crate) module: Option<String>,
     pub(crate) config_context: bool,
     pub(crate) metadata_owner: Option<NodeKind>,
+    /// Линия набора: она выбирает каталог возможных событий, с которым
+    /// проверка сверяет обработчики.
+    pub(crate) platform_line: Option<unica_source_contract::format_identity::PlatformLine>,
     pub(crate) format_guard: crate::application::ports::FormatGuardCheck,
 }
 
@@ -117,6 +126,9 @@ pub struct ProviderReadAuthority {
     source_set_kind: SourceSetKind,
     root: Arc<SourceDirectory>,
     snapshot_identity: String,
+    /// The same admitted Configuration.xml selects one reader strategy for
+    /// this operation, including every owner proof within its collection.
+    configuration_streaming: std::sync::OnceLock<bool>,
     /// A physical-path lookup may prove one external owner without enumerating
     /// unrelated artifacts. It never supplies a partial inventory payload.
     point_external_artifact:
@@ -134,7 +146,7 @@ pub struct ProviderReadAuthority {
     /// Open editor buffers of the session this read serves; a module with a
     /// buffer is read from it, never from its file.
     documents: Option<SessionDocuments>,
-    /// Stamps of the descriptors of one kind directory, taken in one pass per
+    /// Stamps of the `xml` descriptors of one kind directory, taken in one pass per
     /// operation (`None`: the directory could not be listed that way).
     descriptor_stamps:
         std::sync::Mutex<std::collections::HashMap<PathBuf, Option<DirectoryStamps>>>,
@@ -182,6 +194,7 @@ impl ProviderReadAuthority {
             source_set_kind,
             root,
             snapshot_identity,
+            configuration_streaming: std::sync::OnceLock::new(),
             point_external_artifact: None,
             artifacts: Arc::new(RegistrationCache::default()),
             support_state: std::sync::Mutex::new(None),
@@ -286,13 +299,12 @@ impl ProviderReadAuthority {
                         return;
                     };
                     let _ = read.metadata_owner_evidence(&target, &mut || Ok(()));
-                    if layout.tag == NodeKind::CommonModule.as_str() {
-                        if let Ok(at) = unica_address::address::QualifiedAddress::parse(&format!(
-                            "{}:{}.{name}",
-                            read.source_set, layout.tag
-                        )) {
-                            let _ = read.common_module_synonym(&at);
-                        }
+                    // Строка коллекции называет синоним каждого объекта.
+                    if let Ok(at) = unica_address::address::QualifiedAddress::parse(&format!(
+                        "{}:{}.{name}",
+                        read.source_set, layout.tag
+                    )) {
+                        let _ = read.object_synonym(&at);
                     }
                 }
             }
@@ -315,7 +327,10 @@ impl ProviderReadAuthority {
                         .entry(parent.to_path_buf())
                         .or_insert_with(|| {
                             self.root
-                                .relative_directory_file_stamps(parent)
+                                .relative_directory_file_stamps_with_extension(
+                                    parent,
+                                    std::ffi::OsStr::new("xml"),
+                                )
                                 .ok()
                                 .flatten()
                                 .map(|stamps| Arc::new(stamps.into_iter().collect()))
@@ -456,6 +471,11 @@ impl ProviderReadAuthority {
         match visited {
             Ok(_) => {
                 checkpoint()?;
+                #[cfg(any(test, feature = "test-support"))]
+                if relative == Path::new("Ext/ParentConfigurations.bin") {
+                    self.support_state_reads
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 Ok(Some(bytes))
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -486,10 +506,12 @@ impl ProviderReadAuthority {
     /// for files that already fit the ordinary read. The streaming route is
     /// selected only when that read would refuse the file by total size.
     pub(crate) fn configuration_xml_requires_streaming(&self) -> bool {
-        self.root
-            .open_relative_regular_nofollow(Path::new("Configuration.xml"))
-            .and_then(|file| file.metadata())
-            .is_ok_and(|metadata| metadata.len() > CONFIGURATION_STREAMING_THRESHOLD_BYTES)
+        *self.configuration_streaming.get_or_init(|| {
+            self.root
+                .open_relative_regular_nofollow(Path::new("Configuration.xml"))
+                .and_then(|file| file.metadata())
+                .is_ok_and(|metadata| metadata.len() > CONFIGURATION_STREAMING_THRESHOLD_BYTES)
+        })
     }
 
     /// Заимствование объекта, чей сопутствующий файл расширение не несёт;

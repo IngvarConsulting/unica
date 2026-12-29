@@ -1,9 +1,9 @@
 {
   "id": "S396",
-  "name": "call-graph-branch-delivers-the-missing-analyzer",
+  "name": "call-graph-branch-requires-explicit-analyzer-install",
   "issue": 1373,
   "area": "Код BSL",
-  "task": "Ветвь графа вызовов заказывает отсутствующий анализатор этим же вызовом, а провал поставки даёт типизированный отказ «нет движка»",
+  "task": "Метод перечисляет ветви графа. Чтение каждой ветви сообщает об отсутствующем анализаторе. Явная установка называет причину отказа поставки.",
   "workspace": "tests/fixtures/acceptance/workspace-diagnostics",
   "profile": "fault-injection",
   "driver": "analyzer-delivery-failure",
@@ -55,14 +55,6 @@
           "eq": "provider_absent"
         },
         {
-          "pointer": "/data/delivery",
-          "eq": {
-            "artifact": "bsl-analyzer",
-            "status": "failed",
-            "failureClass": "configuration"
-          }
-        },
-        {
           "pointer": "/data/tool",
           "eq": "bsl-analyzer"
         },
@@ -73,6 +65,14 @@
         {
           "pointer": "/data/retryable",
           "eq": false
+        },
+        {
+          "pointer": "/data/delivery",
+          "absent": true
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "install bsl-analyzer with unica.dependencies.install"
         }
       ]
     },
@@ -102,14 +102,6 @@
           "eq": "provider_absent"
         },
         {
-          "pointer": "/data/delivery",
-          "eq": {
-            "artifact": "bsl-analyzer",
-            "status": "failed",
-            "failureClass": "configuration"
-          }
-        },
-        {
           "pointer": "/data/tool",
           "eq": "bsl-analyzer"
         },
@@ -120,6 +112,51 @@
         {
           "pointer": "/data/retryable",
           "eq": false
+        },
+        {
+          "pointer": "/data/delivery",
+          "absent": true
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "install bsl-analyzer with unica.dependencies.install"
+        }
+      ]
+    },
+    {
+      "tool": "unica.dependencies.install",
+      "args": {
+        "components": [
+          "bsl-analyzer"
+        ]
+      },
+      "expect": [
+        "provider"
+      ],
+      "assertions": [
+        {
+          "pointer": "/ok",
+          "eq": false
+        },
+        {
+          "pointer": "/diagnostics/0/detailCode",
+          "eq": "provider_absent"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "delivery of bsl-analyzer failed (configuration); check the runtime manifest and plugin installation"
+        },
+        {
+          "pointer": "/data/components",
+          "eq": []
+        },
+        {
+          "pointer": "/data/delivery",
+          "eq": {
+            "artifact": "bsl-analyzer",
+            "status": "failed",
+            "failureClass": "configuration"
+          }
         }
       ]
     }

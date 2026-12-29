@@ -13,19 +13,15 @@ impl OutlineRegion {
     }
 }
 
-use crate::{CodeOutlineMethod, CodeOutlineMethodKind, CodeOutlineParameter};
+use crate::{parse_syntax, CodeOutlineMethod, CodeOutlineMethodKind, CodeOutlineParameter};
 use bsl_syntax::ast::{AstNode, FunctionDef, Param, ProcedureDef};
 use bsl_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
-
-fn parse_bsl_syntax(text: &str) -> bsl_syntax::Parse<SyntaxNode> {
-    bsl_parser::parse(text)
-}
 
 pub fn parse_module(text: &str) -> Result<(Vec<CodeOutlineMethod>, Vec<OutlineRegion>), String> {
     if text.len() > u32::MAX as usize {
         return Err("BSL module is too large for the analyzer parser".to_string());
     }
-    let parsed = parse_bsl_syntax(text);
+    let parsed = parse_syntax(text);
     if !parsed.errors().is_empty() {
         return Err(format!(
             "BSL module cannot be outlined because the parser reported {} diagnostic(s)",
@@ -354,11 +350,51 @@ pub fn misplaced_variable_declarations(text: &str) -> Vec<crate::DiagnosticRange
     if text.len() > u32::MAX as usize {
         return Vec::new();
     }
-    let parsed = parse_bsl_syntax(text);
+    let parsed = parse_syntax(text);
     if !parsed.errors().is_empty() {
         return Vec::new();
     }
     let root = parsed.syntax_node();
+    let lines = LineIndex::new(text);
+    let position = |offset: usize| {
+        let line = lines.line_of(offset);
+        let start = lines.starts[line - 1];
+        let column = text[start..offset]
+            .chars()
+            .filter(|character| *character != '\u{feff}')
+            .count();
+        (line - 1, column)
+    };
+    let mut misplaced = Vec::new();
+    declaration_sections(&root, usize::MAX, |node| {
+        let (start_line, start_column) = position(usize::from(node.text_range().start()));
+        let (end_line, end_column) = position(usize::from(node.text_range().end()));
+        misplaced.push(crate::DiagnosticRange {
+            start_line,
+            start_column,
+            end_line,
+            end_column,
+        });
+    });
+    misplaced
+}
+
+/// Whether an additional declaration may start here, before the typed prefix.
+pub(crate) fn variable_declaration_allowed(
+    root: &SyntaxNode,
+    offset: usize,
+    owner: Option<SyntaxNode>,
+) -> bool {
+    !declaration_sections(root, offset, |_| {})
+        .get(&owner)
+        .is_some_and(|section| section.closed)
+}
+
+fn declaration_sections(
+    root: &SyntaxNode,
+    before: usize,
+    mut misplaced: impl FnMut(&SyntaxNode),
+) -> std::collections::HashMap<Option<SyntaxNode>, Section> {
     let is_method =
         |kind: SyntaxKind| matches!(kind, SyntaxKind::PROCEDURE_DEF | SyntaxKind::FUNCTION_DEF);
     let is_statement = |kind: SyntaxKind| {
@@ -384,24 +420,16 @@ pub fn misplaced_variable_declarations(text: &str) -> Vec<crate::DiagnosticRange
     };
     // Метод, которому принадлежит узел; `None` — уровень модуля.
     let owner = |node: &SyntaxNode| node.ancestors().find(|ancestor| is_method(ancestor.kind()));
-    let lines = LineIndex::new(text);
-    let position = |offset: usize| {
-        let line = lines.line_of(offset);
-        let start = lines.starts[line - 1];
-        let column = text[start..offset]
-            .chars()
-            .filter(|character| *character != '\u{feff}')
-            .count();
-        (line - 1, column)
-    };
     // Раздел объявлений закрывает первый метод или оператор вне методов для
     // модуля и первый оператор для метода. Ветви `#Если`/`#ИначеЕсли`/`#Иначе`
     // взаимоисключающие: каждая начинает с состояния до `#Если`, а после
     // `#КонецЕсли` раздел закрыт, если его закрыла хоть одна ветвь.
     let mut sections: std::collections::HashMap<Option<SyntaxNode>, Section> =
         std::collections::HashMap::new();
-    let mut misplaced = Vec::new();
     for element in root.descendants_with_tokens() {
+        if usize::from(element.text_range().start()) >= before {
+            break;
+        }
         let node = match element {
             bsl_syntax::NodeOrToken::Node(node) => node,
             bsl_syntax::NodeOrToken::Token(token) => {
@@ -427,18 +455,11 @@ pub fn misplaced_variable_declarations(text: &str) -> Vec<crate::DiagnosticRange
         } else if kind == SyntaxKind::VAR_DEF {
             let context = node.parent().and_then(|parent| owner(&parent));
             if sections.get(&context).is_some_and(|section| section.closed) {
-                let (start_line, start_column) = position(usize::from(node.text_range().start()));
-                let (end_line, end_column) = position(usize::from(node.text_range().end()));
-                misplaced.push(crate::DiagnosticRange {
-                    start_line,
-                    start_column,
-                    end_line,
-                    end_column,
-                });
+                misplaced(&node);
             }
         }
     }
-    misplaced
+    sections
 }
 
 /// Закрыт ли раздел объявлений модуля или метода, с учётом ветвей
@@ -469,7 +490,7 @@ impl Section {
 }
 
 pub fn outline_regions(text: &str) -> Vec<OutlineRegion> {
-    let parsed = parse_bsl_syntax(text);
+    let parsed = parse_syntax(text);
     let markers = parsed
         .syntax_node()
         .descendants()
@@ -700,6 +721,29 @@ mod tests {
             misplaced_lines("Процедура А(\nПерем Х;\n"),
             Vec::<usize>::new()
         );
+    }
+
+    #[test]
+    fn completion_uses_the_declaration_section_at_the_prefix_start() {
+        let text = "Procedure A()\n#If Server Then\nFirst();\n#Else\nOther();\n#EndIf\nLast();\nEndProcedure\nAfter();";
+        let root = bsl_parser::parse(text).syntax_node();
+        let method = root
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::PROCEDURE_DEF)
+            .unwrap();
+        for (prefix, scope, expected) in [
+            ("Procedure", None, true),
+            ("First", Some(method.clone()), true),
+            ("Other", Some(method.clone()), true),
+            ("Last", Some(method), false),
+            ("After", None, false),
+        ] {
+            assert_eq!(
+                super::variable_declaration_allowed(&root, text.find(prefix).unwrap(), scope),
+                expected,
+                "{prefix}"
+            );
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
   "name": "diagnostics-engine-missing",
   "issue": 1338,
   "area": "Код BSL",
-  "task": "Движка анализа нет на машине: check сам запускает доставку и при её отказе называет класс сбоя и действие, а не голое unproven",
+  "task": "При отсутствии анализатора check называет движок и способ установки. Исходники сохраняются.",
   "workspace": "tests/fixtures/acceptance/workspace-diagnostics",
   "profile": "fault-injection",
   "driver": "analyzer-jsonl-fault",
@@ -31,22 +31,6 @@
           "eq": "provider_absent"
         },
         {
-          "pointer": "/diagnostics/0/message",
-          "eq": "delivery of bsl-analyzer failed (configuration); check the runtime manifest and plugin installation"
-        },
-        {
-          "pointer": "/data/delivery/artifact",
-          "eq": "bsl-analyzer"
-        },
-        {
-          "pointer": "/data/delivery/status",
-          "eq": "failed"
-        },
-        {
-          "pointer": "/data/delivery/failureClass",
-          "eq": "configuration"
-        },
-        {
           "pointer": "/data/tool",
           "eq": "bsl-analyzer"
         },
@@ -57,6 +41,14 @@
         {
           "pointer": "/data/retryable",
           "eq": false
+        },
+        {
+          "pointer": "/data/delivery",
+          "absent": true
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "contains": "install bsl-analyzer with unica.dependencies.install"
         }
       ]
     }

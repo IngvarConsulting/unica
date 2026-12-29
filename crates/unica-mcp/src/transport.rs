@@ -1,18 +1,27 @@
 use super::*;
+use crate::frame_writer::FrameWriter;
+use rmcp::transport::async_rw::AsyncRwTransport;
+use std::io;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 /// `rmcp` treats its first `server/discover` as a permanent modern opener. A
 /// host may probe first and then choose `initialize`; answer only that initial
 /// probe before handing the actual opener to the SDK. Once an opener reaches
 /// the SDK, all requests and their protocol checks belong to it unchanged.
-pub struct DiscoveryProbeTransport<T: Transport<RoleServer>> {
-    pub inner: receive_pump::ReceivePump<T::Error>,
+pub struct DiscoveryProbeTransport {
+    inner: receive_pump::ReceivePump<io::Error>,
     pub discovery: DiscoverResult,
     pub awaiting_opener: bool,
     pub manual_calls: Option<Arc<ManualCalls>>,
 }
 
-impl<T: Transport<RoleServer> + 'static> DiscoveryProbeTransport<T> {
-    pub fn new(inner: T, server: &UnicaServer) -> Self {
+impl DiscoveryProbeTransport {
+    pub fn new(
+        read: impl AsyncRead + Unpin + Send + 'static,
+        write: impl AsyncWrite + Unpin + Send + 'static,
+        server: &UnicaServer,
+    ) -> Self {
+        let inner = AsyncRwTransport::new_server(read, FrameWriter(write));
         Self {
             inner: receive_pump::ReceivePump::new(
                 inner,
@@ -30,8 +39,8 @@ impl<T: Transport<RoleServer> + 'static> DiscoveryProbeTransport<T> {
     }
 }
 
-impl<T: Transport<RoleServer> + 'static> Transport<RoleServer> for DiscoveryProbeTransport<T> {
-    type Error = receive_pump::PumpError<T::Error>;
+impl Transport<RoleServer> for DiscoveryProbeTransport {
+    type Error = receive_pump::PumpError<io::Error>;
 
     fn send(
         &mut self,
@@ -46,7 +55,7 @@ impl<T: Transport<RoleServer> + 'static> Transport<RoleServer> for DiscoveryProb
             calls.get(id).map(|call| (calls.clone(), id.clone(), call))
         });
         if let Some((calls, _, call)) = &tracked {
-            calls.response_seen(call);
+            calls.response_prepared(call);
         }
         // Once inner.send starts it may have written part of a JSON frame.
         // A later Cancel controls the daemon independently; it never drops
@@ -54,7 +63,10 @@ impl<T: Transport<RoleServer> + 'static> Transport<RoleServer> for DiscoveryProb
         let suppressed = tracked
             .as_ref()
             .is_some_and(|(_, _, call)| call.cancellation.requested());
-        let sending = (!suppressed).then(|| self.inner.send(item));
+        let sending = (!suppressed).then(|| {
+            let owner = tracked.as_ref().map(|(_, _, call)| call.clone());
+            self.inner.send_tracked(item, owner)
+        });
         async move {
             let result = match sending {
                 Some(sending) => sending.await,

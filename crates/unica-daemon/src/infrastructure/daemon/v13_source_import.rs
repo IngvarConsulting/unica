@@ -11,14 +11,10 @@
 //! базы с записью о прошлом обмене и отказывает `non_fast_forward`, если база
 //! ушла вперёд, или `untracked_base`, если памяти о базе нет. Превью зовёт
 //! `push --dry-run`: раннер выбирает для каждого набора режим, не запуская
-//! конфигуратор. Применение повторяет превью и требует тот же состав наборов
-//! и те же режимы: иной режим значит, что исходники изменились между превью и
-//! применением.
+//! конфигуратор. Исполнение сверяет фактический состав с запросом.
 //!
-//! Состояние базы после импорта Unica не проверяет — оно засвидетельствовано
-//! провайдером, и ответ называет это прямо. Набор, который раннер пропустил
-//! по своей памяти, загружен не был, и поколение базы для него не сверялось:
-//! такой ответ называет состояние базы непроверенным, а не импортом. Проза
+//! Состояние базы подтверждает раннер. Обычный пропуск по памяти не
+//! подтверждает поколение. Проза
 //! шагов и предупреждений раннера наружу не идёт. Запись в базу другой
 //! рабочей копии, которую раннер 0.14 больше не отказывает, ответ называет
 //! своим предупреждением `infobase_of_another_copy`.
@@ -30,7 +26,9 @@ use super::v13_infobase_exports::{
     runner_start_rejection, BaseDivergence, RunnerAbsence, CONFIG_NAME, LOCAL_CONFIG_NAME,
     RUNNER_OUTPUT_LIMIT,
 };
-use super::v13_source_set_name::{source_set_name_guidance, valid_source_set_name};
+use super::v13_source_set_name::{
+    exchange_source_set_name_guidance, valid_source_set_name_spelling,
+};
 use crate::infrastructure::workspace::discover_workspace;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -258,11 +256,11 @@ fn parse_import_arguments(args: &Map<String, Value>) -> Result<ImportArguments, 
     }
     let source_set = match args.get("sourceSet") {
         None => None,
-        Some(Value::String(value)) if valid_source_set_name(value) => Some(value.clone()),
+        Some(Value::String(value)) if valid_source_set_name_spelling(value) => Some(value.clone()),
         Some(_) => {
             return Err(reject(
                 RefusalCode::BadValue,
-                source_set_name_guidance(OPERATION),
+                exchange_source_set_name_guidance(OPERATION),
             ))
         }
     };
@@ -483,7 +481,7 @@ fn planned_steps(envelope: &Value, external: &[String]) -> Result<Vec<PlannedSte
     for step in steps {
         let source_set = step["source_set"]
             .as_str()
-            .filter(|name| valid_source_set_name(name))
+            .filter(|name| valid_source_set_name_spelling(name))
             .ok_or_else(|| {
                 reject(
                     RefusalCode::InvalidResult,
@@ -549,27 +547,28 @@ fn execute_with_resolved_runner(
         Err(result) => return result,
     };
     if !prepared.dry_run {
-        // Исполнение не повторяет preview раннера: входы прочитаны один раз,
-        // а исполненный план сверяется с аргументами вызова. Только запись в
-        // файловую базу без согласия писать в базу другой копии сначала
-        // сверяется с превью: раннер предупреждает о такой базе уже в нём.
         if super::v13_infobase_another_copy::needs_preview(
             &prepared.context.workspace_root,
             &prepared.call,
         ) {
-            if let Ok(preview) = invoke_runner(prepared, tool, runner, &cancellation, true) {
-                if let Some(refusal) = super::v13_infobase_another_copy::refusal_for(
-                    OPERATION,
-                    &preview,
-                    &prepared.call,
-                ) {
-                    return refusal;
-                }
+            // A lost preview is not evidence that the selected base is ours.
+            let preview = match invoke_runner(prepared, &before, tool, runner, &cancellation, true)
+            {
+                Ok(preview) => preview,
+                Err(refusal) => return refusal,
+            };
+            if let Some(refusal) =
+                super::v13_infobase_another_copy::refusal_for(OPERATION, &preview, &prepared.call)
+            {
+                return refusal;
+            }
+            if let Err(refusal) = validate_preview(prepared, &before, &preview) {
+                return refusal;
             }
         }
         return apply(prepared, &before, tool, runner, &cancellation);
     }
-    let preview = match invoke_runner(prepared, tool, runner, &cancellation, true) {
+    let preview = match invoke_runner(prepared, &before, tool, runner, &cancellation, true) {
         Ok(envelope) => envelope,
         Err(result) => return result,
     };
@@ -665,7 +664,7 @@ fn apply(
             "push cancelled before provider launch",
         );
     }
-    let applied = match invoke_runner(prepared, tool, runner, cancellation, false) {
+    let applied = match invoke_runner(prepared, inputs, tool, runner, cancellation, false) {
         Ok(envelope) => envelope,
         Err(result) => return result,
     };
@@ -1045,6 +1044,7 @@ fn check_plan(
 
 fn invoke_runner(
     prepared: &PreparedSourceImport,
+    inputs: &StableInputs,
     tool: &BundledTool,
     runner: &dyn ProcessRunner,
     cancellation: &CancellationToken,
@@ -1094,8 +1094,9 @@ fn invoke_runner(
             cancellation,
         )?;
     }
-    let output = runner
-        .run_staged(&ProcessCommand {
+    let output = super::runner_progress::run_source(
+        runner,
+        ProcessCommand {
             program: tool.program.clone(),
             args,
             cwd: prepared.context.workspace_root.clone(),
@@ -1110,16 +1111,24 @@ fn invoke_runner(
             } else {
                 cancellation.protect_process_on_spawn()
             },
-        })
-        .map_err(|error| {
-            runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program)
-        })?;
+        },
+        !dry_run,
+    )
+    .map_err(|error| runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program))?;
     parse_runner_output(output).map_err(|(rejection, envelope)| {
-        let mut result = exchange_refusal(prepared, rejection, &envelope["error"]);
-        note_unapplied_load(prepared, &mut result, &envelope);
+        let mut result = exchange_refusal(prepared, inputs, rejection, &envelope["error"]);
+        note_unapplied_load(prepared, inputs, &mut result, &envelope);
         note_runner_warnings(&mut result, &envelope);
         result
     })
+}
+
+fn selected_source_set(prepared: &PreparedSourceImport, inputs: &StableInputs, name: &str) -> bool {
+    valid_source_set_name_spelling(name)
+        && match prepared.arguments.source_set.as_deref() {
+            Some(selected) => selected == name,
+            None => inputs.declared.iter().any(|declared| declared == name),
+        }
 }
 
 /// Отказ `push`, у которого не удалось применение к конфигурации базы данных
@@ -1133,6 +1142,7 @@ fn invoke_runner(
 /// из выбора вызова.
 fn note_unapplied_load(
     prepared: &PreparedSourceImport,
+    inputs: &StableInputs,
     result: &mut DomainResult,
     envelope: &Value,
 ) {
@@ -1142,14 +1152,7 @@ fn note_unapplied_load(
     }
     let Some(source_set) = error["next"]["source_set"]
         .as_str()
-        .filter(|name| valid_source_set_name(name))
-        .filter(|name| {
-            prepared
-                .arguments
-                .source_set
-                .as_deref()
-                .is_none_or(|selected| selected == *name)
-        })
+        .filter(|name| selected_source_set(prepared, inputs, name))
     else {
         return;
     };
@@ -1224,6 +1227,7 @@ fn note_unapplied_load(
 /// ответ превью ничего не меняет, а выбор исполнял бы изменение.
 fn exchange_refusal(
     prepared: &PreparedSourceImport,
+    inputs: &StableInputs,
     rejection: DomainResult,
     error: &Value,
 ) -> DomainResult {
@@ -1237,7 +1241,7 @@ fn exchange_refusal(
     debug_assert_eq!(rejection.diagnostics[0]["code"], "invalid_state");
     let source_set = error["next"]["source_set"]
         .as_str()
-        .filter(|name| valid_source_set_name(name))
+        .filter(|name| selected_source_set(prepared, inputs, name))
         .map(str::to_owned)
         .or_else(|| prepared.arguments.source_set.clone());
     let mut data = json!({"op": OPERATION, "runnerCode": code});
@@ -1399,7 +1403,12 @@ fn parse_runner_output(output: ProcessOutput) -> Result<Value, (DomainResult, Va
             .unwrap_or_else(|| "v8-runner failed without a typed message".to_string());
         return Err((
             runner_envelope_refusal(
-                runner_rejection(Some(OPERATION.to_string()), code, message),
+                runner_rejection(
+                    Some(OPERATION.to_string()),
+                    code,
+                    envelope["error"]["layer"].as_str(),
+                    message,
+                ),
                 &envelope,
             ),
             envelope,
@@ -1578,6 +1587,22 @@ pub(super) mod tests {
             "warnings": [],
             "steps": []
         })
+    }
+
+    // rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
+    #[test]
+    fn push_refuses_unknown_launch_options_before_dispatch() {
+        let root = workspace();
+        for dry_run in [true, false] {
+            let request = InvocationRequest::new(
+                ToolIdentity::Run,
+                json!({"op":"push","args":{"sourceSet":"main","prepareLaunch":true},"dryRun":dry_run}),
+                root.path().display().to_string(),
+                5000,
+            ).unwrap();
+            let error = PreparedSourceImport::parse(&request).expect_err("unsupported argument");
+            assert_eq!(error.diagnostics[0]["code"], "bad_value");
+        }
     }
 
     fn full() -> Value {
@@ -1900,7 +1925,8 @@ pub(super) mod tests {
 
     #[test]
     fn preview_accepts_cyrillic_and_legacy_ascii_source_set_from_public_run_request() {
-        for name in ["Доработки", "1foo"] {
+        for name in ["Доработки", "1foo", "ДемонстрационноеРасширениеПримера1"]
+        {
             let root = workspace();
             let config = root.path().join(CONFIG_NAME);
             let yaml = fs::read_to_string(&config)
@@ -1928,6 +1954,38 @@ pub(super) mod tests {
                 .ends_with(&format!("push {name} --dry-run")));
             assert!(result.changed.is_empty());
         }
+    }
+
+    #[test]
+    fn push_keeps_the_long_declared_name_in_the_applied_receipt() {
+        let name = "ДемонстрационноеРасширениеПримера1";
+        let root = workspace();
+        let config = root.path().join(CONFIG_NAME);
+        let yaml = fs::read_to_string(&config)
+            .unwrap()
+            .replace("ext-sales", name);
+        fs::write(config, yaml).unwrap();
+        let runner = SequenceRunner::new(vec![process(envelope(&[(name, full())], true), true)]);
+        let result = run(
+            root.path(),
+            &prepared(root.path(), Some(name), false, false),
+            &runner,
+        );
+        assert!(result.ok, "{result:?}");
+        assert_eq!(result.data.unwrap()["steps"][0]["sourceSet"], name);
+        assert_eq!(result.changed[0]["sourceSet"], name);
+        assert!(runner.joined_args(0).ends_with(&format!("push {name}")));
+
+        let unknown = format!("{name}0");
+        let runner = SequenceRunner::new(Vec::new());
+        let result = run(
+            root.path(),
+            &prepared(root.path(), Some(&unknown), false, true),
+            &runner,
+        );
+        assert_eq!(result.diagnostics[0]["code"], "bad_value");
+        assert!(result.summary.contains("not declared in v8project.yaml"));
+        assert_eq!(runner.call_count(), 0);
     }
 
     #[test]
@@ -2870,6 +2928,45 @@ pub(super) mod tests {
             .contains("unknown field `shared`"));
     }
 
+    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    #[test]
+    fn missing_owner_preview_does_not_start_a_file_database_write() {
+        let root = workspace();
+        let mut request = prepared(root.path(), Some("main"), false, false);
+        request.call = Map::new();
+        let mut lost = process(Value::Null, true);
+        lost.stdout_truncated = true;
+        let runner = SequenceRunner::new(vec![
+            lost,
+            process(envelope(&[("main", full())], true), true),
+        ]);
+        let result = run(root.path(), &request, &runner);
+        assert_eq!(runner.call_count(), 1);
+        assert!(runner.joined_args(0).ends_with("push main --dry-run"));
+        assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+    }
+
+    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    #[test]
+    fn owner_preview_checks_the_set_and_never_substitutes_for_execution() {
+        let root = workspace();
+        let mut request = prepared(root.path(), Some("main"), false, false);
+        request.call = Map::new();
+        for set in ["main", "ext-sales"] {
+            let runner = SequenceRunner::new(vec![
+                process(envelope(&[(set, json!("skipped"))], false), true),
+                process(envelope(&[("main", full())], true), true),
+            ]);
+            let result = run(root.path(), &request, &runner);
+            assert_eq!(result.ok, set == "main", "{result:?}");
+            assert_eq!(runner.call_count(), if result.ok { 2 } else { 1 });
+            assert!(runner.joined_args(0).ends_with("push main --dry-run"));
+            if result.ok {
+                assert!(runner.joined_args(1).ends_with("push main"));
+            }
+        }
+    }
+
     /// rule: INV.RUNTIME.RUNNER-MUTATION-CANCELLATION
     #[test]
     fn push_detaches_only_its_executing_runner_call() {
@@ -2878,9 +2975,15 @@ pub(super) mod tests {
         let plan = [("main", full()), ("ext-sales", partial(3))];
         let runner = SequenceRunner::new(vec![process(envelope(&plan, true), true)]);
         let cancellation = CancellationToken::new();
-        assert!(
-            invoke_runner(&prepared, &tool(root.path()), &runner, &cancellation, false,).is_ok()
-        );
+        assert!(invoke_runner(
+            &prepared,
+            &capture_inputs(&prepared).unwrap(),
+            &tool(root.path()),
+            &runner,
+            &cancellation,
+            false,
+        )
+        .is_ok());
         let (_, child) = runner.calls.lock().unwrap()[0]
             .cancellation
             .spawn_with_gate(|| Ok(()))
@@ -2891,9 +2994,15 @@ pub(super) mod tests {
 
         let runner = SequenceRunner::new(vec![process(envelope(&plan, false), true)]);
         let cancellation = CancellationToken::new();
-        assert!(
-            invoke_runner(&prepared, &tool(root.path()), &runner, &cancellation, true,).is_ok()
-        );
+        assert!(invoke_runner(
+            &prepared,
+            &capture_inputs(&prepared).unwrap(),
+            &tool(root.path()),
+            &runner,
+            &cancellation,
+            true,
+        )
+        .is_ok());
         let (_, child) = runner.calls.lock().unwrap()[0]
             .cancellation
             .spawn_with_gate(|| Ok(()))
