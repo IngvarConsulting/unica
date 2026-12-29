@@ -1747,7 +1747,8 @@ source-set:
 
     #[test]
     fn project_history_rechecks_the_binary_before_a_second_dispatch() {
-        let dir = tempfile::tempdir().unwrap();
+        let parent = normalize_path_identity(&std::env::temp_dir()).unwrap();
+        let dir = tempfile::tempdir_in(parent).unwrap();
         let exe = dir.path().join("runner");
         let config = dir.path().join("v8project.yaml");
         std::fs::write(&exe, b"first").unwrap();
