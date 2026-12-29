@@ -1,0 +1,941 @@
+{
+  "id": "S-3719-explicit-executable-bindings",
+  "issue": 3719,
+  "area": "Создание и удаление объектов",
+  "task": "Создать регламентное задание и подписку с выбранными обработчиками.",
+  "workspace": "tests/fixtures/acceptance/workspace-all-kinds",
+  "formats": [
+    "2.20"
+  ],
+  "journey": {
+    "client": "agent",
+    "request": "Создай задание BindingExplicitJob с методом Run. Добавь подписку BindingExplicitSubscription на BeforeWrite справочников. Для обоих используй модуль EventHandlers, для подписки выбери OnBeforeWrite.",
+    "outcome": "Задание связано с EventHandlers.Run. Подписка использует EventHandlers.OnBeforeWrite для события BeforeWrite справочников. После применения обе привязки прочитаны повторно.",
+    "first": 10,
+    "last": 17
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "originalConfiguration": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "originalJob": {
+          "file": "src/ScheduledJobs/KeyProbe.xml",
+          "kind": "sha256"
+        },
+        "originalSubscription": {
+          "file": "src/EventSubscriptions/CorpusEventSubscription.xml",
+          "kind": "sha256"
+        },
+        "originalModule": {
+          "file": "src/CommonModules/EventHandlers/Ext/Module.bsl",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "ScheduledJob",
+                "name": "BindingWithoutMethod"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.originalConfiguration"
+        },
+        {
+          "path": "src/ScheduledJobs/BindingWithoutMethod.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/CommonModules/EventHandlers/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.originalModule"
+        }
+      ],
+      "refusal": "bad_value: ScheduledJob creation requires values.method, a CommonModule Method address in this source set"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "Catalog",
+                "name": "BindingUnpublishedCatalog"
+              }
+            }
+          },
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "EventSubscription",
+                "name": "BindingWithoutSource"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "EventSubscription creation requires Event and Handler via props.set and a nonempty Source via relation.add or relation.replace in the same apply call (missing: Source, Event, Handler)"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.originalConfiguration"
+        },
+        {
+          "path": "src/Catalogs/BindingUnpublishedCatalog.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/EventSubscriptions/BindingWithoutSource.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/CommonModules/EventHandlers/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.originalModule"
+        }
+      ],
+      "refusal": "bad_value: EventSubscription creation requires Event and Handler via props.set and a nonempty Source via relation.add or relation.replace in the same apply call (missing: "
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "EventSubscription",
+                "name": "BindingMissingObject"
+              }
+            }
+          },
+          {
+            "op": "props.set",
+            "args": {
+              "at": "main:EventSubscription.BindingMissingObject",
+              "values": {
+                "Event": "BeforeWrite",
+                "Handler": "main:CommonModule.EventHandlers.Method.OnBeforeWrite"
+              }
+            }
+          },
+          {
+            "op": "relation.replace",
+            "args": {
+              "at": "main:EventSubscription.BindingMissingObject",
+              "values": {
+                "relation": "source",
+                "targets": [
+                  {
+                    "kind": "object",
+                    "metadataPath": "Catalog.MissingSourceReview"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: EventSubscription Source[0]: EventSubscription source must be registered exactly once as <Catalog>MissingSourceReview</Catalog>, found 0",
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.originalConfiguration"
+        },
+        {
+          "path": "src/EventSubscriptions/BindingMissingObject.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "ScheduledJob",
+                "name": "BindingOutside",
+                "method": "ext:CommonModule.EventHandlers.Method.Run"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.originalConfiguration"
+        },
+        {
+          "path": "src/ScheduledJobs/BindingOutside.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/CommonModules/EventHandlers/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.originalModule"
+        }
+      ],
+      "refusal": "bad_value: ScheduledJob creation requires values.method, a CommonModule Method address in this source set"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "ScheduledJob",
+                "name": "BindingWrongJobMethod",
+                "method": "main:CommonModule.EventHandlers.Method.OnBeforeWrite"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.originalConfiguration"
+        },
+        {
+          "path": "src/ScheduledJobs/BindingWrongJobMethod.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/CommonModules/EventHandlers/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.originalModule"
+        }
+      ],
+      "refusal": "bad_value: 13. ScheduledJob.MethodName: procedure 'OnBeforeWrite' not found as exported and callable without arguments in CommonModule 'EventHandlers'"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "CommonModule",
+                "name": "BindingLateJobCode"
+              }
+            }
+          },
+          {
+            "op": "code.insert",
+            "args": {
+              "at": "main:CommonModule.BindingLateJobCode",
+              "text": "Procedure Run() Export\nEndProcedure\n"
+            }
+          },
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "ScheduledJob",
+                "name": "BindingLateJob",
+                "method": "main:CommonModule.BindingLateJobCode.Method.Run"
+              }
+            }
+          },
+          {
+            "op": "code.replace",
+            "args": {
+              "at": "main:CommonModule.BindingLateJobCode.Method.Run",
+              "text": "Procedure Run(Required) Export\nEndProcedure"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.originalConfiguration"
+        },
+        {
+          "path": "src/ScheduledJobs/BindingLateJob.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/CommonModules/BindingLateJobCode.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/CommonModules/EventHandlers/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.originalModule"
+        }
+      ],
+      "refusal": "bad_value: 13. ScheduledJob.MethodName: procedure 'Run' not found as exported and callable without arguments in CommonModule 'BindingLateJobCode'"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "CommonModule",
+                "name": "BindingLateEventCode"
+              }
+            }
+          },
+          {
+            "op": "code.insert",
+            "args": {
+              "at": "main:CommonModule.BindingLateEventCode",
+              "text": "Procedure OnBeforeWrite(Source, Cancel) Export\nEndProcedure\n"
+            }
+          },
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "EventSubscription",
+                "name": "BindingLateSubscription"
+              }
+            }
+          },
+          {
+            "op": "props.set",
+            "args": {
+              "at": "main:EventSubscription.BindingLateSubscription",
+              "values": {
+                "Event": "BeforeWrite",
+                "Handler": "main:CommonModule.BindingLateEventCode.Method.OnBeforeWrite"
+              }
+            }
+          },
+          {
+            "op": "relation.add",
+            "args": {
+              "at": "main:EventSubscription.BindingLateSubscription",
+              "values": {
+                "relation": "source",
+                "targets": [
+                  {
+                    "kind": "family",
+                    "sourceClass": "catalogObject"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "op": "code.replace",
+            "args": {
+              "at": "main:CommonModule.BindingLateEventCode.Method.OnBeforeWrite",
+              "text": "Procedure OnBeforeWrite(Source) Export\nEndProcedure"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.originalConfiguration"
+        },
+        {
+          "path": "src/EventSubscriptions/BindingLateSubscription.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/CommonModules/BindingLateEventCode.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/CommonModules/EventHandlers/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.originalModule"
+        }
+      ],
+      "refusal": "bad_value: properties.handler: handler for `BeforeWrite` must have 2 parameters (Source plus 1 event parameters), got 1"
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration.Can.object.create"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/method/description",
+          "contains": "ScheduledJob"
+        },
+        {
+          "pointer": "/data/props/contract/notes",
+          "contains": "EventSubscription"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "configurationAt": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.configurationAt",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "ScheduledJob",
+                "name": "BindingExplicitJob",
+                "method": "main:CommonModule.EventHandlers.Method.Run"
+              }
+            }
+          },
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "EventSubscription",
+                "name": "BindingExplicitSubscription"
+              }
+            }
+          },
+          {
+            "op": "props.set",
+            "args": {
+              "at": "main:EventSubscription.BindingExplicitSubscription",
+              "values": {
+                "Event": "BeforeWrite",
+                "Handler": "main:CommonModule.EventHandlers.Method.OnBeforeWrite"
+              }
+            }
+          },
+          {
+            "op": "relation.add",
+            "args": {
+              "at": "main:EventSubscription.BindingExplicitSubscription",
+              "values": {
+                "relation": "source",
+                "targets": [
+                  {
+                    "kind": "family",
+                    "sourceClass": "catalogObject"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ScheduledJobs/BindingExplicitJob.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/EventSubscriptions/BindingExplicitSubscription.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ScheduledJobs/BindingExplicitJob.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}ScheduledJob/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}MethodName",
+          "eq": [
+            "CommonModule.EventHandlers.Run"
+          ]
+        },
+        {
+          "path": "src/EventSubscriptions/BindingExplicitSubscription.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}EventSubscription/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Handler",
+          "eq": [
+            "CommonModule.EventHandlers.OnBeforeWrite"
+          ]
+        },
+        {
+          "path": "src/EventSubscriptions/BindingExplicitSubscription.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}EventSubscription/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Source/{http://v8.1c.ru/8.1/data/core}TypeSet",
+          "eq": [
+            "cfg:CatalogObject"
+          ]
+        },
+        {
+          "path": "src/ScheduledJobs/KeyProbe.xml",
+          "kind": "sha256",
+          "eq": "$capture.originalJob"
+        },
+        {
+          "path": "src/EventSubscriptions/CorpusEventSubscription.xml",
+          "kind": "sha256",
+          "eq": "$capture.originalSubscription"
+        },
+        {
+          "path": "src/CommonModules/EventHandlers/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.originalModule"
+        }
+      ]
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "corpus": "names",
+        "query": "BindingExplicitJob"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/at",
+          "eq": "main:ScheduledJob.BindingExplicitJob"
+        }
+      ],
+      "captures": {
+        "jobAt": {
+          "pointer": "/data/matches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.jobAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/implementationAt",
+          "eq": "main:CommonModule.EventHandlers.Method.Run"
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "$capture.jobAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "corpus": "names",
+        "query": "BindingExplicitSubscription"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/at",
+          "eq": "main:EventSubscription.BindingExplicitSubscription"
+        }
+      ],
+      "captures": {
+        "subscriptionAt": {
+          "pointer": "/data/matches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.subscriptionAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Event",
+          "eq": "BeforeWrite"
+        },
+        {
+          "pointer": "/data/props/Handler",
+          "eq": "main:CommonModule.EventHandlers.Method.OnBeforeWrite"
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "$capture.subscriptionAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "Catalog",
+                "name": "BindingStagedSource"
+              }
+            }
+          },
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "EventSubscription",
+                "name": "BindingSourceFirst"
+              }
+            }
+          },
+          {
+            "op": "relation.replace",
+            "args": {
+              "at": "main:EventSubscription.BindingSourceFirst",
+              "values": {
+                "relation": "source",
+                "targets": [
+                  {
+                    "kind": "object",
+                    "metadataPath": "Catalog.BindingStagedSource"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "op": "props.set",
+            "args": {
+              "at": "main:EventSubscription.BindingSourceFirst",
+              "values": {
+                "Event": "BeforeWrite",
+                "Handler": "main:CommonModule.EventHandlers.Method.OnBeforeWrite"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/EventSubscriptions/BindingSourceFirst.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}EventSubscription/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Handler",
+          "eq": [
+            "CommonModule.EventHandlers.OnBeforeWrite"
+          ]
+        },
+        {
+          "path": "src/EventSubscriptions/BindingSourceFirst.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}EventSubscription/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Source/{http://v8.1c.ru/8.1/data/core}Type",
+          "eq": [
+            "cfg:CatalogObject.BindingStagedSource"
+          ]
+        },
+        {
+          "path": "src/EventSubscriptions/CorpusEventSubscription.xml",
+          "kind": "sha256",
+          "eq": "$capture.originalSubscription"
+        },
+        {
+          "path": "src/Catalogs/BindingStagedSource.xml",
+          "kind": "exists",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:EventSubscription.BindingSourceFirst"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:EventSubscription.CorpusEventSubscription",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "at": "main:EventSubscription.CorpusEventSubscription",
+              "values": {
+                "Comment": "Existing binding kept"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/EventSubscriptions/CorpusEventSubscription.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}EventSubscription/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Handler",
+          "eq": [
+            "CommonModule.EventHandlers.OnBeforeWrite"
+          ]
+        },
+        {
+          "path": "src/EventSubscriptions/CorpusEventSubscription.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}EventSubscription/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Source/{http://v8.1c.ru/8.1/data/core}Type",
+          "eq": [
+            "cfg:CatalogObject.Валюты"
+          ]
+        },
+        {
+          "path": "src/EventSubscriptions/CorpusEventSubscription.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}EventSubscription/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Comment",
+          "eq": [
+            "Existing binding kept"
+          ]
+        }
+      ]
+    }
+  ]
+}

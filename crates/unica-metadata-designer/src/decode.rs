@@ -64,6 +64,7 @@ pub enum MetadataPlanKind {
         name: String,
         metadata_type: Option<unica_metadata::MetadataType>,
         creation_namespace: Option<String>,
+        creation_method: Option<String>,
     },
     ObjectCopy {
         kind: NodeKind,
@@ -1107,11 +1108,38 @@ pub fn parse_object_create(
         }
         None
     };
+    let method_path = format!("ops[{op_index}].args.values.method");
+    let creation_method = if kind.typed() == Some(MetadataKind::ScheduledJob) {
+        let method = values
+            .get("method")
+            .and_then(Value::as_str)
+            .and_then(|method| {
+                unica_metadata::subscription_handler_platform_value(binding.source_set_name(), method)
+            })
+            .ok_or_else(|| {
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::BadValue,
+                    "ScheduledJob creation requires values.method, a CommonModule Method address in this source set",
+                )
+                .at_path(&method_path)
+            })?;
+        Some(method)
+    } else {
+        if values.contains_key("method") {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::BadValue,
+                "object.create accepts values.method only for ScheduledJob",
+            )
+            .at_path(&method_path));
+        }
+        None
+    };
     Ok(MetadataPlanKind::Create {
         kind,
         name: name.to_string(),
         metadata_type,
         creation_namespace,
+        creation_method,
     })
 }
 fn parse_object_copy(

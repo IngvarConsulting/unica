@@ -2513,59 +2513,55 @@ pub fn validate_event_subscription_binding_subject(
             format!("CommonModule `{module_name}` descriptor evidence is unavailable"),
         );
     };
-    let (_, module_document) =
-        match unica_xml_format::read::parse_metadata_image(&module_descriptor.bytes) {
-            Ok(parsed) => parsed,
-            Err(message) => return fail("properties.handler", message),
-        };
+    let module = subject.resources.iter().find(|resource| {
+        matches!(&resource.role, unica_metadata::validation_subject::MetadataResourceRole::Module { owner } if owner == &module_target)
+    });
+    let facts = match event_subscription_handler_facts(
+        &module_descriptor.bytes,
+        module.map(|module| module.bytes.as_slice()),
+        module_name,
+        procedure_name,
+    ) {
+        Ok(facts) => facts,
+        Err(message) => return fail("properties.handler", message),
+    };
+    match validate_event_subscription_binding(&source_classes, &event, facts) {
+        Ok(_) => Vec::new(),
+        Err(error) => {
+            let (field, message) = event_binding_error_message(error);
+            fail(field, message)
+        }
+    }
+}
+
+pub(crate) fn event_subscription_handler_facts(
+    descriptor: &[u8],
+    module: Option<&[u8]>,
+    module_name: &str,
+    procedure_name: &str,
+) -> Result<EventHandlerFacts, String> {
+    let (_, module_document) = unica_xml_format::read::parse_metadata_image(descriptor)?;
     let module_properties = module_document
         .root_element()
         .children()
         .find(|node| node.is_element() && node.tag_name().name() == "CommonModule")
-        .and_then(|node| unica_xml_format::read::child_element(node, "Properties"));
-    let Some(module_properties) = module_properties else {
-        return fail(
-            "properties.handler",
-            format!("CommonModule `{module_name}` properties are unavailable"),
-        );
-    };
+        .and_then(|node| unica_xml_format::read::child_element(node, "Properties"))
+        .ok_or_else(|| format!("CommonModule `{module_name}` properties are unavailable"))?;
     let module_global = unica_xml_format::read::child_direct_text(module_properties, "Global")
         .as_deref()
         .and_then(explicit_boolean_property);
     let module_server = unica_xml_format::read::child_direct_text(module_properties, "Server")
         .as_deref()
         .and_then(explicit_boolean_property);
-    let module = subject.resources.iter().find(|resource| {
-        matches!(&resource.role, unica_metadata::validation_subject::MetadataResourceRole::Module { owner } if owner == &module_target)
-    });
-    let Some(module) = module else {
-        return fail(
-            "properties.handler",
-            format!("CommonModule `{module_name}` BSL evidence is unavailable"),
-        );
-    };
-    let content = match std::str::from_utf8(&module.bytes) {
-        Ok(content) => content,
-        Err(error) => {
-            return fail(
-                "properties.handler",
-                format!("handler module is not UTF-8: {error}"),
-            )
-        }
-    };
-    let method = match exact_bsl_method_facts(content, procedure_name) {
-        Ok(Some(method)) => method,
-        Ok(None) => {
-            return fail(
-                "properties.handler",
-                format!(
-                    "procedure `{procedure_name}` was not found in CommonModule `{module_name}`"
-                ),
-            )
-        }
-        Err(message) => return fail("properties.handler", message),
-    };
-    let facts = EventHandlerFacts {
+
+    let module = module
+        .ok_or_else(|| format!("CommonModule `{module_name}` BSL evidence is unavailable"))?;
+    let content = std::str::from_utf8(module)
+        .map_err(|error| format!("handler module is not UTF-8: {error}"))?;
+    let method = exact_bsl_method_facts(content, procedure_name)?.ok_or_else(|| {
+        format!("procedure `{procedure_name}` was not found in CommonModule `{module_name}`")
+    })?;
+    Ok(EventHandlerFacts {
         module_global,
         module_server,
         method_kind: if method.is_procedure {
@@ -2575,14 +2571,7 @@ pub fn validate_event_subscription_binding_subject(
         },
         exported: method.is_export,
         parameter_count: method.parameter_count,
-    };
-    match validate_event_subscription_binding(&source_classes, &event, facts) {
-        Ok(_) => Vec::new(),
-        Err(error) => {
-            let (field, message) = event_binding_error_message(error);
-            fail(field, message)
-        }
-    }
+    })
 }
 
 pub fn explicit_boolean_property(value: &str) -> Option<bool> {

@@ -2639,14 +2639,21 @@ fn plan_apply(
     }
 
     code_type_plan.validate_final(&mut staged.proposal(), binding.source_kind())?;
+    let metadata_operations = parsed.iter().filter_map(|operation| match operation {
+        ParsedApplyOperation::Metadata(operation) => {
+            Some((operation.index(), operation.operation()))
+        }
+        _ => None,
+    });
     unica_metadata_designer::planner::validate_final_numerators(
         &mut staged.proposal(),
-        parsed.iter().filter_map(|operation| match operation {
-            ParsedApplyOperation::Metadata(operation) => {
-                Some((operation.index(), operation.operation()))
-            }
-            _ => None,
-        }),
+        metadata_operations.clone(),
+    )?;
+    unica_metadata_designer::planner::validate_final_executable_creates(
+        &mut staged.proposal(),
+        binding.source_set_name(),
+        binding.source_kind(),
+        metadata_operations,
     )?;
     unica_metadata_designer::planner::validate_final_object_integrity(
         &mut staged.proposal(),

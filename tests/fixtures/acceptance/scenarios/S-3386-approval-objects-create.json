@@ -73,6 +73,31 @@
             }
           },
           {
+            "op": "props.set",
+            "args": {
+              "at": "main:EventSubscription.ПередЗаписьюЗаявки",
+              "values": {
+                "Event": "BeforeWrite",
+                "Handler": "main:CommonModule.EventHandlers.Method.OnBeforeWrite"
+              }
+            }
+          },
+          {
+            "op": "relation.add",
+            "args": {
+              "at": "main:EventSubscription.ПередЗаписьюЗаявки",
+              "values": {
+                "relation": "source",
+                "targets": [
+                  {
+                    "kind": "object",
+                    "metadataPath": "Catalog.Валюты"
+                  }
+                ]
+              }
+            }
+          },
+          {
             "op": "object.create",
             "args": {
               "values": {
@@ -196,6 +221,14 @@
         {
           "pointer": "/data/props/kind",
           "eq": "EventSubscription"
+        },
+        {
+          "pointer": "/data/props/Event",
+          "eq": "BeforeWrite"
+        },
+        {
+          "pointer": "/data/props/Handler",
+          "eq": "main:CommonModule.EventHandlers.Method.OnBeforeWrite"
         }
       ]
     },
@@ -215,6 +248,21 @@
         {
           "pointer": "/data/props/kind",
           "eq": "HTTPService"
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:EventSubscription.ПередЗаписьюЗаявки"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/status",
+          "eq": "passed"
         }
       ]
     }
