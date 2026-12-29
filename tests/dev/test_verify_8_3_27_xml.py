@@ -6,12 +6,14 @@ import shutil
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 import warnings
 import zipfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from textwrap import dedent
 from unittest import mock
 
 
@@ -140,7 +142,32 @@ def isolated_corpus_root():
         home.mkdir()
         corpus = base / "corpus"
         corpus.mkdir()
-        with mock.patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home)):
+        with ExitStack() as cleanup:
+            previous = {key: os.environ.get(key) for key in ("HOME", "USERPROFILE")}
+            if os.name == "nt" and "" in previous.values():
+                # The Windows CRT treats an empty assignment as deletion. Keep its
+                # original empty entry intact, including across nested overrides.
+                import ctypes
+
+                native = ctypes.WinDLL("kernel32", use_last_error=True).SetEnvironmentVariableW
+                native.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p)
+                native.restype = ctypes.c_int
+                putenv = os.putenv
+
+                def write(key, value):
+                    if previous.get(key) != "":
+                        putenv(key, value)
+                    elif not native(key, value):
+                        raise ctypes.WinError(ctypes.get_last_error())
+
+                cleanup.enter_context(mock.patch.object(os, "putenv", write))
+
+            for key, value in previous.items():
+                if value is None:
+                    cleanup.callback(os.environ.pop, key, None)
+                else:
+                    cleanup.callback(os.environ.__setitem__, key, value)
+                os.environ[key] = str(home)
             yield corpus
 
 
@@ -1155,6 +1182,34 @@ class VerifierContractTests(unittest.TestCase):
                     verifier._load_corpus(corpus, "test-2.20")
             self.assertTrue(attacked)
             self.assertEqual(target.read_bytes(), invalid_payload)
+
+    def test_isolated_corpus_root_preserves_empty_git_setting(self):
+        # Windows can lose an empty value for child processes while os.environ still has it.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="demo.empty", GIT_CONFIG_VALUE_0="", HOME="")
+        probe = dedent("""
+            import os
+            import subprocess
+            import sys
+            import unittest
+            from test_verify_8_3_27_xml import isolated_corpus_root
+
+            with isolated_corpus_root():
+                pass
+            subprocess.run(["git", "config", "--get", "demo.empty"], check=True)
+            with unittest.TestCase().assertRaisesRegex(RuntimeError, "synthetic failure"):
+                with isolated_corpus_root():
+                    raise RuntimeError("synthetic failure")
+            subprocess.run(["git", "config", "--get", "demo.empty"], check=True)
+            read = [sys.executable, "-c", "import os; print(repr(os.getenv('HOME')))"]
+            subprocess.run(read, check=True)
+            del os.environ["HOME"]
+            subprocess.run(read, check=True)
+        """)
+        output = subprocess.check_output(
+            [sys.executable, "-B", "-c", probe], cwd=Path(__file__).parent, env=env
+        )
+        self.assertEqual(output.splitlines(), [b"", b"", b"''", b"None"])
 
     def test_canonical_corpus_rejects_protected_roots(self):
         platform = load_verifier()._canonical_corpus_verifier()
