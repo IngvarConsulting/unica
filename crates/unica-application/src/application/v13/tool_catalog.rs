@@ -119,7 +119,9 @@ impl RunOperation {
                 "Push source sets and apply the database configuration, or delete an installed extension. Before loading a set the runner checks the infobase generation and refuses if the infobase moved ahead or this working copy has no memory of it; force:true overwrites the infobase instead. noApply is unavailable."
             }
             RunIntent::SourceExport => {
-                "Fully replace a source set from the infobase with explicit force. Local-work protection and merge are unavailable."
+                "Export one source set from the infobase. Omit force or set it to false to let \
+                the runner choose a partial or full export. Use force:true to require a full \
+                export that replaces the whole set."
             }
             RunIntent::SourceReexport => {
                 "Re-export a source set in a writable export format through a temporary file infobase: the set is loaded into it with the platform line of the format and exported back in full, replacing the files of the set. The project infobase and files stay unchanged."
@@ -171,7 +173,15 @@ impl RunOperation {
                 Some(RUNNER_LOAD_GAP)
             }
             RunIntent::SourceImport => Some("source push applies the database configuration; ordinary push checks the generation before loading, force:true overwrites the infobase without it, and noApply:true is unavailable"),
-            RunIntent::SourceExport => Some("pull exports one source set with the runner; without force the runner chooses a partial or full export by its memory of earlier exchanges, force:true exports in full and replaces uncommitted and untracked files; Unica keeps no copy of the previous sources, and a failed export may leave a partial target"),
+            RunIntent::SourceExport => Some(
+                "With force omitted or false, the runner chooses a partial or full export \
+                based on earlier exchanges. force:true replaces the whole set, including \
+                uncommitted changes and untracked files. When executing with force:true, Unica \
+                asks for confirmation if the set has uncommitted changes or untracked files, \
+                or is outside Git. On clients without confirmation support, the call can proceed \
+                without a prompt. Unica keeps no copy of the previous sources. A failed export \
+                may leave a partially updated set.",
+            ),
             RunIntent::SourceFetch => Some("fetch exports one source set in full into a snapshot directory under .build/unica/fetch; generation is null when the runner cannot confirm it"),
             RunIntent::SourceFetchAccept => Some("fetch.accept requires a snapshot with a provider-confirmed generation"),
             RunIntent::InfobaseCreate => Some("origin only; empty:true and input are file-only creation modes. The answer identifies the chosen mode and input. With no arguments initializesSources reports whether the project's source set was loaded."),
@@ -307,7 +317,7 @@ impl RunOperation {
                 json!({"type":"object","additionalProperties":false,"required":["snapshotId"],"properties":{"snapshotId":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"snapshotId from the answer of fetch."}}}),
             ),
             RunIntent::SourceExport => Some(
-                json!({"type":"object","additionalProperties":false,"properties":{"sourceSet":{"type":"string","description":"Declared source set to export from the infobase; omit for the main configuration."},"extension":{"type":"string","description":"1C extension name; required for an extension source set and must match it."},"force":{"type":"boolean","description":"true exports the whole set and replaces it, including uncommitted and untracked files. Omit to let the runner choose a partial or full export by its memory of earlier exchanges."}}}),
+                json!({"type":"object","additionalProperties":false,"properties":{"sourceSet":{"type":"string","description":"Declared source set to export from the infobase; omit for the main configuration."},"extension":{"type":"string","description":"1C extension name; required for an extension source set and must match it."},"force":{"type":"boolean","description":"true exports the whole set and replaces it, including uncommitted changes and untracked files. Omit force or set it to false to let the runner choose a partial or full export based on earlier exchanges."}}}),
             ),
             RunIntent::SourceImport => Some(
                 json!({"type":"object","additionalProperties":false,"properties":{"sourceSet":{"type":"string","description":"Declared source set to push; omit to push all declared sets."},"full":{"type":"boolean","description":"Request a full rebuild instead of letting the runner choose the loading mode."},"force":{"type":"boolean","description":"true overwrites the infobase: every selected set is loaded in full without checking the infobase generation or this working copy's memory of it, and changes made in the infobase are lost. Omit to push with the generation check."},"noApply":{"const":false,"description":"Must be false if supplied; source push always applies the database configuration."},"delete":{"type":"string","description":"Installed extension platform name to delete, including its data. Exclusive with source sending options."}},"oneOf":[{"required":["delete"],"not":{"anyOf":[{"required":["sourceSet"]},{"required":["full"]},{"required":["force"]},{"required":["noApply"]}]}},{"not":{"required":["delete"]}}]}),
