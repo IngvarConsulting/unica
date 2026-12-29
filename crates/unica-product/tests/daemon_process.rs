@@ -22,6 +22,59 @@ const PROCESS_FIXTURE_ENV: &str = "UNICA_DAEMON_PROCESS_FIXTURE";
 const PROCESS_FIXTURE_IDLE_GRACE_MS: u64 = 2_000;
 const STALE_ENDPOINT_INITIAL_IDLE_GRACE_MS: u64 = 500;
 
+#[test]
+fn cli_version_and_unknown_options_do_not_start_the_daemon() {
+    let root = tempfile::tempdir().unwrap();
+    let state = std::fs::canonicalize(root.path()).unwrap().join("state");
+    let cases: &[(&[&str], i32)] = &[
+        (&["--version"], 0),
+        (&["-V"], 0),
+        (&["--nonexistent"], 2),
+        (&["mcp", "--nonexistent"], 2),
+        (&["--nonexistent", "--help"], 2),
+        (&["--help", "--nonexistent"], 2),
+        (&["--nonexistent", "-V"], 2),
+        (&["-V", "--nonexistent"], 2),
+    ];
+    for (args, code) in cases {
+        let output = product_command()
+            .args(*args)
+            .current_dir(root.path())
+            .env("UNICA_PROVIDER_STATE_DIR", &state)
+            .env("UNICA_DAEMON_IDLE_GRACE_MS", "100")
+            .env("UNICA_ERROR_REPORTING", "0")
+            .env_remove("UNICA_RUNTIME_MANIFEST")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let state_created = state.exists();
+        if state_created {
+            wait_until(
+                Duration::from_secs(5),
+                || !endpoint_path(&state, production_identity()).exists(),
+                "CLI daemon shutdown",
+            );
+        }
+
+        assert_eq!(output.status.code(), Some(*code), "{args:?}: {output:?}");
+        let stdout = std::str::from_utf8(&output.stdout).unwrap();
+        let stderr = std::str::from_utf8(&output.stderr).unwrap();
+        if *code == 0 {
+            assert!(stdout
+                .lines()
+                .eq([concat!("unica ", env!("CARGO_PKG_VERSION"))]));
+            assert!(stderr.is_empty(), "{args:?}: {stderr}");
+        } else {
+            assert!(stdout.is_empty(), "{args:?}: {stdout}");
+            assert!(
+                stderr.contains("unknown option `--nonexistent`"),
+                "{stderr}"
+            );
+        }
+        assert!(!state_created, "{args:?} started the daemon");
+    }
+}
+
 // Keep one actual MCP stdio process alive across daemon replacement. Recreating
 // the frontend would discard the stale endpoint and conceal the regression.
 #[test]
