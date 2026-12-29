@@ -36,6 +36,12 @@ EXTERNAL_CHECK_ADDRESSES = {
     "epf:ExternalDataProcessor.Import.Form.Main.Module.Form",
     "erf:ExternalReport.Sales.Module.Object",
 }
+EXTERNAL_EXPORT_WORKSPACE = "tests/fixtures/acceptance/workspace-external-object-check"
+EXTERNAL_EXPORT_AT = "epf:ExternalDataProcessor.SyntheticProcessor"
+EXTERNAL_EXPORT_CHECKS = (
+    f"{EXTERNAL_EXPORT_AT}.Module.Object",
+    f"{EXTERNAL_EXPORT_AT}.Form.Main.Module.Form",
+)
 AGENT_EVALUATIONS = {"event-data-visibility": "tests/fixtures/acceptance/workspace-event-data-visibility",
                      "form-handler-impact": "tests/fixtures/acceptance/workspace-form-handler-binding",
                      "dcs-contract": DCS_WORKSPACE, "mxl-contract": MXL_WORKSPACE,
@@ -274,6 +280,12 @@ def select_profile(corpus, profile):
                     for step in scenario["wire"]
                 ):
                     raise ValueError(f"{scenario['id']}: invalid external check or arguments")
+            elif driver == "bsl-analyzer-external-object-exports" and workspace == EXTERNAL_EXPORT_WORKSPACE:
+                calls = [(step["tool"], step["args"]) for step in scenario["wire"]]
+                if "evaluation" in scenario or calls != [
+                    ("unica.check", {"at": at}) for at in EXTERNAL_EXPORT_CHECKS
+                ]:
+                    raise ValueError(f"{scenario['id']}: expected the exported object's two module checks")
             elif driver == "bsl-analyzer" and workspace == SYMBOL_WORKSPACE:
                 if any(step["tool"] != "unica.search" or step["args"].get("role") != "symbol"
                        for step in scenario["wire"]):

@@ -46,9 +46,15 @@ impl unica_adapter_bsl_analyzer::environment::BslEnvironment for AnalysisEnviron
         &self,
         context: &WorkspaceContext,
         source_root: &Path,
+        allow_standalone_external: bool,
         checkpoint: &mut dyn FnMut() -> Result<(), String>,
     ) -> Result<Option<unica_analysis_services::backend::BslDiagnosticModel>, String> {
-        super::analyzer_source_graph::resolve(context, source_root, checkpoint)
+        super::analyzer_source_graph::resolve(
+            context,
+            source_root,
+            allow_standalone_external,
+            checkpoint,
+        )
     }
     fn find_plugin_root(&self, cwd: &Path) -> Option<PathBuf> {
         plugin_runtime::find_plugin_root(cwd)

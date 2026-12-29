@@ -75,10 +75,13 @@ pub(crate) fn diagnostic_arguments(model: &BslDiagnosticModel) -> Result<Vec<Str
             .map(str::to_owned)
             .ok_or_else(|| "a diagnostic source root is not UTF-8".to_string())
     };
-    let mut args = vec![
-        "--configuration-root".to_owned(),
-        path_arg(&model.configuration, model.configuration_identity)?,
-    ];
+    let mut args = Vec::new();
+    if let Some((configuration, identity)) = &model.configuration {
+        args.extend([
+            "--configuration-root".to_owned(),
+            path_arg(configuration, *identity)?,
+        ]);
+    }
     if let Some(external) = &model.external {
         let path = path_arg(&external.root, external.identity)?;
         args.extend([
@@ -140,9 +143,15 @@ fn bsl_analyzer_cache_dir_for_model(
     let key = match model {
         Some(model) => {
             let mut digest = Sha256::new();
-            digest.update(b"unica-diagnostic-source-model-v1\0");
+            if model.configuration.is_some() {
+                digest.update(b"unica-diagnostic-source-model-v1\0");
+            } else {
+                digest.update(b"unica-standalone-external-diagnostic-model-v1\0");
+            }
             digest.update(legacy_key.as_bytes());
-            digest.update(model.configuration_identity.stable_bytes());
+            if let Some((_, identity)) = &model.configuration {
+                digest.update(identity.stable_bytes());
+            }
             if let Some(external) = &model.external {
                 digest.update(external.identity.stable_bytes());
             }
@@ -161,7 +170,10 @@ fn bsl_analyzer_cache_dir_for_model(
         use unica_workspace::paths::path_starts_with_host_root;
         path_starts_with_host_root(path, &source_root)
             || model.is_some_and(|model| {
-                path_starts_with_host_root(path, &model.configuration)
+                model
+                    .configuration
+                    .as_ref()
+                    .is_some_and(|(root, _)| path_starts_with_host_root(path, root))
                     || model
                         .extensions
                         .iter()
@@ -254,7 +266,7 @@ impl unica_analysis_services::backend::BslBackend for BslWorkspaceBackend {
         checkpoint: &mut dyn FnMut() -> Result<(), String>,
     ) -> Result<Option<BslDiagnosticModel>, String> {
         self.environment
-            .diagnostic_model(context, source_root, checkpoint)
+            .diagnostic_model(context, source_root, false, checkpoint)
     }
 
     fn start_diagnostics(
@@ -304,8 +316,7 @@ mod tests {
                 .identity()
         };
         let model = || BslDiagnosticModel {
-            configuration: base.clone(),
-            configuration_identity: identity(&base),
+            configuration: Some((base.clone(), identity(&base))),
             extensions: Vec::new(),
             external: Some(BslDiagnosticExternal {
                 name: "Поставки".into(),
@@ -318,9 +329,19 @@ mod tests {
             bsl_analyzer_cache_dir_for_model(&context, &source, Some(model)).unwrap()
         };
         let key = cache(&before);
+        let mut standalone = before.clone();
+        standalone.configuration = None;
+        let available = diagnostic_arguments(&standalone).unwrap();
+        assert_eq!(available, diagnostic_arguments(&before).unwrap()[2..]);
+        let standalone_key = cache(&standalone);
+        assert_ne!(key, standalone_key);
+
         std::fs::rename(&source, workspace.join("previous")).unwrap();
         std::fs::create_dir(&source).unwrap();
         assert!(diagnostic_arguments(&before).is_err());
+        assert!(diagnostic_arguments(&standalone).is_err());
         assert_ne!(key, cache(&model()));
+        standalone.external.as_mut().unwrap().identity = identity(&source);
+        assert_ne!(standalone_key, cache(&standalone));
     }
 }

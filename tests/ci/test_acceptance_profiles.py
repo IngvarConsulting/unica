@@ -7,7 +7,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from tests.ci.acceptance_profiles import (
-    REPO, DIAGNOSTICS_WORKSPACE, SYMBOL_WORKSPACE, DCS_WORKSPACE, MXL_WORKSPACE, completed_delivery_call, host_target,
+    REPO, DIAGNOSTICS_WORKSPACE, SYMBOL_WORKSPACE, DCS_WORKSPACE, MXL_WORKSPACE,
+    EXTERNAL_EXPORT_CHECKS, EXTERNAL_EXPORT_WORKSPACE, completed_delivery_call, host_target,
     isolated_environment, select_profile, stage_analyzer, tools_builder,
 )
 
@@ -216,6 +217,17 @@ class AcceptanceProfileTests(unittest.TestCase):
         ]:
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 select_profile({**corpus, "scenarios": [{**scenario, field: value}]}, "source")
+
+    def test_external_export_delivery_requires_both_module_checks(self):
+        steps = [{"tool": "unica.check", "args": {"at": at}} for at in EXTERNAL_EXPORT_CHECKS]
+        scenario = {"id": "external-object-exports", "profile": "delivery",
+                    "driver": "bsl-analyzer-external-object-exports",
+                    "workspace": EXTERNAL_EXPORT_WORKSPACE, "wire": steps}
+        corpus = {"workspace": EXTERNAL_EXPORT_WORKSPACE, "scenarios": [scenario]}
+        self.assertEqual(select_profile(corpus, "delivery")["scenarios"], [scenario])
+        for wire in [steps[:1], [*steps, {"tool": "unica.check", "args": {}}]]:
+            with self.subTest(wire=wire), self.assertRaises(ValueError):
+                select_profile({**corpus, "scenarios": [{**scenario, "wire": wire}]}, "delivery")
 
     def corpus(self):
         return {"workspace": "tests/fixtures/acceptance/workspace", "scenarios": [

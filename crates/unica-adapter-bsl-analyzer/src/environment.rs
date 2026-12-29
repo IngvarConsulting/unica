@@ -11,6 +11,7 @@ pub trait BslEnvironment: Send + Sync {
         &self,
         context: &WorkspaceContext,
         source_root: &Path,
+        allow_standalone_external: bool,
         checkpoint: &mut dyn FnMut() -> Result<(), String>,
     ) -> Result<Option<BslDiagnosticModel>, String>;
     fn find_plugin_root(&self, cwd: &Path) -> Option<PathBuf>;
