@@ -3,10 +3,13 @@
 //! чего в нём нет.
 
 use super::*;
-use crate::{LspAnalysis, LspDiagnostics, LspFinding, LspSeverity};
+use crate::{LspAnalysis, LspAnalysisProgress, LspDiagnostics, LspFinding, LspSeverity};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex};
-use unica_lsp_contract::protocol::{V5LspDiagnostic, V5LspSeverity};
+use unica_lsp_contract::protocol::{
+    V5LspDiagnostic, V5LspIncompleteReason, V5LspProgressPhase, V5LspServerNotification,
+    V5LspSeverity,
+};
 use unica_work_control::cancellation::CancellationToken;
 
 /// A port whose own check flags every line that says `Bad`, and whose
@@ -17,12 +20,20 @@ pub(super) struct ScriptedDiagnostics {
     runs: AtomicUsize,
     gate: Mutex<Option<mpsc::Receiver<()>>>,
     answer: Mutex<LspAnalysis>,
+    /// When set, a preparation begins and ends only once released.
+    preparation: Mutex<Option<mpsc::Receiver<()>>>,
 }
 
 impl ScriptedDiagnostics {
     fn hold(&self) -> mpsc::Sender<()> {
         let (release, wait) = mpsc::channel();
         *self.gate.lock().unwrap() = Some(wait);
+        release
+    }
+
+    fn hold_preparation(&self) -> mpsc::Sender<()> {
+        let (release, wait) = mpsc::channel();
+        *self.preparation.lock().unwrap() = Some(wait);
         release
     }
 }
@@ -65,6 +76,20 @@ impl LspDiagnostics for ScriptedDiagnostics {
             let _ = gate.recv();
         }
         self.answer.lock().unwrap().clone()
+    }
+
+    fn prepare(&self, _: &str, progress: &dyn Fn(LspAnalysisProgress), _: &CancellationToken) {
+        let Some(gate) = self.preparation.lock().unwrap().take() else {
+            return;
+        };
+        progress(LspAnalysisProgress::Begin {
+            title: "Анализатор готовит базу".into(),
+            message: "Запуск анализатора".into(),
+        });
+        let _ = gate.recv();
+        progress(LspAnalysisProgress::End {
+            message: "База готова: 1 модуль".into(),
+        });
     }
 }
 
@@ -139,6 +164,117 @@ fn a_saved_document_gets_its_own_and_its_analysis_findings() {
         &LspCallContext::for_test(soon()),
     ));
     assert_eq!(workspaces.diagnostics.runs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn project_declaration_change_reuses_the_buffer_and_publishes_fresh_diagnostics() {
+    let workspace = workspace();
+    let project = workspace.path().join("v8project.yaml");
+    fs::write(&project, "source-set: [before]\n").unwrap();
+    let (host, workspaces) = service();
+    *workspaces.diagnostics.answer.lock().unwrap() = analysis_finding();
+    let session = open(&host, workspace.path(), "Work");
+    open_buffer(&host, &session, BODY_URI, DISK);
+    let report = || {
+        items(diagnostic(
+            &host,
+            &session,
+            &LspCallContext::for_test(soon()),
+        ))
+    };
+    assert_eq!(codes(&report()), ["bsl.style.line_length"]);
+    let replace_buffer = |version, text: &str| {
+        host.notify(
+            &session,
+            V5LspNotification::DidChange {
+                uri: BODY_URI.into(),
+                version,
+                changes: vec![V5LspContentChange {
+                    range: None,
+                    text: text.into(),
+                }],
+            },
+            soon(),
+        )
+        .unwrap();
+    };
+    let unsaved = "Procedure Unsaved() EndProcedure\nBad\n";
+    replace_buffer(2, unsaved);
+
+    write_module(workspace.path(), "new-src", "Main", DISK);
+    fs::write(workspace.path().join("source-root"), "new-src").unwrap();
+    fs::write(&project, "source-set: [after]\n").unwrap();
+    *workspaces.diagnostics.answer.lock().unwrap() = LspAnalysis::default();
+    let uri = url::Url::from_file_path(&project).unwrap().to_string();
+    host.notify(
+        &session,
+        V5LspNotification::ProjectDeclarationChanged { uri },
+        soon(),
+    )
+    .unwrap();
+    assert_eq!(
+        codes(&report()),
+        ["unica.own", "unica.diagnostics_incomplete"]
+    );
+    assert_eq!(workspaces.diagnostics.runs.load(Ordering::SeqCst), 1);
+    assert!(
+        matches!(content(&host, &session, BODY_URI), V5LspOutcome::Text { text } if text == unsaved)
+    );
+    assert_eq!(
+        fs::read_to_string(
+            workspace
+                .path()
+                .join("new-src/CommonModules/Main/Ext/Module.bsl")
+        )
+        .unwrap(),
+        DISK
+    );
+
+    replace_buffer(3, DISK);
+    assert!(report().is_empty());
+    assert_eq!(workspaces.diagnostics.runs.load(Ordering::SeqCst), 2);
+
+    // An editor with no watched-files registration still sees a saved YAML change.
+    fs::write(project, "source-set: [again]\n").unwrap();
+    *workspaces.diagnostics.answer.lock().unwrap() = analysis_finding();
+    assert_eq!(codes(&report()), ["bsl.style.line_length"]);
+    assert_eq!(workspaces.diagnostics.runs.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn project_declaration_change_does_not_return_an_in_flight_old_answer() {
+    let workspace = workspace();
+    let project = workspace.path().join("v8project.yaml");
+    fs::write(&project, "source-set: [before]\n").unwrap();
+    let (host, workspaces) = service();
+    *workspaces.diagnostics.answer.lock().unwrap() = analysis_finding();
+    let release = workspaces.diagnostics.hold();
+    let session = open(&host, workspace.path(), "Work");
+    std::thread::scope(|threads| {
+        let pending =
+            threads.spawn(|| diagnostic(&host, &session, &LspCallContext::for_test(soon())));
+        let until = soon();
+        while workspaces.diagnostics.runs.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
+        fs::write(project, "source-set: [after]\n").unwrap();
+        release.send(()).unwrap();
+        assert!(matches!(
+            pending.join().unwrap(),
+            V5LspOutcome::Failed {
+                failure: V5LspFailure::Unavailable
+            }
+        ));
+    });
+    *workspaces.diagnostics.answer.lock().unwrap() = LspAnalysis::default();
+    assert!(items(diagnostic(
+        &host,
+        &session,
+        &LspCallContext::for_test(soon())
+    ))
+    .is_empty());
+    assert_eq!(workspaces.diagnostics.runs.load(Ordering::SeqCst), 2);
 }
 
 /// rule: INV.LSP.PARTIAL-ANSWERS
@@ -227,7 +363,7 @@ fn the_session_is_told_when_the_analysis_it_lacked_is_ready() {
     *workspaces.diagnostics.answer.lock().unwrap() = analysis_finding();
     let release = workspaces.diagnostics.hold();
     let session = V5LspSessionId::new();
-    let (client, inbox) = LspClientChannel::pair();
+    let (client, inbox) = LspClientChannel::pair(false);
     host.open(
         &session,
         &[folder(workspace.path(), "Work")],
@@ -252,6 +388,139 @@ fn the_session_is_told_when_the_analysis_it_lacked_is_ready() {
         inbox.take_before(soon()).unwrap(),
         [unica_lsp_contract::protocol::V5LspServerNotification::DiagnosticsRefresh {}]
     );
+}
+
+/// rule: INV.LSP.PARTIAL-ANSWERS
+#[test]
+fn an_editor_that_hears_the_refresh_is_answered_without_waiting_for_the_analysis() {
+    let workspace = workspace();
+    let (host, workspaces) = service();
+    *workspaces.diagnostics.answer.lock().unwrap() = analysis_finding();
+    let release = workspaces.diagnostics.hold();
+    let session = V5LspSessionId::new();
+    let (client, inbox) = LspClientChannel::pair(true);
+    host.open(
+        &session,
+        &[folder(workspace.path(), "Work")],
+        client,
+        soon(),
+    )
+    .unwrap();
+
+    // The deadline is far: the answer still goes before the analysis ends.
+    let asked = Instant::now();
+    let early = items(diagnostic(
+        &host,
+        &session,
+        &LspCallContext::for_test(Instant::now() + Duration::from_secs(60)),
+    ));
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(codes(&early), ["unica.diagnostics_incomplete"]);
+    assert!(early[0].message.contains("analysis_not_ready"), "{early:?}");
+
+    release.send(()).unwrap();
+    assert_eq!(
+        inbox.take_before(soon()).unwrap(),
+        [unica_lsp_contract::protocol::V5LspServerNotification::DiagnosticsRefresh {}]
+    );
+    let late = items(diagnostic(
+        &host,
+        &session,
+        &LspCallContext::for_test(soon()),
+    ));
+    assert_eq!(codes(&late), ["bsl.style.line_length"]);
+    assert_eq!(workspaces.diagnostics.runs.load(Ordering::SeqCst), 1);
+}
+
+/// An analysis that answers at once, as a ready resident analyzer does, is
+/// whole in the first answer even to an editor that hears the refresh: it
+/// is not told "not ready" only to ask again (#2790).
+///
+/// rule: INV.LSP.PARTIAL-ANSWERS
+#[test]
+fn an_editor_that_hears_the_refresh_gets_a_quick_analysis_in_the_first_answer() {
+    let workspace = workspace();
+    let (host, workspaces) = service();
+    *workspaces.diagnostics.answer.lock().unwrap() = analysis_finding();
+    let session = V5LspSessionId::new();
+    let (client, inbox) = LspClientChannel::pair(true);
+    host.open(
+        &session,
+        &[folder(workspace.path(), "Work")],
+        client,
+        soon(),
+    )
+    .unwrap();
+
+    let first = items(diagnostic(
+        &host,
+        &session,
+        &LspCallContext::for_test(Instant::now() + Duration::from_secs(60)),
+    ));
+    assert_eq!(codes(&first), ["bsl.style.line_length"]);
+    // The session still hears that the analysis ended; asking again is
+    // answered from the same analysis.
+    drop(inbox);
+    assert_eq!(workspaces.diagnostics.runs.load(Ordering::SeqCst), 1);
+}
+
+/// The editor hears the preparation of an opened space begin and end, and
+/// an answer that lacks the analysis names why by code: the database still
+/// building is `warming`, an analysis still going after it is `analysing`.
+///
+/// rule: INV.LSP.PARTIAL-ANSWERS
+#[test]
+fn the_preparation_is_heard_and_an_incomplete_answer_names_its_reason() {
+    let workspace = workspace();
+    let (host, workspaces) = service();
+    let prepared = workspaces.diagnostics.hold_preparation();
+    let _analysed = workspaces.diagnostics.hold();
+    let session = V5LspSessionId::new();
+    let (client, inbox) = LspClientChannel::pair(false);
+    host.open(
+        &session,
+        &[folder(workspace.path(), "Work")],
+        client,
+        soon(),
+    )
+    .unwrap();
+    let began = inbox.take_before(soon()).unwrap();
+    assert_eq!(
+        began,
+        [V5LspServerNotification::AnalysisProgress {
+            token: "unica-analysis-work-main".into(),
+            phase: V5LspProgressPhase::Begin,
+            title: Some("Анализатор готовит базу".into()),
+            message: "Запуск анализатора".into(),
+        }]
+    );
+
+    let reasons = |context: LspCallContext| {
+        items(diagnostic(&host, &session, &context))
+            .into_iter()
+            .find(|item| item.code == "unica.diagnostics_incomplete")
+            .map(|item| item.reasons)
+            .unwrap()
+    };
+    let near = || LspCallContext::for_test(Instant::now() + Duration::from_millis(300));
+    assert_eq!(reasons(near()), [V5LspIncompleteReason::Warming]);
+
+    prepared.send(()).unwrap();
+    let ended = inbox.take_before(soon()).unwrap();
+    assert!(
+        ended.contains(&V5LspServerNotification::AnalysisProgress {
+            token: "unica-analysis-work-main".into(),
+            phase: V5LspProgressPhase::End,
+            title: None,
+            message: "База готова: 1 модуль".into(),
+        }),
+        "{ended:?}"
+    );
+    assert_eq!(reasons(near()), [V5LspIncompleteReason::Analysing]);
 }
 
 /// rule: INV.LSP.MCP-PRIORITY

@@ -99,6 +99,7 @@ fn range(line: usize, start: usize, end: usize) -> SymbolRange {
 #[derive(Default)]
 struct StubProvider {
     queries: Mutex<Vec<SymbolQuery>>,
+    manager_definition: Option<ProviderPlace>,
 }
 
 impl SymbolProvider for StubProvider {
@@ -122,7 +123,10 @@ impl SymbolProvider for StubProvider {
                     path: "Outside/Unknown.bsl".to_string(),
                     range: range(0, 0, 1),
                 },
-            ],
+            ]
+            .into_iter()
+            .chain(self.manager_definition.clone())
+            .collect(),
             complete: true,
         }))
     }
@@ -446,6 +450,38 @@ fn references_stay_in_the_module_and_calls_join_the_provider() {
 }
 
 #[test]
+fn a_saved_provider_range_cannot_restore_a_removed_manager_export() {
+    let provider = StubProvider {
+        manager_definition: Some(ProviderPlace::Code {
+            path: MODULE_PATH.into(),
+            range: range(4, 8, 19),
+        }),
+        ..StubProvider::default()
+    };
+    let caller = document(TEXT, TEXT);
+    let service = SymbolService::new(Some(&provider), &Environment);
+    with_context(|context| {
+        let answer = service.definition_with_modules(
+            &caller,
+            position_of(TEXT, "ПустаяСсылка", 1),
+            context,
+            &|module| {
+                assert!(matches!(
+                    module,
+                    DefinitionModule::Manager {
+                        kind: "Catalog",
+                        object: "Валюты"
+                    }
+                ));
+                Ok(Some((MODULE_AT.into(), String::new())))
+            },
+        );
+        assert_eq!(addresses(&answer), ["main:CommonModule.Внешний"]);
+        assert_eq!(answer.reasons, [Incompleteness::Unaddressable(1)]);
+    });
+}
+
+#[test]
 fn a_name_in_a_call_chain_and_an_unknown_catalog_go_to_the_provider() {
     let environment = Environment;
     let provider = StubProvider::default();
@@ -538,6 +574,86 @@ fn caller_document() -> SymbolDocument<'static> {
         path: CALLER_PATH,
         text: CALLER_TEXT,
         saved: CALLER_TEXT,
+    }
+}
+
+#[test]
+fn external_call_finds_plain_calls_inside_the_resolved_export_module() {
+    let target = "dep:CommonModule.Библиотека";
+    let body = "Процедура F() Экспорт\n    F();\nКонецПроцедуры";
+    let caller = "Процедура Вызов()\n    Библиотека.F();\nКонецПроцедуры";
+    let read = |_: &str, _: DefinitionModule<'_>| Ok(Some((target.to_owned(), body.to_owned())));
+    let service = SymbolService::new(None, &Environment);
+    let buffers = [(target.to_owned(), body.to_owned())];
+    with_context(|context| {
+        for include in [false, true] {
+            let found = service.references_with_buffers(
+                &document(caller, caller),
+                position_of(caller, "F();", 0),
+                context,
+                &buffers,
+                include,
+                Some(&read),
+            );
+            let mut expected = vec![];
+            if include {
+                expected.push(SymbolLocation {
+                    at: target.into(),
+                    range: Some(range(0, 10, 11)),
+                });
+            }
+            expected.push(SymbolLocation {
+                at: target.into(),
+                range: Some(range(1, 4, 5)),
+            });
+            expected.push(SymbolLocation {
+                at: MODULE_AT.into(),
+                range: Some(range(1, 15, 16)),
+            });
+            assert_eq!(found.value, expected);
+        }
+    });
+}
+
+#[test]
+fn open_modules_replace_saved_candidates_and_contribute_unindexed_uses() {
+    let names = Names(Some(vec![(CALLER_PATH, &["Сделать", "Общий"])]));
+    let common = SymbolDocument {
+        at: COMMON_AT,
+        path: COMMON_PATH,
+        text: COMMON_TEXT,
+        saved: COMMON_TEXT,
+    };
+    let buffers = [
+        (CALLER_AT.to_string(), String::new()),
+        (MODULE_AT.to_string(), TEXT.to_string()),
+        ("ext:CommonModule.Потребитель".into(), TEXT.to_string()),
+        ("other:CommonModule.Потребитель".into(), TEXT.to_string()),
+    ];
+    let read = |caller: &str, _: DefinitionModule<'_>| {
+        let at = if caller.starts_with("other:") {
+            "other:CommonModule.Общий"
+        } else {
+            COMMON_AT
+        };
+        Ok(Some((at.to_owned(), COMMON_TEXT.to_owned())))
+    };
+    for index in [&names, &Names(None)] {
+        let service = SymbolService::new(None, &Environment).with_names(index);
+        with_context(|context| {
+            let found = service.references_with_buffers(
+                &common,
+                position_of(COMMON_TEXT, "Сделать", 0),
+                context,
+                &buffers,
+                false,
+                Some(&read),
+            );
+            assert_eq!(
+                addresses(&found),
+                [MODULE_AT, "ext:CommonModule.Потребитель"]
+            );
+        });
     }
 }
 

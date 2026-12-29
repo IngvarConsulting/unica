@@ -4,6 +4,12 @@
   "area": "Управляемые формы",
   "task": "Прочитать условное оформление формы по выданным адресам: selection, typed filter, Color и локализованный текст; проверить полные значения, четыре реквизита и неизменность исходников.",
   "workspace": "tests/fixtures/acceptance/form-conditional-appearance",
+  "journey": {
+    "client": "agent",
+    "request": "Почему в форме Appearance вместо пустого контрагента появляется текст «Все контрагенты»?",
+    "outcome": "Когда контрагент не заполнен, правило условного оформления подставляет этот текст и цвет DisabledText.",
+    "last": 5
+  },
   "wire": [
     {
       "tool": "unica.view",
@@ -19,16 +25,32 @@
           "eq": "Form"
         },
         {
-          "pointer": "/data/branches/3/at",
+          "pointer": "/data/branches/5/at",
           "eq": "main:CommonForm.Appearance.Setting"
         }
       ],
       "captures": {
         "settings": {
-          "pointer": "/data/branches/3/at"
+          "pointer": "/data/branches/5/at"
         },
         "attributes": {
           "pointer": "/data/branches/1/at"
+        },
+        "unchanged1": {
+          "file": "src/CommonForms/Appearance/Ext/Form.xml",
+          "kind": "sha256"
+        },
+        "unchanged2": {
+          "file": "src/CommonForms/Appearance.xml",
+          "kind": "sha256"
+        },
+        "unchanged3": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "unchanged4": {
+          "file": "v8project.yaml",
+          "kind": "sha256"
         }
       }
     },
@@ -127,15 +149,7 @@
               {
                 "type": "SettingsParameterValue",
                 "parameter": "Текст",
-                "value": {
-                  "kind": "localizedString",
-                  "values": [
-                    {
-                      "language": "ru",
-                      "content": "Все контрагенты"
-                    }
-                  ]
-                }
+                "value": "ru = 'Все контрагенты'"
               }
             ]
           }
@@ -190,15 +204,7 @@
               {
                 "type": "SettingsParameterValue",
                 "parameter": "Текст",
-                "value": {
-                  "kind": "localizedString",
-                  "values": [
-                    {
-                      "language": "ru",
-                      "content": "Все контрагенты"
-                    }
-                  ]
-                }
+                "value": "ru = 'Все контрагенты'"
               }
             ]
           }
@@ -227,22 +233,53 @@
         {
           "path": "src/CommonForms/Appearance/Ext/Form.xml",
           "kind": "sha256",
-          "eq": "031b480691e89f964d7344fb6f9c19c29cabd1bd6e69b7e7983140fce9b6f53c"
+          "eq": "$capture.unchanged1"
         },
         {
           "path": "src/CommonForms/Appearance.xml",
           "kind": "sha256",
-          "eq": "3f78fa89662eb4b498c5fa6316ec511ee6217cf21dbdfd3f1119ea6455c0be2e"
+          "eq": "$capture.unchanged2"
         },
         {
           "path": "src/Configuration.xml",
           "kind": "sha256",
-          "eq": "6f8fd93dee554d6144a6dcf9c3c1efb509feacf80a097e0192d25c263543f758"
+          "eq": "$capture.unchanged3"
         },
         {
           "path": "v8project.yaml",
           "kind": "sha256",
-          "eq": "a46c93996285f20e794252620feb3b21579d5c2ea9cd74eb4530b7c8444295f4"
+          "eq": "$capture.unchanged4"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonForm.NilForm"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/limits",
+          "contains": "ConditionalAppearance: корень Form помечен xsi:nil или значение xsi:nil недопустимо"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:CommonForm.NilForm.Setting.ConditionalAppearance.Item.Rule1"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: form conditional appearance setting was not found",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "not_found"
         }
       ]
     }

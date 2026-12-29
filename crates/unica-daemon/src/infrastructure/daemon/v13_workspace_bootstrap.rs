@@ -50,7 +50,7 @@ struct InfobaseTarget {
     configured: bool,
     source: Option<&'static str>,
     /// The layers that name the infobase by a top-level `connection`: the
-    /// former runner format, which v8-runner 0.15 refuses with the whole
+    /// former runner format, which the pinned v8-runner refuses with the whole
     /// configuration (#2155).
     legacy_connection: Vec<&'static str>,
 }
@@ -68,12 +68,56 @@ enum RootQuestion {
     Verdict,
 }
 
+pub(super) enum FirstCandidate {
+    Resolve(String),
+    View {
+        at: String,
+        arguments: Map<String, Value>,
+    },
+}
+
+impl FirstCandidate {
+    pub(super) fn from_request(request: &InvocationRequest) -> Option<Self> {
+        let args = request.arguments();
+        match request.tool() {
+            ToolIdentity::Resolve if args.len() == 1 => {
+                let path = args.get("path")?.as_str()?.trim();
+                (!path.is_empty()).then(|| Self::Resolve(path.to_owned()))
+            }
+            ToolIdentity::View => {
+                let at = args.get("at")?.as_str()?;
+                super::v13_service::candidate::is_candidate_address(at).then(|| Self::View {
+                    at: at.to_owned(),
+                    arguments: args.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct PreparedWorkspaceInspection {
+    response_deadline: InvocationResponseDeadline,
+    workspace_identity_hash: SafeIdentityHash,
+    inspection: WorkspaceInspection,
+}
+
+enum WorkspaceInspection {
+    Root(RootWorkspaceInspection),
+    FirstCandidate {
+        root: PathBuf,
+        request: FirstCandidate,
+        registry: Arc<super::v13_service::candidate::CandidateRegistry>,
+        pages: Arc<ViewCursorStore>,
+        unavailable: Box<DomainResult>,
+    },
+}
+
+struct RootWorkspaceInspection {
     context: WorkspaceContext,
     requested_directory: String,
     origin: Option<unica_bootstrap::WorkspaceOrigin>,
     question: RootQuestion,
-    response_deadline: InvocationResponseDeadline,
     workspace_identity_hash: SafeIdentityHash,
     continuation: Option<Arc<Mutex<ResourceContinuation>>>,
     pages: Arc<ViewCursorStore>,
@@ -140,24 +184,25 @@ pub(super) fn prepare(
             )))
         }
     };
-    let mut hasher = Sha256::new();
-    hasher.update(b"unica-v13-workspace-inspection-v1\0");
-    hasher.update(canonical_root.as_os_str().as_encoded_bytes());
+    let workspace_identity_hash = inspection_identity(&canonical_root);
     // A continuation reads the saved verdict and inspects nothing.
     let continuation = (question == RootQuestion::Verdict && cursor.is_none())
         .then(|| continuations.for_workspace(&canonical_root))
         .flatten();
     Preparation::Ready(Arc::new(PreparedWorkspaceInspection {
-        context,
-        requested_directory: request.workspace_hint().to_owned(),
-        origin: request.workspace_origin().cloned(),
-        question,
         response_deadline,
-        workspace_identity_hash: SafeIdentityHash::from_sha256(hasher.finalize().into()),
-        continuation,
-        pages: Arc::clone(pages),
-        limit,
-        cursor,
+        workspace_identity_hash: workspace_identity_hash.clone(),
+        inspection: WorkspaceInspection::Root(RootWorkspaceInspection {
+            context,
+            requested_directory: request.workspace_hint().to_owned(),
+            origin: request.workspace_origin().cloned(),
+            question,
+            workspace_identity_hash,
+            continuation,
+            pages: Arc::clone(pages),
+            limit,
+            cursor,
+        }),
     }))
 }
 
@@ -190,7 +235,37 @@ fn root_check_page(arguments: &Map<String, Value>) -> Result<(usize, Option<Stri
     Ok((limit, cursor))
 }
 
+fn inspection_identity(canonical_root: &std::path::Path) -> SafeIdentityHash {
+    let mut hasher = Sha256::new();
+    hasher.update(b"unica-v13-workspace-inspection-v1\0");
+    hasher.update(canonical_root.as_os_str().as_encoded_bytes());
+    SafeIdentityHash::from_sha256(hasher.finalize().into())
+}
+
 impl PreparedWorkspaceInspection {
+    pub(super) fn first_candidate(
+        root: &std::path::Path,
+        request: FirstCandidate,
+        response_deadline: InvocationResponseDeadline,
+        registry: Arc<super::v13_service::candidate::CandidateRegistry>,
+        pages: Arc<ViewCursorStore>,
+        unavailable: Box<DomainResult>,
+    ) -> Result<Arc<Self>, Box<DomainResult>> {
+        let Ok(canonical_root) = normalize_path_identity(root) else {
+            return Err(unavailable);
+        };
+        Ok(Arc::new(Self {
+            response_deadline,
+            workspace_identity_hash: inspection_identity(&canonical_root),
+            inspection: WorkspaceInspection::FirstCandidate {
+                root: root.to_owned(),
+                request,
+                registry,
+                pages,
+                unavailable,
+            },
+        }))
+    }
     pub(super) fn workspace_identity_hash(&self) -> &SafeIdentityHash {
         &self.workspace_identity_hash
     }
@@ -203,6 +278,43 @@ impl PreparedWorkspaceInspection {
         &self,
         cancellation: CancellationToken,
     ) -> Result<DomainResult, InvocationFailure> {
+        match &self.inspection {
+            WorkspaceInspection::Root(root) => root.execute(cancellation),
+            WorkspaceInspection::FirstCandidate {
+                root,
+                request,
+                registry,
+                pages,
+                unavailable,
+            } => {
+                check_cancellation(&cancellation)?;
+                let workspace = self.workspace_identity_hash.as_str();
+                let answer = match request {
+                    FirstCandidate::Resolve(path) => {
+                        unica_workspace::discovery::lexical_contained_source_root(root, path)
+                            .ok()
+                            .and_then(|directory| {
+                                registry.register_candidate(workspace, &directory, path)
+                            })
+                    }
+                    FirstCandidate::View { at, arguments } => Some(registry.view_candidate(
+                        root,
+                        pages,
+                        workspace,
+                        at,
+                        arguments,
+                        &cancellation,
+                    )),
+                };
+                check_cancellation(&cancellation)?;
+                Ok(answer.unwrap_or_else(|| unavailable.as_ref().clone()))
+            }
+        }
+    }
+}
+
+impl RootWorkspaceInspection {
+    fn execute(&self, cancellation: CancellationToken) -> Result<DomainResult, InvocationFailure> {
         let question = RootCheckQuestion::new(self.workspace_identity_hash.as_str(), self.limit);
         if let Some(cursor) = &self.cursor {
             check_cancellation(&cancellation)?;
@@ -293,7 +405,7 @@ impl PreparedWorkspaceInspection {
         if let Some(state) = continuation.as_deref_mut() {
             state.reset_progress();
         }
-        let result = bootstrap_result(
+        let mut result = bootstrap_result(
             context,
             source_map,
             infobase,
@@ -301,6 +413,13 @@ impl PreparedWorkspaceInspection {
             &cancellation,
             continuation.as_deref_mut(),
         );
+        if self.question == RootQuestion::Facts && config_present && result.ok {
+            super::v13_dependencies::add_workspace_dependencies(
+                context,
+                &mut result,
+                &cancellation,
+            );
+        }
         check_cancellation(&cancellation)?;
         Ok(result)
     }
@@ -807,8 +926,14 @@ fn inspect_infobase_target(
         legacy_connection.push("v8project.local.yaml");
     }
     // The runner refuses the whole configuration, so no infobase is usable
-    // even when `infobases.origin` is declared beside the former key.
-    let configured = configured && legacy_connection.is_empty();
+    // even when `infobases.origin` is declared beside the former key. It also
+    // refuses an `infobases` map in the project file: the map belongs to
+    // v8project.local.yaml (the former `infobase:` key is still accepted there
+    // for one release cycle).
+    let project_map = base
+        .as_mapping()
+        .is_some_and(|mapping| mapping.contains_key(serde_yaml::Value::from("infobases")));
+    let configured = configured && legacy_connection.is_empty() && !project_map;
     Ok(InfobaseTarget {
         configured,
         source: configured.then_some(source.expect("configured connection has a source")),
@@ -817,7 +942,7 @@ fn inspect_infobase_target(
 }
 
 /// The finding about a top-level `connection`: the key, the layers that hold
-/// it and where v8-runner 0.15 reads the infobase address instead.
+/// it and where the pinned v8-runner reads the infobase address instead.
 fn legacy_connection_finding(files: &[&str]) -> Value {
     let named = files.join(" and ");
     object([
@@ -843,7 +968,7 @@ fn legacy_connection_finding(files: &[&str]) -> Value {
         (
             "message",
             Value::String(format!(
-                "{named} names the infobase by a top-level `connection`, the former v8-runner format; v8-runner 0.15 refuses the configuration and the infobase is not configured. Move the value to `infobases.origin.connection` in v8project.local.yaml"
+                "{named} names the infobase by a top-level `connection`, the former v8-runner format; the pinned v8-runner refuses the configuration and the infobase is not configured. Move the value to `infobases.origin.connection` in v8project.local.yaml"
             )),
         ),
         ("evidence", Value::Array(Vec::new())),
@@ -1604,6 +1729,8 @@ mod medium_tests {
             effective_source_root: None,
             source_selection_error: None,
             configured_format_raw: None,
+            declaration_revision: None,
+            declared_dependencies: Vec::new(),
         };
 
         let recipe = project_config_recipe(&source_map).unwrap();
@@ -1631,12 +1758,41 @@ mod medium_tests {
             effective_source_root: Some("src".to_string()),
             source_selection_error: None,
             configured_format_raw: None,
+            declaration_revision: None,
+            declared_dependencies: Vec::new(),
         };
 
         let parsed: serde_yaml::Value =
             serde_yaml::from_str(&project_config_recipe(&source_map).unwrap()).unwrap();
 
         assert_eq!(parsed["format"], "EDT");
+    }
+
+    /// Раннер 0.17 отклоняет карту `infobases` в проектном файле: база там
+    /// не настроена, где бы ни лежала другая её часть.
+    #[test]
+    fn an_infobases_map_in_the_project_file_is_not_a_usable_target() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::write(
+            workspace.path().join("v8project.yaml"),
+            "format: DESIGNER\ninfobases:\n  origin:\n    connection: 'File=build/ib'\n",
+        )
+        .unwrap();
+        assert!(
+            !inspect_infobase_target(workspace.path(), true)
+                .unwrap()
+                .configured
+        );
+        std::fs::write(
+            workspace.path().join("v8project.yaml"),
+            "format: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\n",
+        )
+        .unwrap();
+        assert!(
+            inspect_infobase_target(workspace.path(), true)
+                .unwrap()
+                .configured
+        );
     }
 
     #[test]

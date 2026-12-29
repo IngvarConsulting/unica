@@ -1,6 +1,6 @@
 {
   "area": "Свойства объектов",
-  "task": "Изменить синоним документа (превью)",
+  "task": "Изменить синоним документа (предпросмотр)",
   "wire": [
     {
       "tool": "unica.apply",
@@ -11,7 +11,7 @@
             "op": "props.set",
             "args": {
               "values": {
-                "Synonym": "Акт об уничтожении ПДн"
+                "Synonym": "ru = 'Акт об уничтожении ПДн'"
               }
             }
           }
@@ -19,6 +19,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/operationCount",
+          "eq": 1
+        }
       ]
     }
   ],

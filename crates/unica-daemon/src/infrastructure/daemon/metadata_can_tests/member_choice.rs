@@ -421,8 +421,18 @@ fn medium_member_choice_refuses_invalid_values_forms_context_and_malformed_preim
     );
     // Form ownership does not determine its selected type: a standard list
     // may belong to Codes while selecting currency references.
-    let cross_owner = Fixture::new("workspace-member-choice");
+    let cross_owner = cross_owner_fixture();
     let (cross_path, cross_legacy) = legacy_catalog_form(&cross_owner, "Codes", "Choose");
+    publish(&runtime, &cross_owner, cross_owner_request());
+    assert_eq!(std::fs::read_to_string(cross_path).unwrap(), cross_legacy);
+    assert_eq!(
+        view(&runtime, &cross_owner, CASES[0].0)["props"]["ChoiceForm"],
+        "Catalog.Codes.Form.Choose"
+    );
+}
+
+fn cross_owner_fixture() -> Fixture {
+    let cross_owner = Fixture::new("workspace-member-choice");
     std::fs::copy(
         cross_owner
             .source
@@ -439,20 +449,73 @@ fn medium_member_choice_refuses_invalid_values_forms_context_and_malformed_preim
         "// Standard list without custom handlers\n",
     )
     .unwrap();
-    publish(
-        &runtime,
-        &cross_owner,
-        request(
-            CASES[0].0,
-            CASES[0].1,
-            json!({"choiceForm":"Catalog.Codes.Form.Choose"}),
-        ),
+    cross_owner
+}
+
+fn cross_owner_request() -> Value {
+    request(
+        CASES[0].0,
+        CASES[0].1,
+        json!({"choiceForm":"Catalog.Codes.Form.Choose"}),
+    )
+}
+
+fn check_choice_preview(relative: &str, original: &str, replacement: &str, accepted: bool) {
+    let fixture = cross_owner_fixture();
+    let path = fixture.source.join(relative);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches(original).count(), 1);
+    std::fs::write(&path, text.replace(original, replacement)).unwrap();
+    let before = unica_workspace::test_support::tree_snapshot(&fixture.source);
+    let result = call(
+        &runtime(),
+        &fixture,
+        ToolIdentity::Apply,
+        cross_owner_request(),
     );
-    assert_eq!(std::fs::read_to_string(cross_path).unwrap(), cross_legacy);
     assert_eq!(
-        view(&runtime, &cross_owner, CASES[0].0)["props"]["ChoiceForm"],
-        "Catalog.Codes.Form.Choose"
+        unica_workspace::test_support::tree_snapshot(&fixture.source),
+        before
     );
+    assert_eq!(result.ok, accepted, "{replacement}: {result:?}");
+    if !accepted {
+        assert!(result.summary.contains("choiceForm"), "{result:?}");
+    }
+}
+
+/// rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION
+#[test]
+fn medium_member_choice_preview_checks_complete_form_registration() {
+    for (value, accepted) in [
+        ("Choose<!--x-->Other", false),
+        ("Choose<Other/>", false),
+        ("Choose<Properties><Name>Choose</Name></Properties>", false),
+        ("Cho<!--x-->ose", true),
+    ] {
+        check_choice_preview(
+            "Catalogs/Codes.xml",
+            "<Form>Choose</Form>",
+            &format!("<Form>{value}</Form>"),
+            accepted,
+        );
+    }
+}
+
+/// rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION
+#[test]
+fn medium_member_choice_preview_checks_complete_form_type() {
+    for (value, accepted) in [
+        ("Managed<!--x-->Bad", false),
+        ("Managed<Other/>", false),
+        ("Man<!--x-->aged", true),
+    ] {
+        check_choice_preview(
+            "Catalogs/Codes/Forms/Choose.xml",
+            "<FormType>Managed</FormType>",
+            &format!("<FormType>{value}</FormType>"),
+            accepted,
+        );
+    }
 }
 
 #[test]

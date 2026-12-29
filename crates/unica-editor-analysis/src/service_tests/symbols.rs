@@ -107,8 +107,8 @@ fn definition() -> V5LspCall {
 }
 
 /// The service asks about the module whose body the document is, and a
-/// place in a module comes back as the document of its body; a metadata node
-/// is no document the editor opens.
+/// place in a module comes back as the document of its body; a metadata target
+/// carries its own semantic address and an empty range.
 #[test]
 fn symbol_places_reach_the_editor_as_documents_of_the_sessions_space() {
     let workspace = workspace();
@@ -119,7 +119,7 @@ fn symbol_places_reach_the_editor_as_documents_of_the_sessions_space() {
     workspaces.symbols.answer(places(
         vec![
             place("main:CommonModule.Main", Some(at(0, 10, 16))),
-            place("main:Catalog.Items", None),
+            place("main:Catalog.Товары", None),
         ],
         Vec::new(),
     ));
@@ -127,19 +127,34 @@ fn symbol_places_reach_the_editor_as_documents_of_the_sessions_space() {
     assert_eq!(
         ask(&host, &session, definition()),
         V5LspOutcome::Locations {
-            locations: vec![V5LspLocation {
-                uri: BODY_URI.into(),
-                range: V5LspRange {
-                    start: V5LspPosition {
-                        line: 0,
-                        character: 10
-                    },
-                    end: V5LspPosition {
-                        line: 0,
-                        character: 16
+            locations: vec![
+                V5LspLocation {
+                    uri: BODY_URI.into(),
+                    range: V5LspRange {
+                        start: V5LspPosition {
+                            line: 0,
+                            character: 10
+                        },
+                        end: V5LspPosition {
+                            line: 0,
+                            character: 16
+                        },
                     },
                 },
-            }],
+                V5LspLocation {
+                    uri: "unica://work/main/Catalog.%D0%A2%D0%BE%D0%B2%D0%B0%D1%80%D1%8B".into(),
+                    range: V5LspRange {
+                        start: V5LspPosition {
+                            line: 0,
+                            character: 0
+                        },
+                        end: V5LspPosition {
+                            line: 0,
+                            character: 0
+                        },
+                    },
+                },
+            ],
         }
     );
     assert_eq!(
@@ -207,7 +222,7 @@ fn nothing_found_while_a_source_is_not_ready_is_refused_and_a_partial_list_is_an
     let workspace = workspace();
     let (host, workspaces) = service();
     let session = V5LspSessionId::new();
-    let (client, inbox) = LspClientChannel::pair();
+    let (client, inbox) = LspClientChannel::pair(false);
     host.open(
         &session,
         &[folder(workspace.path(), "Work")],
@@ -216,6 +231,7 @@ fn nothing_found_while_a_source_is_not_ready_is_refused_and_a_partial_list_is_an
     )
     .unwrap();
     let references = V5LspCall::References {
+        include_declaration: false,
         uri: BODY_URI.into(),
         position: V5LspPosition {
             line: 0,
@@ -284,6 +300,7 @@ fn hover_shows_the_signature_and_says_in_its_text_when_it_is_incomplete() {
     assert_eq!(
         ask(&host, &session, hover.clone()),
         V5LspOutcome::Hover {
+            range: None,
             contents: Some(
                 "```bsl\nDisk()\n```\n\n→ Число\n\n_unica: the answer is incomplete (stale)_"
                     .into()
@@ -300,7 +317,10 @@ fn hover_shows_the_signature_and_says_in_its_text_when_it_is_incomplete() {
         }));
     assert_eq!(
         ask(&host, &session, hover),
-        V5LspOutcome::Hover { contents: None }
+        V5LspOutcome::Hover {
+            contents: None,
+            range: None
+        }
     );
 }
 

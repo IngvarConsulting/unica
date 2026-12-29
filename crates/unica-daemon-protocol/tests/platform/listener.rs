@@ -402,6 +402,7 @@ fn handler_spawn_failure_preserves_live_owner_listener_and_next_connection() {
             config,
             |runtime| runtime,
             || server_stop.load(Ordering::SeqCst),
+            |_| {},
         )
     });
     let mut daemon = HandlerSpawnDaemon {

@@ -1,7 +1,28 @@
 {
   "area": "Реквизиты и состав",
-  "task": "Сравнить реквизит до и после превью (превью не меняет байты)",
+  "task": "Проверить сохранность файла документа при предпросмотре правки реквизита",
   "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Document.АктОбУничтоженииПерсональныхДанных.Attribute.ДатаУничтожения"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Document.АктОбУничтоженииПерсональныхДанных.Attribute.ДатаУничтожения"
+        }
+      ],
+      "captures": {
+        "before": {
+          "file": "src/Documents/АктОбУничтоженииПерсональныхДанных.xml",
+          "kind": "sha256"
+        }
+      }
+    },
     {
       "tool": "unica.apply",
       "args": {
@@ -11,7 +32,7 @@
             "op": "attribute.set",
             "args": {
               "values": {
-                "synonym": "Проверка диффа"
+                "synonym": "ru = 'Проверка диффа'"
               }
             }
           }
@@ -19,6 +40,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/operationCount",
+          "eq": 1
+        }
       ]
     },
     {
@@ -29,6 +64,23 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/equal",
+          "eq": true
+        },
+        {
+          "pointer": "/data/changes",
+          "eq": []
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Documents/АктОбУничтоженииПерсональныхДанных.xml",
+          "kind": "sha256",
+          "eq": "$capture.before"
+        }
       ]
     }
   ],

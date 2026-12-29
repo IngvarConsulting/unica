@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Attribute"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "Наценка"
+        }
       ]
     }
   ],

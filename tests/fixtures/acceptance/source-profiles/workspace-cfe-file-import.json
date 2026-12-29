@@ -1,0 +1,5 @@
+{
+  "profile": "source",
+  "emptyDirectories": ["destination"],
+  "runnerProbe": "cfe-import"
+}

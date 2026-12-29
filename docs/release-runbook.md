@@ -93,7 +93,9 @@ and the checks below stand in for the signature.
   in `main` and equals the `main@<sha>` of its release description;
 - the night that set this alpha is green and checked that very commit, so the
   slice's tree is the tree it tested;
-- `vX.Y.Z` is not released yet.
+- `vX.Y.Z` is not released yet;
+- the slice has no open marks `TODO(#N)` (`scripts/ci/open_marks.py`):
+  unfinished work is settled before a candidate, not carried into it.
 
 It commits `bump-version.py X.Y.Z-rc.N` on the slice, with `N` the next free
 number, tags the commit and pushes the tag.
@@ -117,7 +119,8 @@ atomic push sets the tag and creates `release-vX.Y` on that commit.
 - its head is not released yet: it is neither the commit of a `vX.Y.*` tag nor
   the slice under one's version commit;
 - the head has a green CI run: the line's merge queue (`ci.yml`) or a check of
-  the line by the `release.yml` button.
+  the line by the `release.yml` button;
+- the head has no open marks either.
 
 It commits `bump-version.py X.Y.Z` on the head, with `Z` the next free patch,
 and pushes only the tag: the version commit lives under the tag, and the line's
@@ -166,6 +169,44 @@ Patches for a minor that already shipped are cut from its line. A fix reaches
 the line's queue run is the green CI the patch button asks for. `main` keeps its
 own version and never takes the patch numbers.
 
+## Raise pinned dependencies to their latest patch first
+
+Before a candidate is cut, every pinned dependency is raised to the latest
+patch of the minor it is on: the tools in `plugins/unica/third-party/tools.lock.json`
+(the runner, the BSL analyzer), the `bsl-analyzer` crates in `Cargo.toml`, the
+crates of `Cargo.lock` and the pins of `tests/ci/requirements.txt`. A patch
+carries fixes, so a release without it ships defects that are already fixed.
+A new minor or major brings new behavior and is not taken before a release;
+it waits for the next minor of Unica.
+
+The raise is merged into `main` before the night that makes the alpha the RC
+button will take: a candidate carries exactly the dependencies of its alpha.
+
+Each raise goes through a pull request:
+
+- the lock pins the new version, tag, commit and the SHA-256 of every asset;
+  a tool built in `unica-toolchain` gets its release there first, and the pull
+  request names that release;
+- fixtures captured from a tool's binary are captured again from the
+  published binary of the new version;
+- for each change in the tool's release notes that may reach Unica, the pull
+  request says what was checked and how — a test or a run, not the notes alone.
+  A dependency without a newer patch is named too;
+- for a tool or library Unica calls, the call contract is compared between
+  the old and the new version, not taken from the release notes: the tool's
+  `--help` for the commands and flags Unica passes, the set of keys in its
+  output, and the list of tools it serves.
+  `scripts/ci/check-tool-contracts.py` checks the help Unica relies on.
+  Changed findings or diagnostics are the tool's own behavior and do not
+  block the raise; a changed call contract does.
+
+Crates are raised one at a time within their minor, never by a plain
+`cargo update`, which also takes new minors:
+
+```bash
+cargo update -p <name>@<current> --precise <latest patch of that minor>
+```
+
 ## Raising the version of `main`
 
 After a final release the night publishes no alpha of that version and says so
@@ -179,7 +220,8 @@ cargo update --workspace --offline
 
 The version lives in several files because each is read by a different consumer:
 Cargo compiles it into the binaries, the three host manifests ship it to Codex,
-Claude Code and ZCode, and the tools lock pins it beside the third-party tools.
+Claude Code and ZCode, the bundle manifest ships it to DeepSeek Harness, and
+the tools lock pins it beside the third-party tools.
 They are separate artifacts, so it cannot live in one file — but it is written
 by one command and enforced by one check, `scripts/ci/check-version-contract.py`,
 which fails the build if any of them drift apart.
@@ -366,7 +408,7 @@ Consumers choose what they follow when they add the marketplace:
   version and stays on it. The catalog inside a candidate's tag is the `next`
   one, named `unica-next`, so its plugin is `unica@unica-next`. Tags
   `v0.9.1` through `v0.13.0-rc.5` carry the previous version's catalog and
-  install it, not their own: install those versions by branch. A marketplace
+  install that previous release. A marketplace
   of the same name already added by branch is removed first
   (`marketplace remove`), then added by tag.
 
@@ -526,8 +568,12 @@ commits. The commit's parent is the slice; the release description names it as
   before that step can be rerun: it continues the draft. After publication a
   failure means a new number.
 
-The page `alpha.html` on the site shows the latest alpha. It is given out as a
-direct link: nothing on the site links to it and it is closed to search robots.
+The page `alpha.html` on the site lists every alpha in GitHub Releases, newest
+first, and its download commands take the newest. The page refreshes the list
+from the releases API, since the site is built before the night's alpha. It is
+linked from the alpha cards on the home page, «Как поставить», and from
+nowhere else on the site; it stays closed to search robots (`noindex,
+nofollow`).
 
 ## Rolling back a live release
 
@@ -574,7 +620,7 @@ tag by hand.
 | Publish run failed at the install checks | The candidate does not install as a consumer | Fix forward; the version is burnt, the catalog never moved |
 | `stage` fails with `vX.Y.Z-rc.N is older than vA.B.C` | A newer release or candidate is already served | The candidate is stale; tag the next `-rc.N` of a newer version |
 | `anchor` or `promote` fails comparing an existing `vX` or `candidate-vX` | The version was already published with different bytes | Never move the tag; release the next patch |
-| `--ref vX` installs the previous version | `vX` is one of `v0.9.1` through `v0.13.0-rc.5`: those tags name the staging commit, whose catalog still named the previous release | Expected for those tags; add the marketplace by branch |
+| `--ref vX` installs the previous version | `vX` is one of `v0.9.1` through `v0.13.0-rc.5`: those tags name the staging commit, whose catalog still named the previous release | Expected for these immutable tags. The `main` and `next` branches track the current release in each channel. |
 | Packaging fails with `release tag vX.Y.Z != vA.B.C` | The tagged commit does not declare X.Y.Z: the button's version commit and its tag disagree | A defect in the button script; that version is burnt — fix the script and take the next number |
 | `Verify marketplace` red after the catalog moved, at `previous-stable-upgrade` with `git clone marketplace source timed out after 30s` | Codex re-clones the whole marketplace on `plugin marketplace upgrade`; a clone that misses its own 30s budget leaves the stale local catalog, which then installs the previous version | Transient. `gh run rerun <run-id> --failed`. Consumers are unaffected: the catalog is already correct and the pipeline's own upgrade checks passed before promote |
 | Consumers still report the old version | The publish run did not finish | Check its failed stage and rerun |

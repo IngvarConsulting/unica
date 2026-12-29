@@ -11,6 +11,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Configuration"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "Приёмочное расширение"
+        }
       ]
     }
   ]

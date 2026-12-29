@@ -1,0 +1,10 @@
+{
+  "author": "VictorMurashkin",
+  "source": "https://github.com/IngvarConsulting/unica/pull/2443",
+  "commit": "4babadc55af93db5dcf6bcc7af9e97b1ac3fb23d",
+  "adaptations": [
+    "Use the cf source set to exercise source-qualified Can examples.",
+    "Enable folders and assign the two default folder form slots.",
+    "Add the nested catalog predefined items from workspace-predefined-data-update."
+  ]
+}

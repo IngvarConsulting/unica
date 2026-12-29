@@ -117,6 +117,36 @@ class ChannelTests(unittest.TestCase):
         )
 
 
+class DshInstallBranchTests(unittest.TestCase):
+    def test_failed_stable_lookup_keeps_the_published_next_link(self):
+        module = load_module()
+
+        def unavailable(repo, path):
+            raise subprocess.CalledProcessError(1, ["gh", "api", path])
+
+        module.gh = unavailable
+        self.assertEqual(module.dsh_install_branch("org/repo"), "next")
+
+    def test_home_offers_next_until_unica_is_listed_in_the_stable_index(self):
+        module = load_module()
+        entry = [{"name": "index.json", "sha": "blob"}]
+        name = "@ingvarconsulting/unica"
+        source = {"type": "git", "url": "https://github.com/org/repo.git",
+                  "path": "plugins/unica", "commit": "a" * 40}
+        for entries, plugins, expected in [
+            ([], [], "next"),
+            (entry, [], "next"),
+            (entry, [{"name": name, "versions": []}], "next"),
+            (entry, [{"name": name, "versions": [{"version": "1.0.0", "source": {}}]}], "next"),
+            (entry, [{"name": name, "versions": [{"version": "1.0.0", "source": source}]}], "main"),
+        ]:
+            with self.subTest(entries=entries, plugins=plugins):
+                responses = {"contents?ref=main": entries, "git/blobs/blob": [
+                    {"content": base64.b64encode(json.dumps({"plugins": plugins}).encode()).decode()}]}
+                module.gh = lambda repo, path: responses[path]
+                self.assertEqual(module.dsh_install_branch("org/repo"), expected)
+
+
 class LatestAlphaTests(unittest.TestCase):
     REPO = "IngvarConsulting/unica"
 

@@ -7,8 +7,8 @@
 //! и акторами сама.
 
 use crate::{
-    AdmittedWorkspace, LspActor, LspModuleReads, LspWorkspaces, ModuleSourceRead, SourceSetLayout,
-    UnicaLspHost,
+    AdmittedWorkspace, LspActor, LspModuleReads, LspWorkspaces, ModuleDocument, ModuleSourceRead,
+    SourceSetLayout, UnicaLspHost,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,8 @@ use unica_lsp_contract::protocol::{
 use unica_source_contract::workspace::WorkspaceContext;
 use unica_source_contract::{SourceFormat, SourceProfile, SourceSetKind};
 use unica_source_designer::module_layout::module_relative;
+use unica_work_control::cancellation::CancellationToken;
+use unica_work_control::provider_deadline::ProviderDeadline;
 use unica_workspace::actor::{
     ProviderRootBinding, WorkspaceActor, WorkspaceActorRegistry, WorkspaceSourceSetInput,
 };
@@ -88,7 +90,20 @@ impl DiskWorkspaces {
 }
 
 impl LspWorkspaces for DiskWorkspaces {
-    fn admit(&self, folder: &Path, _deadline: Instant) -> Option<AdmittedWorkspace> {
+    fn declaration_revision(
+        &self,
+        folder: &Path,
+        _: Instant,
+    ) -> Result<Option<[u8; 32]>, V5LspFailure> {
+        use sha2::{Digest, Sha256};
+        match fs::read(folder.join("v8project.yaml")) {
+            Ok(bytes) => Ok(Some(Sha256::digest(bytes).into())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(V5LspFailure::WorkspaceUnavailable),
+        }
+    }
+
+    fn admit(&self, folder: &Path, deadline: Instant) -> Option<AdmittedWorkspace> {
         let (actor, binding) = self.admitted(folder)?;
         Some(AdmittedWorkspace {
             source_sets: vec![SourceSetLayout {
@@ -105,6 +120,8 @@ impl LspWorkspaces for DiskWorkspaces {
             diagnostics: self.diagnostics.clone(),
             completion: self.completion.clone(),
             actor: actor as Arc<dyn LspActor>,
+            declaration_revision: self.declaration_revision(folder, deadline).ok()?,
+            source_roots_revision: [0; 32],
         })
     }
 }
@@ -117,6 +134,16 @@ struct DiskReads {
 impl LspModuleReads for DiskReads {
     fn saved(&self, source_set: &str) -> Result<Box<dyn ModuleSourceRead>, V5LspFailure> {
         self.read(SAVED_ONLY, source_set)
+    }
+
+    fn read_missing_document(
+        &self,
+        _source_set: &str,
+        _module: &ModuleDocument,
+        _deadline: ProviderDeadline,
+        _cancellation: &CancellationToken,
+    ) -> Result<String, V5LspFailure> {
+        Err(V5LspFailure::DocumentUnknown)
     }
 
     fn read(
@@ -472,4 +499,106 @@ fn a_moved_source_root_releases_the_old_actor_and_serves_the_new_layout() {
         text("// other\n"),
         "a module with no buffer is read under the new root"
     );
+}
+
+#[test]
+fn document_symbols_follow_unsaved_method_and_region_edits() {
+    let workspace = workspace();
+    let (host, _) = service();
+    let session = open(&host, workspace.path(), "Work");
+    open_buffer(&host, &session, BODY_URI, "");
+    let scenarios = [
+        ("А", "Печать", false),
+        ("Б", "Вывод", false),
+        ("Б", "Вывод", true),
+    ];
+    let ask = || match host.call(
+        &session,
+        V5LspCall::DocumentSymbol {
+            uri: BODY_URI.into(),
+        },
+        &LspCallContext::for_test(soon()),
+    ) {
+        V5LspOutcome::DocumentSymbols { symbols } => symbols,
+        other => panic!("unexpected response {other:?}"),
+    };
+    let change = |version, text| {
+        host.notify(
+            &session,
+            V5LspNotification::DidChange {
+                uri: BODY_URI.into(),
+                version,
+                changes: vec![V5LspContentChange { range: None, text }],
+            },
+            soon(),
+        )
+        .unwrap()
+    };
+    assert!(ask().is_empty());
+    for (index, (area, name, moved)) in scenarios.into_iter().enumerate() {
+        let method = format!("Процедура {name}(Знач Арг) Экспорт\r\nКонецПроцедуры");
+        let inner = format!("#Область {area}\r\n{method}\r\n#КонецОбласти");
+        let text = if moved {
+            format!("// 😀\r\n#Область Новая\r\n{inner}\r\n#КонецОбласти")
+        } else {
+            inner.clone()
+        };
+        change(index as i32 + 2, text.clone());
+        let symbols = ask();
+        let [root] = symbols.as_slice() else {
+            panic!("expected one root")
+        };
+        let region = if moved {
+            assert_eq!(root.name, "Новая");
+            &root.children[0]
+        } else {
+            root
+        };
+        let lines = crate::position::LineIndex::new(&text);
+        let slice = |r: V5LspRange| {
+            let offset = |p: V5LspPosition| {
+                lines
+                    .offset(
+                        &text,
+                        crate::position::Utf16Position {
+                            line: p.line,
+                            character: p.character,
+                        },
+                    )
+                    .unwrap()
+            };
+            &text[offset(r.start)..offset(r.end)]
+        };
+        assert_eq!(region.name, area);
+        assert_eq!(slice(region.selection_range), area);
+        assert_eq!(slice(region.range), inner);
+        let [procedure] = region.children.as_slice() else {
+            panic!("expected one method")
+        };
+        assert_eq!(procedure.name, name);
+        assert_eq!(procedure.detail.as_deref(), Some("Экспорт"));
+        assert_eq!(slice(procedure.range), method);
+        assert_eq!(slice(procedure.selection_range), name);
+        let [parameter] = procedure.children.as_slice() else {
+            panic!("expected one parameter")
+        };
+        assert_eq!(slice(parameter.selection_range), "Арг");
+        assert_eq!(slice(parameter.range), "Знач Арг");
+    }
+    change(5, "#Область Новая\nПроцедура Вывод()\nКонецПроцедуры\n#Область Б\n#КонецОбласти\n#КонецОбласти".into());
+    let symbols = ask();
+    assert_eq!(symbols[0].children[0].name, "Вывод");
+    assert_eq!(symbols[0].children[1].name, "Б");
+    assert!(symbols[0].children[1].children.is_empty());
+    change(
+        6,
+        "#Область\n&НаСервере\nФункция Если(Арг = 1)\nКонецФункции\n#КонецОбласти".into(),
+    );
+    let symbols = ask();
+    let method = &symbols[0].children[0];
+    assert_eq!(method.name, "Если");
+    assert_eq!(method.range.start.line, 2);
+    assert_eq!(method.detail, None);
+    change(7, String::new());
+    assert!(ask().is_empty());
 }

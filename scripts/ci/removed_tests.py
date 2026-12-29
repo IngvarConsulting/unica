@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find Rust and Python tests a change removes and check the description declares them.
+"""Find tests and acceptance scenarios a change removes and check the description declares them.
 
 The queue gate compares each run with the previous inventory and refuses a
 vanished test result unless a merged pull request description declares it
@@ -23,7 +23,8 @@ whose `required-features` a lane enables, `src/lib.rs`, `tests/x.rs` →
 `#[path]`, `include!` and inline modules) and the function name. A declaration
 counts by the queue gate's own rule: the exact ID or a literal prefix ending
 in `*` of the same binary, or `Removes-test-target:` for a binary that is
-gone. Packages under `crates/` and `vendor/ureq` are checked. `cfg` is not
+gone. The historical `vendor/ureq` target is still read from the base to
+verify its declared removal. `cfg` is not
 evaluated; tests a macro generates and files reached only through a computed
 `include!` are not seen, except the modules a build script of `crates/`
 declares for each `*.rs` of a module's own directory. The queue still checks what this misses.
@@ -105,6 +106,7 @@ def package_root(path: str) -> str | None:
         return None
     if len(parts) >= 3 and parts[0] == "crates":
         return f"crates/{parts[1]}"
+    # A PR retiring the lane still has its tests on the old side of the diff.
     if path.startswith("vendor/ureq/"):
         return "vendor/ureq"
     return None
@@ -410,6 +412,26 @@ def removed_python_tests(root: Path, base: str, head: str = "HEAD") -> list[str]
     return [case for case in lost if case not in moved]
 
 
+def removed_scenarios(root: Path, base: str, head: str = "HEAD") -> list[str]:
+    """A technical wire with the same ID does not replace a lost client task."""
+    merge_base = git(root, "merge-base", base, head).strip()
+    paths = git(root, "diff", "--name-status", "--no-renames", "--diff-filter=MDT",
+                merge_base, head, "--", "tests/fixtures/acceptance/scenarios/").splitlines()
+    lost = []
+    for line in paths:
+        status, path = line.split("\t", 1)
+        if not re.fullmatch(r"tests/fixtures/acceptance/scenarios/S[0-9a-z-]+\.json", path):
+            continue
+        if status == "M":
+            before = json.loads(git(root, "show", f"{merge_base}:{path}"))
+            after = json.loads(git(root, "show", f"{head}:{path}"))
+            client = before.get("journey", {}).get("client")
+            if not client or client == after.get("journey", {}).get("client"):
+                continue
+        lost.append(PurePosixPath(path).stem)
+    return lost
+
+
 def python_explained(case: str, declarations: dict) -> bool:
     return any(case.startswith(pattern[:-1]) if pattern.endswith("*") else case == pattern
                for pattern in declarations["removedTests"])
@@ -458,8 +480,7 @@ def declarations_in(description: str) -> dict:
 
 
 def check(root: Path, base: str, description: str, head: str = "HEAD", *, python: bool = True) -> list[str]:
-    """Undeclared removals; `python` adds the Python tests, which only a pull
-    request checks: the Rust inventory baseline knows no Python declarations."""
+    """The PR also checks Python tests and scenarios outside the Rust inventory."""
     declarations = declarations_in(description)
     return unsupported_declarations(declarations) + [
         f"{package}: test {case} disappeared; declare 'Removes-test: {case}' "
@@ -469,7 +490,10 @@ def check(root: Path, base: str, description: str, head: str = "HEAD", *, python
         f"python: test {case} disappeared; declare 'Removes-test: {case}' "
         "(or a literal prefix ending in *) in the pull request description"
         for case in (removed_python_tests(root, base, head) if python else [])
-        if not python_explained(case, declarations)]
+        if not python_explained(case, declarations)] + [
+        f"acceptance: declare 'Removes-test: acceptance.{identifier}' for a removed scenario or lost client"
+        for identifier in (removed_scenarios(root, base, head) if python else [])
+        if f"acceptance.{identifier}" not in declarations["removedTests"]]
 
 
 def event_description() -> str | None:

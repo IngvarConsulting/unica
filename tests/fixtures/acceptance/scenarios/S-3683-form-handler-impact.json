@@ -1,0 +1,26 @@
+{
+  "id": "S-3683-form-handler-impact",
+  "issue": 3683,
+  "area": "Формы",
+  "task": "Перед правкой обработчика открытия формы списка справочника «Команды» выяснить, какое ещё действие на форме нужно перепроверить.",
+  "workspace": "tests/fixtures/acceptance/workspace-form-handler-binding",
+  "profile": "agent-evaluation",
+  "driver": "codex",
+  "evaluation": "form-handler-impact",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {"at": "main:Catalog.Команды.Form.ФормаСписка.Module.Form.Method.SharedHandler.Binding"},
+      "expect": ["ok"],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "sameItems": [
+            {"at": "main:Catalog.Команды.Form.ФормаСписка.Event.OnOpen", "kind": "Event", "title": "OnOpen", "state": "implemented"},
+            {"at": "main:Catalog.Команды.Form.ФормаСписка.Item.Quantity.Event.OnChange", "kind": "Event", "title": "OnChange", "state": "implemented"}
+          ]
+        }
+      ]
+    }
+  ]
+}

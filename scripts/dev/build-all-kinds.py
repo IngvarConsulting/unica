@@ -9,6 +9,14 @@ files are only read: the copy gets fresh identifiers, is registered in
 platform needs to load it. The result is not a reference by itself: ``refresh-platform-corpus.py``
 loads it into a platform and keeps the platform export.
 
+Three kinds have no object in any fixture and no writer in Unica: a chat bot,
+a WebSocket client and an external data source. ``HAND_WRITTEN`` writes a
+minimal descriptor of each — the root, the generated types the platform
+requires, the name and a module; the external source gets a table, a cube
+with a dimension table and a function, with their modules. These descriptors are
+written by hand, not exported; each one loads into 8.3.27, and only the
+platform's export of them becomes the reference.
+
     build-all-kinds.py --out DIR
 
 ``--list`` prints the source of every kind and the repairs without writing.
@@ -311,6 +319,188 @@ def add(out: Path, source: Source) -> str:
     return name
 
 
+# Hand-written seeds of the kinds no fixture has. Not a reference: the platform
+# loads them and its export is kept. Each element below was needed for ibcmd
+# config import on 8.3.27 to accept the object.
+HAND_WRITTEN_KINDS = (
+    ("Bot", "Bots", "AllKindsBot"),
+    ("WebSocketClient", "WebSocketClients", "AllKindsWebSocketClient"),
+    ("ExternalDataSource", "ExternalDataSources", "AllKindsExternalSource"),
+)
+# Without these generated types the import refuses "отсутствует один или более
+# типов объекта" for the source and for its table.
+EXTERNAL_SOURCE_TYPES = (
+    ("ExternalDataSourceManager", "Manager"),
+    ("ExternalDataSourceTablesManager", "TablesManager"),
+    ("ExternalDataSourceCubesManager", "CubesManager"),
+)
+EXTERNAL_TABLE_TYPES = (
+    ("ExternalDataSourceTableRef", "Ref"),
+    ("ExternalDataSourceTableObject", "Object"),
+    ("ExternalDataSourceTableManager", "Manager"),
+    ("ExternalDataSourceTableList", "List"),
+    ("ExternalDataSourceTableRecord", "Record"),
+    ("ExternalDataSourceTableRecordSet", "RecordSet"),
+    ("ExternalDataSourceTableRecordKey", "RecordKey"),
+    ("ExternalDataSourceTableRecordManager", "RecordManager"),
+)
+EXTERNAL_CUBE_TYPES = (
+    ("ExternalDataSourceCubeManager", "Manager"),
+    ("ExternalDataSourceCubeList", "List"),
+    ("ExternalDataSourceCubeRecord", "Record"),
+    ("ExternalDataSourceCubeRecordSet", "RecordSet"),
+    ("ExternalDataSourceCubeRecordKey", "RecordKey"),
+    ("ExternalDataSourceCubeRecordManager", "RecordManager"),
+    ("ExternalDataSourceCubeDimensionsTablesManager", "DimensionTables"),
+)
+EXTERNAL_DIMENSION_TABLE_TYPES = (
+    ("ExternalDataSourceCubeDimensionTableRef", "Ref"),
+    ("ExternalDataSourceCubeDimensionTableObject", "Object"),
+    ("ExternalDataSourceCubeDimensionTableManager", "Manager"),
+    ("ExternalDataSourceCubeDimensionTableList", "List"),
+)
+HAND_WRITTEN_HEAD = (
+    '<?xml version="1.0" encoding="UTF-8"?>\r\n'
+    '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" '
+    'xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" '
+    'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">\r\n'
+)
+
+
+def hand_written_uuid(*parts: str) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "unica-all-kinds-hand-written|" + "|".join(parts)))
+
+
+def xml_line(depth: int, text: str) -> str:
+    return "\t" * depth + text + "\r\n"
+
+
+def generated_types(owner: str, pairs: Sequence[tuple], depth: int) -> str:
+    text = xml_line(depth, "<InternalInfo>")
+    for prefix, category in pairs:
+        text += xml_line(depth + 1, f'<xr:GeneratedType name="{prefix}.{owner}" category="{category}">')
+        text += xml_line(depth + 2, f"<xr:TypeId>{hand_written_uuid(owner, prefix, 'type')}</xr:TypeId>")
+        text += xml_line(depth + 2, f"<xr:ValueId>{hand_written_uuid(owner, prefix, 'value')}</xr:ValueId>")
+        text += xml_line(depth + 1, "</xr:GeneratedType>")
+    return text + xml_line(depth, "</InternalInfo>")
+
+
+def named_properties(depth: int, name: str, extra: Sequence[str] = ()) -> str:
+    text = xml_line(depth, "<Properties>") + xml_line(depth + 1, f"<Name>{name}</Name>")
+    text += xml_line(depth + 1, "<Synonym/>") + xml_line(depth + 1, "<Comment/>")
+    for item in extra:
+        text += xml_line(depth + 1, item)
+    return text + xml_line(depth, "</Properties>")
+
+
+def inline_child(depth: int, tag: str, owner: str, name: str, properties: Sequence[str]) -> str:
+    """A field, dimension or resource: inline in its owner's file."""
+    return (xml_line(depth, f'<{tag} uuid="{hand_written_uuid(owner, name)}">')
+            + named_properties(depth + 1, name, properties)
+            + xml_line(depth, f"</{tag}>"))
+
+
+# A cube dimension has no column name of its own and refers to a dimension
+# table: with a primitive type or none the import refuses it, "Не указан тип
+# измерения".
+DIMENSION_TYPE = (
+    '<Type><v8:Type xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config">'
+    "cfg:ExternalDataSourceCubeDimensionTableRef.AllKindsExternalSource.Sales.Products"
+    "</v8:Type></Type>"
+)
+
+
+def child_objects(entries: Sequence[str], depth: int) -> str:
+    return xml_line(depth, "<ChildObjects>") + "".join(entries) + xml_line(depth, "</ChildObjects>")
+
+
+def write_external_object(directory: Path, folder: str, tag: str, owner: str, name: str,
+                          types: Sequence[tuple], properties: Sequence[str], children: str,
+                          modules: Sequence[str]) -> Path:
+    """One table, cube or dimension table of an external source.
+
+    Each of them is a file of its own under the folder of its kind next to the
+    owner's descriptor; inline, the import crashes with "bad allocation". Its
+    modules lie in ``<folder>/<name>/Ext/``.
+    """
+    identity = f"{owner}.{name}"
+    body = (HAND_WRITTEN_HEAD + xml_line(1, f'<{tag} uuid="{hand_written_uuid(identity)}">')
+            + (generated_types(identity, types, 2) if types else "")
+            + named_properties(2, name, properties) + children
+            + xml_line(1, f"</{tag}>") + "</MetaDataObject>\r\n")
+    target = directory / folder
+    target.mkdir(parents=True, exist_ok=True)
+    (target / f"{name}.xml").write_text(body, encoding="utf-8-sig", newline="")
+    if modules:
+        ext = target / name / "Ext"
+        ext.mkdir(parents=True)
+        for module in modules:
+            (ext / f"{module}.bsl").write_text("\r\n", encoding="utf-8-sig", newline="")
+    return target / name
+
+
+def write_external_source_children(directory: Path, name: str) -> str:
+    """Table, cube with a dimension table, and function of the external source.
+
+    Returns the source's ``ChildObjects``: it lists them by name.
+    """
+    table = f"{name}.Items"
+    write_external_object(
+        directory, "Tables", "Table", name, "Items", EXTERNAL_TABLE_TYPES,
+        ["<TableDataType>NonobjectData</TableDataType>", "<NameInDataSource>items</NameInDataSource>"],
+        child_objects([inline_child(3, "Field", table, "Code", ["<NameInDataSource>code</NameInDataSource>"])], 2),
+        ["ObjectModule", "ManagerModule", "RecordSetModule"],
+    )
+    cube = f"{name}.Sales"
+    cube_dir = write_external_object(
+        directory, "Cubes", "Cube", name, "Sales", EXTERNAL_CUBE_TYPES,
+        ["<NameInDataSource>sales</NameInDataSource>"],
+        child_objects([
+            inline_child(3, "Dimension", cube, "Product", [DIMENSION_TYPE]),
+            inline_child(3, "Resource", cube, "Amount", ["<NameInDataSource>amount</NameInDataSource>"]),
+            xml_line(3, "<DimensionTable>Products</DimensionTable>"),
+        ], 2),
+        ["ManagerModule", "RecordSetModule"],
+    )
+    write_external_object(
+        cube_dir, "DimensionTables", "DimensionTable", cube, "Products", EXTERNAL_DIMENSION_TABLE_TYPES,
+        ["<NameInDataSource>products</NameInDataSource>"],
+        child_objects([inline_child(3, "Field", f"{cube}.Products", "Code", ["<NameInDataSource>code</NameInDataSource>"])], 2),
+        ["ObjectModule", "ManagerModule"],
+    )
+    # A function, unlike a table or a cube, lies inline in the source's file:
+    # named only, it stops the import with an XDTO error on Function. It has
+    # no ChildObjects there: with them the import expects the end of Function.
+    function = f"{name}.Total"
+    function_xml = (xml_line(3, f'<Function uuid="{hand_written_uuid(function)}">')
+                    + named_properties(4, "Total")
+                    + xml_line(3, "</Function>"))
+    return child_objects([
+        xml_line(3, "<Table>Items</Table>"),
+        xml_line(3, "<Cube>Sales</Cube>"),
+        function_xml,
+    ], 2)
+
+
+def write_hand_written(out: Path, kind: str, folder: str, name: str) -> None:
+    """One hand-written object; see ``HAND_WRITTEN_KINDS``."""
+    directory = out / folder
+    directory.mkdir(exist_ok=True)
+    internal, children = "", ""
+    if kind == "ExternalDataSource":
+        internal = generated_types(name, EXTERNAL_SOURCE_TYPES, 2)
+        children = write_external_source_children(directory / name, name)
+    else:
+        module = directory / name / "Ext"
+        module.mkdir(parents=True)
+        (module / "Module.bsl").write_text("\r\n", encoding="utf-8-sig", newline="")
+    descriptor = (HAND_WRITTEN_HEAD + xml_line(1, f'<{kind} uuid="{hand_written_uuid(kind, name)}">')
+                  + internal + named_properties(2, name) + children
+                  + xml_line(1, f"</{kind}>") + "</MetaDataObject>\r\n")
+    (directory / f"{name}.xml").write_text(descriptor, encoding="utf-8-sig", newline="")
+    register(out / "Configuration.xml", kind, name)
+
+
 def build(out: Path) -> List[str]:
     if out.exists():
         raise SystemExit(f"{out} exists; pass a new directory")
@@ -329,6 +519,16 @@ def build(out: Path) -> List[str]:
     for source in SOURCES:
         name = add(out, source)
         report.append(f"{source.kind}.{name}: {source.path}")
+    sequence_ext = out / "Sequences" / "Probe" / "Ext"
+    sequence_ext.mkdir(parents=True, exist_ok=True)
+    (sequence_ext / "RecordSetModule.bsl").write_text(
+        "Procedure UnicaSequenceRoundTripProbe() Export\r\nEndProcedure\r\n",
+        encoding="utf-8-sig",
+        newline="",
+    )
+    for kind, folder, name in HAND_WRITTEN_KINDS:
+        write_hand_written(out, kind, folder, name)
+        report.append(f"{kind}.{name}: hand-written")
     for repair in REPAIRS:
         report.append(f"repair ({repair.apply(out)}): {repair.why}")
     return report
@@ -342,6 +542,8 @@ def main(argv: Sequence[str]) -> int:
     if args.list:
         for source in SOURCES:
             print(f"{source.kind}: {source.path}")
+        for kind, _, _ in HAND_WRITTEN_KINDS:
+            print(f"{kind}: hand-written")
         for repair in REPAIRS:
             print(f"repair: {repair.why}")
         return 0

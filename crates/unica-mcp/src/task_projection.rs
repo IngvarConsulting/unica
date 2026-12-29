@@ -67,7 +67,7 @@ impl Write for ProjectionSizeWriter {
     }
 }
 
-fn ensure_projection_bounded(value: &impl Serialize) -> Result<(), TaskProjectionError> {
+pub(crate) fn ensure_projection_bounded(value: &impl Serialize) -> Result<(), TaskProjectionError> {
     let mut writer = ProjectionSizeWriter {
         bytes: 0,
         too_large: false,
@@ -104,6 +104,11 @@ pub fn call_tool_result(
     if public_result.source_text_read_hint.is_some() {
         public_result.to_mut().source_text_read_hint = None;
     }
+    // The choice is asked by the door before projection, if at all; the
+    // refusal it came with is the public answer.
+    if public_result.human_choice.is_some() {
+        public_result.to_mut().human_choice = None;
+    }
     let result = public_result.as_ref();
     match canonical_result_size(result) {
         Ok(_) => {}
@@ -138,6 +143,29 @@ pub fn call_tool_result(
         }
     }
     ensure_projection_bounded(&projected)?;
+    Ok(projected)
+}
+
+pub fn compatibility_task_result(
+    result: &DomainResult,
+    budget: ResponseBudget,
+) -> Result<CallToolResult, TaskProjectionError> {
+    let mut projected = call_tool_result(result, budget)?;
+    if result.ok && projected.content.is_empty() {
+        let task = result.data.as_ref().and_then(|data| data.get("task"));
+        let text = match task {
+            Some(task) => match (task["taskId"].as_str(), task["status"].as_str()) {
+                (Some(id), Some("queued" | "working")) => {
+                    let args = serde_json::json!({"taskId": id});
+                    format!("Task is still working. Call unica.task.result with {args}.")
+                }
+                _ => result.summary.chars().take(512).collect(),
+            },
+            None => result.summary.chars().take(512).collect(),
+        };
+        projected.content.push(ContentBlock::text(text));
+        ensure_projection_bounded(&projected)?;
+    }
     Ok(projected)
 }
 
@@ -217,7 +245,10 @@ fn task_v5(snapshot: &V5DaemonTaskSnapshot) -> Result<Task, TaskProjectionError>
     )
     .with_ttl_ms(snapshot.ttl_ms())
     .with_poll_interval_ms(snapshot.poll_interval_ms());
-    if snapshot.cancel_requested() {
+    if snapshot.awaits_interrupted_work() {
+        projected = projected
+            .with_status_message(crate::application::v13::task_tools::CANCEL_WAITS_FOR_AGENT);
+    } else if snapshot.cancel_requested() {
         projected = projected.with_status_message(
             "Cancellation was requested; check task status and result for the actual outcome",
         );
@@ -316,6 +347,8 @@ mod tests {
             poll_interval_ms: 250,
             version: 2,
             cancel_requested: false,
+            awaits_interrupted_work: false,
+            progress: None,
         }
     }
 
@@ -383,6 +416,74 @@ mod tests {
         );
     }
 
+    /// While the cancel of a working Task waits for the answer of an
+    /// interrupted runner, `statusMessage` says so and that a repeated cancel
+    /// stops the wait. The wire omits the live flag when it is off.
+    /// rule: CTR.WIRE.NATIVE-TASK-PROJECTION
+    #[test]
+    fn a_cancel_that_waits_for_the_agent_says_so_in_the_status() {
+        let mut waiting = v5_working();
+        let V5DaemonTaskSnapshot::Working {
+            cancel_requested,
+            awaits_interrupted_work,
+            ..
+        } = &mut waiting
+        else {
+            unreachable!()
+        };
+        *cancel_requested = true;
+        *awaits_interrupted_work = true;
+        let detailed = super::detailed_task_v5(&waiting, ResponseBudget::default()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&detailed).unwrap()["statusMessage"],
+            "cancelling: the Designer agent is finishing its current request; cancel again to stop waiting"
+        );
+        let wire = serde_json::to_value(&waiting).unwrap();
+        assert_eq!(wire["awaitsInterruptedWork"], true);
+        assert_eq!(
+            serde_json::from_value::<V5DaemonTaskSnapshot>(wire).unwrap(),
+            waiting
+        );
+
+        let working = v5_working();
+        let quiet = serde_json::to_value(&working).unwrap();
+        assert!(quiet.get("awaitsInterruptedWork").is_none(), "{quiet}");
+        assert_eq!(
+            serde_json::from_value::<V5DaemonTaskSnapshot>(quiet).unwrap(),
+            working
+        );
+    }
+
+    /// The question a refusal offers a person is asked by the door, if at
+    /// all; the public projection is the refusal without it.
+    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    #[test]
+    fn the_public_projection_carries_no_human_choice() {
+        let mut refusal = DomainResult::canonical_rejection(
+            None,
+            unica_refusal::RefusalCode::InvalidState,
+            "push loaded nothing",
+        );
+        let plain = super::call_tool_result(&refusal, ResponseBudget::default()).unwrap();
+        refusal.human_choice = Some(Box::new(
+            unica_execution_contract::invocation::HumanChoice {
+                code: String::new(),
+                data: None,
+                question: "What should be done with the infobase?".into(),
+                options: Vec::new(),
+                cancel_description: None,
+                proceeds_unasked: false,
+            },
+        ));
+
+        let projected = super::call_tool_result(&refusal, ResponseBudget::default()).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&projected).unwrap(),
+            serde_json::to_value(&plain).unwrap()
+        );
+    }
+
     /// rule: CTR.WIRE.NATIVE-TASK-PROJECTION
     #[test]
     fn v5_completed_task_embeds_the_exact_direct_call_result() {
@@ -404,6 +505,7 @@ mod tests {
             page: None,
             source_text: None,
             source_text_read_hint: None,
+            human_choice: None,
         };
         let direct = match super::project_direct_terminal(
             &unica_execution::receipt_ledger::ReceiptTerminalOutcome::Completed {
@@ -418,6 +520,7 @@ mod tests {
         };
         let (task_id, invocation_id, receipt_key_digest) = v5_common();
         let completed = V5DaemonTaskSnapshot::Completed {
+            choice_request: None,
             task_id,
             invocation_id,
             receipt_key_digest,
@@ -576,6 +679,7 @@ mod tests {
             let maximum_timestamp =
                 chrono::DateTime::<chrono::Utc>::MAX_UTC.timestamp_millis() as u64;
             let snapshot = V5DaemonTaskSnapshot::Completed {
+                choice_request: None,
                 task_id,
                 invocation_id,
                 receipt_key_digest,
@@ -682,6 +786,7 @@ mod tests {
         let canonical_before = serde_json::to_vec(&result).unwrap();
         let (task_id, invocation_id, receipt_key_digest) = v5_common();
         let completed = V5DaemonTaskSnapshot::Completed {
+            choice_request: None,
             task_id,
             invocation_id,
             receipt_key_digest,
@@ -811,6 +916,7 @@ mod tests {
         // Завершённое задание встраивает тот же ответ.
         let (task_id, invocation_id, receipt_key_digest) = v5_common();
         let completed = V5DaemonTaskSnapshot::Completed {
+            choice_request: None,
             task_id,
             invocation_id,
             receipt_key_digest,

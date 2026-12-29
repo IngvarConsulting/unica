@@ -120,6 +120,62 @@ impl LineIndex {
         }
     }
 
+    /// Encode sorted, non-overlapping parser spans, splitting them at line breaks.
+    pub(crate) fn encode_semantic_tokens(
+        &self,
+        text: &str,
+        tokens: Vec<crate::SemanticToken>,
+    ) -> Vec<u32> {
+        let mut data = Vec::with_capacity(tokens.len() * 5);
+        let mut line = 0;
+        let mut scanned = 0;
+        let mut column = 0;
+        let mut previous = Utf16Position {
+            line: 0,
+            character: 0,
+        };
+        for token in tokens {
+            while let Some((start, end)) = self.line_bytes(text, line) {
+                if start >= token.range.end {
+                    break;
+                }
+                let from = start.max(token.range.start);
+                let to = end.min(token.range.end);
+                if from < to {
+                    column += text[scanned..from].encode_utf16().count() as u32;
+                    let length = text[from..to].encode_utf16().count() as u32;
+                    let current_line = line as u32;
+                    let delta_line = current_line - previous.line;
+                    let delta_column = if delta_line == 0 {
+                        column - previous.character
+                    } else {
+                        column
+                    };
+                    data.extend([
+                        delta_line,
+                        delta_column,
+                        length,
+                        token.kind as u32,
+                        u32::from(token.declaration),
+                    ]);
+                    previous = Utf16Position {
+                        line: current_line,
+                        character: column,
+                    };
+                    column += length;
+                    scanned = to;
+                }
+                if token.range.end <= end || line + 1 == self.starts.len() {
+                    break;
+                }
+                line += 1;
+                scanned = self.starts[line];
+                column = 0;
+            }
+        }
+        data
+    }
+
     /// The LSP position of a zero-based line and a column counted in
     /// Unicode scalar values. A column past the line names its end; a line
     /// past the text names the end of the text.

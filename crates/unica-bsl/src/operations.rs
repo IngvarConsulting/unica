@@ -45,7 +45,10 @@ impl unica_operations::FamilyOperation for CodeOperation {
         self,
         site: &unica_source_contract::context::OperationSite<'_>,
     ) -> Option<unica_operation_contract::OperationContract> {
-        Some(self.contract(Some(site.at())))
+        Some(self.contextual_contract(
+            Some(site.at()),
+            site.source().kind() == unica_source_contract::SourceSetKind::Extension,
+        ))
     }
     type Observation = ();
     fn family(self) -> unica_operations::OperationFamily {
@@ -62,6 +65,12 @@ impl unica_operations::FamilyOperation for CodeOperation {
     }
     fn matches(self, site: &unica_source_contract::context::OperationSite<'_>) -> bool {
         self.applicability().matches(site)
+    }
+    fn accepts_source(self, source: unica_source_contract::context::SourceSetTraits) -> bool {
+        source.is_writable()
+            || (source.kind().is_external()
+                && source.exact_writable_profile()
+                    == Some(unica_source_contract::format_identity::INITIAL_DESIGNER_PROFILE))
     }
     fn content_resource(self) -> Option<&'static str> {
         Some("Form.xml")

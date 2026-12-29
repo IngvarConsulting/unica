@@ -159,7 +159,7 @@ fn first_body_chunk(result: &DomainResult, budget: usize) -> Option<Value> {
         .ok()?
         .without_line_range();
     let node = result.data.as_ref()?.as_object()?;
-    let revision = result.rev.clone();
+    let revision = result.rev.clone().or_else(|| Some("0".repeat(64)));
     let preview = |count: usize| -> Option<DomainResult> {
         let end = prefix
             .split_inclusive('\n')
@@ -275,6 +275,22 @@ pub fn apply_response_budget(
     budget: usize,
     max_supported_body_response_bytes: usize,
 ) -> Cow<'_, DomainResult> {
+    // Count the escaped structured payload and withhold the entire preview.
+    if result.ok
+        && result.data.as_ref().is_some_and(|data| {
+            data["kind"] == "ChangeControl"
+                || data.get("control").is_some_and(|c| c.get("body").is_some())
+        })
+    {
+        let size = serde_json::to_vec(result).map_or(usize::MAX, |b| b.len());
+        if !text_fits(size as u64, budget.min(max_supported_body_response_bytes)) {
+            return Cow::Owned(DomainResult::canonical_rejection(
+                result.at.clone(),
+                RefusalCode::ResultTooLarge,
+                "controlled method exceeds the client response budget",
+            ));
+        }
+    }
     if let (true, Some(text)) = (result.ok, result.source_text.as_deref()) {
         if !body_fits(result, budget) {
             return Cow::Owned(body_budget_refusal(
@@ -382,6 +398,11 @@ pub fn fit_refusal_diagnostics(result: &DomainResult, budget: usize) -> Cow<'_, 
 }
 
 /// Текст этого размера вместе с запасом на конверт помещается в бюджет.
+/// Account for the same response envelope before allocating a page cursor.
+pub fn structured_text_capacity(budget: usize) -> usize {
+    budget.saturating_sub(ENVELOPE_RESERVE_BYTES)
+}
+
 fn text_fits(bytes: u64, budget: usize) -> bool {
     bytes.saturating_add(ENVELOPE_RESERVE_BYTES as u64) <= budget as u64
 }
@@ -389,6 +410,21 @@ fn text_fits(bytes: u64, budget: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// rule: INV.WIRE.SOURCE-TEXT-RESPONSE-BUDGET
+    #[test]
+    fn control_budget_includes_escaped_payload_and_hides_preview_token() {
+        let text = "\\\"".repeat(4000);
+        for data in [
+            json!({"kind":"ChangeControl","props":{"original":text}}),
+            json!({"mode":"preview","control":{"body":text},"executionToken":"private"}),
+        ] {
+            let mut result = DomainResult::success("preview");
+            result.data = Some(data);
+            let small = apply_response_budget(&result, 16384, 65536);
+            assert!(!small.ok && small.data.is_none());
+            assert!(apply_response_budget(&result, 65536, 65536).ok);
+        }
+    }
 
     /// A refusal names every cause that fits the client's budget;
     /// past it, the answer names how many there are and how many it shows,

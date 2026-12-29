@@ -32,38 +32,38 @@
   "tools": [
     {
       "name": "bsl-analyzer",
-      "version": "0.2.86",
+      "version": "0.4.8",
       "repository": "https://github.com/itrous/bsl-analyzer",
-      "sourceTag": "v0.2.86",
-      "sourceCommit": "53d8765288adf3b9277b7a4112dba167e51690b7",
+      "sourceTag": "v0.4.8",
+      "sourceCommit": "40f82ed6c16415f89833cc5a2b88c1295641feb0",
       "assetRepository": "https://github.com/IngvarConsulting/unica-toolchain",
-      "assetTag": "bsl-analyzer-v0.2.86-build.1",
-      "license": "LGPL-3.0-or-later",
+      "assetTag": "bsl-analyzer-v0.4.8-build.1",
+      "license": "MIT",
       "assetStrategy": "direct-release-asset",
       "binaryName": "bsl-analyzer",
       "assets": {
         "darwin-arm64": {
           "assetName": "bsl-analyzer-darwin-arm64",
-          "sha256": "dcca384a1f97761f017933235156a57696936f23992690cd0b92ab83a6e5de29"
+          "sha256": "ab1ece39069182ea9811a2a18e15fa8a8e9df73a76c6fef001b453b012cc84d7"
         },
         "linux-x64": {
           "assetName": "bsl-analyzer-linux-x64",
-          "sha256": "e0131a2c5f281e3ad1c5d5167fe67edad48e245a7a1e41e7efb9054b500335e6"
+          "sha256": "8a917cd4be31dc28f74e9caf436f76b9b42de5969d20c825adb74838010d4c16"
         },
         "win-x64": {
           "assetName": "bsl-analyzer-win-x64.exe",
-          "sha256": "3736453d18dd7ea12634b6a78839eed1fd3a8d821819b752b39f51afd91869d9"
+          "sha256": "d8fed58807675d294605396bbca7a6b55a1de48d4b7440e1d592b2e96d0775ba"
         }
       }
     },
     {
       "name": "v8-runner",
-      "version": "0.15.3",
+      "version": "0.19.14",
       "repository": "https://github.com/IngvarConsulting/v8-runner-rust",
-      "sourceTag": "v0.15.3",
-      "sourceCommit": "319db061eb89123030c606cb93cfebcb6f0961e7",
+      "sourceTag": "v0.19.14",
+      "sourceCommit": "5a401dcfef695099d41097e666d470e04273f37a",
       "assetRepository": "https://github.com/IngvarConsulting/v8-runner-rust",
-      "assetTag": "v0.15.3",
+      "assetTag": "v0.19.14",
       "license": "AGPL-3.0-only",
       "assetStrategy": "upstream-archive-release-asset",
       "binaryName": "v8-runner",
@@ -71,26 +71,26 @@
         "darwin-arm64": {
           "assetName": "v8-runner-macos-aarch64.tar.gz",
           "archiveBinary": "v8-runner-macos-aarch64/v8-runner",
-          "sha256": "b03b11c5eea74b3e1cd3c049d5373491098a0de694c4635729cb6a8089b2ddcb",
-          "size": 4668908
+          "sha256": "2fbb139c1a5ee40cdd7404453630e080ab7cceacc6fddc93a0e669d214872905",
+          "size": 5629379
         },
         "linux-x64": {
           "assetName": "v8-runner-linux-x86_64-musl.tar.gz",
           "archiveBinary": "v8-runner-linux-x86_64-musl/v8-runner",
-          "sha256": "04d108ac2728dd8924506388edacd2eae5d0da0dfd5e1b26e14eecf4f231ba43",
-          "size": 5278035
+          "sha256": "80099cb84fee21860500c2c1917ff823a50b4b25c90a1601baca5204a40145c4",
+          "size": 6443143
         },
         "win-x64": {
           "assetName": "v8-runner-windows-x86_64.zip",
           "archiveBinary": "v8-runner-windows-x86_64/v8-runner.exe",
-          "sha256": "87965362804559b7e02c7478c1da9916b687c10736abb1f964436d554f7f8be1",
-          "size": 4183368
+          "sha256": "403f66103c986fd010bd2834dc4e34f8041e769e685c29071b8a5e260e53a5ea",
+          "size": 5114770
         }
       }
     },
     {
       "name": "unica",
-      "version": "0.15.0-rc.1",
+      "version": "0.18.0",
       "repository": "https://github.com/IngvarConsulting/unica",
       "sourceTag": "workspace",
       "sourceCommit": "workspace",

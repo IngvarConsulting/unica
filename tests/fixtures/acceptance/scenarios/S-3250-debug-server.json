@@ -1,0 +1,88 @@
+{
+  "id": "S-3250-debug-server",
+  "issue": 3250,
+  "area": "Отладка",
+  "task": "Подготовить отладку файловой ИБ, повторно использовать сервер и освободить только свою аренду",
+  "workspace": "tests/fixtures/acceptance/workspace-xdto-rename",
+  "profile": "research-dbgs",
+  "driver": "native-windows-dbgs",
+  "wire": [
+    {
+      "tool": "unica.run",
+      "args": {},
+      "expect": [
+        "ok"
+      ]
+    },
+    {
+      "tool": "unica.run",
+      "args": {
+        "op": "debug-server.start",
+        "args": {
+          "ownerPid": "$dbgsOwnerPid"
+        },
+        "dryRun": true
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/contractVersion",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/action",
+          "eq": "planned"
+        },
+        {
+          "pointer": "/data/url",
+          "absent": true
+        },
+        {
+          "pointer": "/data/release",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.run",
+      "args": {
+        "op": "debug-server.start",
+        "args": {
+          "ownerPid": "$dbgsOwnerPid"
+        },
+        "dryRun": false
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/contractVersion",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/action",
+          "eq": "prepared"
+        },
+        {
+          "pointer": "/data/scope",
+          "eq": "clientAndServer"
+        },
+        {
+          "pointer": "/data/owner",
+          "eq": "runner"
+        },
+        {
+          "pointer": "/data/infoBaseAlias",
+          "eq": "DefAlias"
+        },
+        {
+          "pointer": "/data/release/op",
+          "eq": "debug-server.stop"
+        }
+      ]
+    }
+  ]
+}

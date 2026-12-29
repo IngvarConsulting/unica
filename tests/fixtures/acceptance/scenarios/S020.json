@@ -1,6 +1,6 @@
 {
   "area": "Навигация и чтение",
-  "task": "Пролистать реквизиты справочника страницей в три элемента",
+  "task": "Прочитать первые три реквизита и запросить следующую страницу",
   "wire": [
     {
       "tool": "unica.view",
@@ -10,6 +10,50 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Attribute"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 7
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Валюты.Attribute.ЗагружаетсяИзИнтернета"
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "limit"
+        }
+      ],
+      "captures": {
+        "nextPage": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Валюты.Attribute",
+        "limit": 3,
+        "cursor": "$capture.nextPage"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/offset",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 7
+        }
       ]
     }
   ],

@@ -247,7 +247,7 @@ pub(crate) fn remove(xml: &str, name: &str) -> Result<String> {
     }
     check_references(root, attributes, attribute, name)?;
     let mut result = xml.to_string();
-    result.replace_range(attribute.range(), "");
+    result.replace_range(super::xml_element_line_range(xml, attribute.range()), "");
     Ok(result)
 }
 
@@ -286,7 +286,7 @@ mod tests {
                 let xml = format!("{bom}{OPEN}{eol}\t<Attributes>{eol}\t\t{target}{eol}\t\t{}{eol}\t</Attributes>{eol}</Form>",attr("UnusedExtra","3",""));
                 assert_eq!(
                     remove(&xml, "Unused").unwrap(),
-                    xml.replacen(&target, "", 1)
+                    xml.replacen(&format!("\t\t{target}{eol}"), "", 1)
                 );
             }
         }

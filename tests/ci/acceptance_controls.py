@@ -158,6 +158,15 @@ def xml_root(raw):
     return ET.fromstring(text)
 
 
+def validate_xml_select(select):
+    if not isinstance(select, str) or not select:
+        raise ValueError("XML select must be nonempty")
+    try:
+        ET.Element("root").findall(select)
+    except (SyntaxError, TypeError, KeyError) as error:
+        raise ValueError("invalid XML select") from error
+
+
 def file_value(workspace, descriptor):
     if descriptor["kind"] == "exists":
         return observation_path(workspace, descriptor["path"]).exists()
@@ -169,6 +178,40 @@ def file_value(workspace, descriptor):
         # Element order across kinds, which text alone cannot show (#1385).
         return [node.tag.rpartition("}")[2] for node in nodes]
     return ["".join(node.itertext()) for node in nodes]
+
+
+def is_reference(operand):
+    return isinstance(operand, dict) and set(operand) == {"$reference"}
+
+
+def validate_reference(assertion, operand):
+    """`{"$reference": {"path", "select"}}` reads the same kind of value from
+    the reference export of the run's format."""
+    descriptor = operand["$reference"]
+    if assertion.get("kind") not in {"xml", "xmlTags"} or operator(assertion) not in {"eq", "notEq", "sameItems"}:
+        raise ValueError("a reference operand needs an xml or xmlTags eq, notEq or sameItems")
+    if not isinstance(descriptor, dict) or set(descriptor) != {"path", "select"}:
+        raise ValueError("a reference names exactly its path and select")
+    relative_file(descriptor["path"])
+    if not isinstance(descriptor["select"], str) or not descriptor["select"]:
+        raise ValueError("reference select must be nonempty")
+    ET.Element("root").findall(descriptor["select"])
+
+
+def resolve_reference(assertion, context):
+    """The assertion with a reference operand replaced by its value."""
+    op = operator(assertion)
+    operand = assertion[op]
+    if not is_reference(operand):
+        return assertion
+    validate_reference(assertion, operand)
+    if not context.get("reference"):
+        raise ValueError("a reference operand needs a run in a declared format")
+    descriptor = {**operand["$reference"], "kind": assertion["kind"]}
+    value = file_value(context["reference"], descriptor)
+    if not value:
+        raise ValueError(f"reference {descriptor['path']!r} selects nothing")
+    return {**assertion, op: value}
 
 
 def operator(assertion):
@@ -283,16 +326,13 @@ def validate_controls(step, declared=None):
                 elif kind in {"xml", "xmlTags"}:
                     if set(assertion) != {"path", "kind", "select", op} or op in {"absent", "noneMatches"}:
                         raise ValueError("unknown XML assertion field or operator")
-                    if not isinstance(assertion["select"], str) or not assertion["select"]:
-                        raise ValueError("XML select must be nonempty")
-                    try:
-                        ET.Element("root").findall(assertion["select"])
-                    except (SyntaxError, TypeError, KeyError) as error:
-                        raise ValueError("invalid XML select") from error
+                    validate_xml_select(assertion["select"])
                 else:
                     raise ValueError("unknown file observation kind")
                 expected = assertion[op]
-                if not (isinstance(expected, str) and expected.startswith("$capture.")):
+                if is_reference(expected):
+                    validate_reference(assertion, expected)
+                elif not (isinstance(expected, str) and expected.startswith("$capture.")):
                     validate_file_operand(assertion, expected)
     captures = step.get("captures", {})
     if not isinstance(captures, dict):
@@ -306,6 +346,9 @@ def validate_controls(step, declared=None):
             pointer_tokens(descriptor["pointer"])
         elif set(descriptor) == {"file", "kind"} and descriptor["kind"] == "sha256":
             relative_file(descriptor["file"])
+        elif set(descriptor) == {"file", "kind", "select"} and descriptor["kind"] == "xml":
+            relative_file(descriptor["file"])
+            validate_xml_select(descriptor["select"])
         else:
             raise ValueError("unknown capture descriptor")
     if "knownGap" in step:
@@ -327,7 +370,7 @@ def capture_values(step, structured, workspace, context):
             raise ValueError(f"capture {name!r} was already set")
         value = (pointer_value(structured, descriptor["pointer"]) if "pointer" in descriptor
                  else file_value(workspace, descriptor))
-        if value is MISSING:
+        if value is MISSING or (descriptor.get("kind") == "xml" and not value):
             raise ValueError(f"capture {name!r} points at missing data")
         captured[name] = value
     return captured
@@ -366,6 +409,7 @@ def content_mismatches(step, structured, actual, note, workspace=None, context=N
             failures.append(f"JSON {assertion.get('pointer')!r}: {error}")
     for assertion in step.get("fileAssertions", []):
         try:
+            assertion = resolve_reference(assertion, context)
             validate_file_operand(assertion, substitute_capture(assertion[operator(assertion)], context))
             assert_value(file_value(workspace, assertion), assertion, context)
         except (ValueError, OSError, KeyError, TypeError, SyntaxError, ET.ParseError) as error:

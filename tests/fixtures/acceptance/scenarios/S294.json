@@ -1,13 +1,23 @@
 {
   "id": "S294",
   "area": "Рабочее пространство",
-  "task": "Посмотреть готовность рабочего пространства без адреса — наборы, готовность источников и репозитория, проверки",
+  "task": "Проверить выбор основного набора исходников при открытии проекта с параметрами клиента по умолчанию",
   "wire": [
     {
       "tool": "unica.view",
       "args": {},
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effectiveSourceSet",
+          "eq": "main"
+        },
+        {
+          "pointer": "/data/config/state",
+          "eq": "configured"
+        }
       ]
     },
     {
@@ -16,6 +26,16 @@
       "form": true,
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/effectiveSourceSet",
+          "eq": "main"
+        },
+        {
+          "pointer": "/data/config/state",
+          "eq": "configured"
+        }
       ]
     }
   ]

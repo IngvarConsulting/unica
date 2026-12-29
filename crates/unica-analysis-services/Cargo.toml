@@ -10,6 +10,7 @@ default = []
 test-support = ["unica-workspace/test-support", "unica-process/test-support"]
 
 [dependencies]
+unica-bootstrap = { path = "../unica-bootstrap" }
 unica-workspace = { path = "../unica-workspace" }
 unica-process = { path = "../unica-process" }
 unica-work-control = { path = "../unica-work-control" }

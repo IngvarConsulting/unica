@@ -22,12 +22,16 @@ pub enum LspSymbolOperation {
 /// Вопрос о позиции в модуле одного набора исходников.
 #[derive(Debug, Clone, Copy)]
 pub struct LspSymbolRequest<'a> {
+    pub session: &'a str,
     pub source_set: &'a str,
     /// Модуль, тело которого — документ. Места ответа называют модули
     /// адресом модуля, как [`crate::ModuleDocument::module`].
     pub module: &'a crate::ModuleDocument,
     /// Открытый буфер сессии; `None` — модуль читается сохранённым.
     pub buffer: Option<&'a str>,
+    /// Открытые тексты остальных модулей пространства при поиске ссылок.
+    pub buffers: &'a [(String, String)],
+    pub include_declaration: bool,
     pub position: SymbolPosition,
     pub operation: LspSymbolOperation,
 }

@@ -9,8 +9,11 @@ use unica_refusal::{RefusalCode, RefusalDetail};
 
 mod form;
 mod form_appearance;
+mod form_settings;
 mod member_properties;
 mod metadata;
+#[cfg(test)]
+pub(crate) use metadata::address_coverage as metadata_address_coverage;
 mod role;
 pub mod structured_properties;
 pub use metadata::borrowing_props;
@@ -246,12 +249,11 @@ fn project_dcs(
     if consumed == suffix.len() {
         let node = node_from_value(LogicalReader::Dcs, address, NodeKind::DataSet, dataset);
         let mut branches = known_reader_branches(LogicalReader::Dcs, address, dataset);
-        let count = payload
-            .get("parameters")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        if count > 0 {
-            branches.push(BranchRef::new(format!("{address}.Parameter"), count));
+        if let Some(parameters) = payload.get("parameters").and_then(Value::as_array) {
+            branches.push(BranchRef::new(
+                format!("{address}.Parameter"),
+                parameters.len(),
+            ));
         }
         return Ok(NodeViewData::Node(node.with_branches(branches)));
     }
@@ -520,12 +522,9 @@ fn project_mxl(
     })?;
     if suffix.len() == 1 {
         let mut node = node_from_value(LogicalReader::Mxl, address, NodeKind::Area, area);
-        let parameter_count = area
-            .get("params")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
         let mut branches = Vec::new();
-        if parameter_count > 0 {
+        if let Some(params) = area.get("params").and_then(Value::as_array) {
+            let parameter_count = params.len();
             branches.push(BranchRef::new(
                 format!("{}.Parameter", address),
                 parameter_count,
@@ -533,11 +532,7 @@ fn project_mxl(
         }
         // Счёт непустых ячеек известен и без текста, поэтому ветвь честно
         // объявляет свою длину, а текст читается только по её адресу.
-        let content_count = area
-            .get("contentCount")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        if content_count > 0 {
+        if let Some(content_count) = area.get("contentCount").and_then(Value::as_u64) {
             branches.push(BranchRef::new(
                 format!("{}.{}", address, NodeKind::Body.as_str()),
                 content_count as usize,
@@ -651,6 +646,15 @@ fn project_mxl(
     )))
 }
 
+pub(super) fn localized_display_text(value: &str) -> Option<String> {
+    let items = unica_metadata::parse_nstr(value).ok()?;
+    items
+        .iter()
+        .find(|item| item.language == "ru" && !item.content.is_empty())
+        .or_else(|| items.iter().find(|item| !item.content.is_empty()))
+        .map(|item| item.content.clone())
+}
+
 fn project_configuration(
     address: &QualifiedAddress,
     payload: &Value,
@@ -690,13 +694,29 @@ pub(super) fn project_configuration_with_counts(
         &[
             "format",
             "name",
-            "synonym",
             "version",
             "vendor",
             "extensionPurpose",
             "totalObjects",
         ],
     );
+    let mut limits = payload
+        .get("propertyLimits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    for (_, key) in unica_metadata::descriptor_operations::CONFIGURATION_LOCALIZED_PROPERTIES {
+        if let Some(value) = payload
+            .get(*key)
+            .or_else(|| payload.pointer(&format!("/properties/{key}")))
+            .filter(|value| value.is_string())
+        {
+            place_prop(&mut props, &mut limits, address, key, value, false, key);
+        }
+    }
     // `interface` идёт рядом с `homePage` не по сходству имён: оба живут
     // отдельным документом рядом с `Configuration.xml` и оба описывают корень
     // целиком. Командного интерфейса как узла у конфигурации нет — внутри
@@ -722,7 +742,17 @@ pub(super) fn project_configuration_with_counts(
         match payload.get(key) {
             Some(Value::Object(object)) => {
                 // Typed, bounded structures of the root parser travel whole.
-                props.insert(key.to_string(), Value::Object(object.clone()));
+                let mut object = object.clone();
+                if key == "properties" {
+                    object.remove("referenceTargets");
+                    object.remove("referenceLimits");
+                    for (_, key) in
+                        unica_metadata::descriptor_operations::CONFIGURATION_LOCALIZED_PROPERTIES
+                    {
+                        object.remove(*key);
+                    }
+                }
+                props.insert(key.to_string(), Value::Object(object));
             }
             Some(Value::Null) => {
                 props.insert(key.to_string(), Value::Null);
@@ -730,7 +760,49 @@ pub(super) fn project_configuration_with_counts(
             _ => {}
         }
     }
-    let branches = root_branches(address, counts);
+    for key in std::iter::once("defaultRoles").chain(
+        unica_metadata::descriptor_operations::CONFIGURATION_REFERENCE_LISTS
+            .iter()
+            .map(|property| property.names()[1]),
+    ) {
+        if let Some(references) = props
+            .get_mut("properties")
+            .and_then(|properties| properties.get_mut(key))
+            .and_then(Value::as_array_mut)
+        {
+            for item in references {
+                if let Some(reference) = item.as_str() {
+                    *item = Value::String(format!("{}:{reference}", address.source_set()));
+                }
+            }
+        }
+    }
+    if let Some(forms) = props
+        .get_mut("properties")
+        .and_then(|properties| properties.get_mut("forms"))
+        .and_then(Value::as_object_mut)
+    {
+        for form in forms.values_mut() {
+            qualify_configuration_form(form, address.source_set(), false);
+        }
+    }
+    if let Some(home_page) = props.get_mut("homePage") {
+        for column in ["left", "right"] {
+            if let Some(items) = home_page.get_mut(column).and_then(Value::as_array_mut) {
+                for item in items {
+                    if let Some(form) = item.get_mut("form") {
+                        qualify_configuration_form(form, address.source_set(), true);
+                    }
+                }
+            }
+        }
+    }
+    // Вид, которого нет в линии платформы набора, пустой ветви не получает.
+    let line = payload
+        .get("format")
+        .and_then(Value::as_str)
+        .and_then(unica_source_contract::format_identity::export_format_line);
+    let branches = root_branches(address, counts, line);
     Ok(NodeViewData::Node(
         NodeView::new(
             address.to_string(),
@@ -738,12 +810,46 @@ pub(super) fn project_configuration_with_counts(
             payload
                 .get("synonym")
                 .and_then(Value::as_str)
-                .or_else(|| payload.get("name").and_then(Value::as_str))
-                .unwrap_or("Configuration"),
+                .and_then(localized_display_text)
+                .or_else(|| {
+                    payload
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "Configuration".to_string()),
             props,
         )
-        .with_branches(branches),
+        .with_branches(branches)
+        .with_limits(limits),
     ))
+}
+
+/// Идентификаторы, записанные платформой вместо имени формы, сохраняются для apply.
+fn qualify_configuration_form(form: &mut Value, source_set: &str, allow_nested: bool) {
+    let Some(reference) = form.as_str() else {
+        return;
+    };
+    let Ok(metadata) = unica_address::source_target::MetadataAddress::parse_logical(reference)
+    else {
+        return;
+    };
+    let Ok(address) = QualifiedAddress::parse(&format!("{source_set}:{metadata}")) else {
+        return;
+    };
+    let is_form = match address.segments() {
+        [common] => common.kind() == NodeKind::CommonForm && common.name().is_some(),
+        [owner, nested] => {
+            allow_nested
+                && owner.name().is_some()
+                && nested.kind() == NodeKind::Form
+                && nested.name().is_some()
+        }
+        _ => false,
+    };
+    if is_form {
+        *form = Value::String(address.to_string());
+    }
 }
 
 /// Состояние поддержки членов коллекции: значение `props.support` члена,
@@ -754,66 +860,16 @@ pub(super) struct MemberSupport {
     pub(super) limits: Vec<String>,
 }
 
-/// Порядок групп дерева Конфигуратора 8.3.27: «Общие» (от подсистем до
-/// языков), затем константы, справочники, документы с нумераторами и
-/// последовательностями, журналы и далее до задач. Выгрузка пишет виды
-/// в другом порядке; дерево показывает этот.
-const CONFIGURATOR_ROOT_ORDER: &[NodeKind] = &[
-    NodeKind::Subsystem,
-    NodeKind::CommonModule,
-    NodeKind::SessionParameter,
-    NodeKind::Role,
-    NodeKind::CommonAttribute,
-    NodeKind::ExchangePlan,
-    NodeKind::FilterCriterion,
-    NodeKind::EventSubscription,
-    NodeKind::ScheduledJob,
-    NodeKind::Bot,
-    NodeKind::FunctionalOption,
-    NodeKind::FunctionalOptionsParameter,
-    NodeKind::DefinedType,
-    NodeKind::SettingsStorage,
-    NodeKind::CommonCommand,
-    NodeKind::CommandGroup,
-    NodeKind::CommonForm,
-    NodeKind::CommonTemplate,
-    NodeKind::CommonPicture,
-    NodeKind::XdtoPackage,
-    NodeKind::WebService,
-    NodeKind::HttpService,
-    NodeKind::WsReference,
-    NodeKind::WebSocketClient,
-    NodeKind::IntegrationService,
-    NodeKind::StyleItem,
-    NodeKind::Style,
-    NodeKind::Language,
-    NodeKind::Constant,
-    NodeKind::Catalog,
-    NodeKind::Document,
-    NodeKind::DocumentNumerator,
-    NodeKind::Sequence,
-    NodeKind::DocumentJournal,
-    NodeKind::Enum,
-    NodeKind::Report,
-    NodeKind::DataProcessor,
-    NodeKind::ChartOfCharacteristicTypes,
-    NodeKind::ChartOfAccounts,
-    NodeKind::ChartOfCalculationTypes,
-    NodeKind::InformationRegister,
-    NodeKind::AccumulationRegister,
-    NodeKind::AccountingRegister,
-    NodeKind::CalculationRegister,
-    NodeKind::BusinessProcess,
-    NodeKind::Task,
-];
-
 /// Ветви корня: каждый вид метаданных, который профиль платформы допускает
 /// в корне, в порядке дерева Конфигуратора, в том числе пустой (`count: 0`),
 /// чтобы «пусто» отличалось от «вид не поддержан» (#2153). Вид вне этого
 /// порядка идёт следом; зарегистрированный вне профиля сохраняет ветвь.
+/// Вид, который добавляет более поздняя линия, чем `line` набора, пустым
+/// не выдаётся.
 fn root_branches(
     address: &QualifiedAddress,
     mut counts: std::collections::BTreeMap<String, usize>,
+    line: Option<unica_source_contract::format_identity::PlatformLine>,
 ) -> Vec<BranchRef> {
     let source_set = address.source_set();
     // Корень внешней обработки или отчёта — опись своих владельцев: видов
@@ -830,19 +886,20 @@ fn root_branches(
     let mut branches = Vec::new();
     let remaining = NodeKind::metadata_kinds()
         .iter()
-        .filter(|kind| !CONFIGURATOR_ROOT_ORDER.contains(kind));
-    for kind in CONFIGURATOR_ROOT_ORDER.iter().chain(remaining) {
+        .filter(|kind| !NodeKind::configurator_tree_order().contains(kind));
+    for kind in NodeKind::configurator_tree_order().iter().chain(remaining) {
         let kind = kind.as_str();
         let count = counts.remove(kind).unwrap_or(0);
         let at = format!("{source_set}:{kind}");
-        let admitted = QualifiedAddress::parse(&at).is_ok_and(|branch| {
-            is_root_branch_kind(&branch)
-                && crate::infrastructure::logical_tree::route_logical_address(
-                    &branch,
-                    unica_bsl::profile::PlatformProfile::v8_3_27(),
-                )
-                .is_ok()
-        });
+        let admitted = unica_source_contract::format_identity::metadata_kind_exists(line, kind)
+            && QualifiedAddress::parse(&at).is_ok_and(|branch| {
+                is_root_branch_kind(&branch)
+                    && crate::infrastructure::logical_tree::route_logical_address(
+                        &branch,
+                        unica_bsl::profile::PlatformProfile::for_line_or_base(line),
+                    )
+                    .is_ok()
+            });
         if count > 0 || admitted {
             branches.push(BranchRef::new(at, count));
         }
@@ -856,18 +913,20 @@ fn root_branches(
 }
 
 /// Подчинённые объекты и корни внешних обработок в корне конфигурации не
-/// живут: их ветвь пустой не выдаётся.
+/// живут: их ветвь пустой не выдаётся. Вложенные виды со своим местом во
+/// владельце (таблица и куб внешнего источника) — тоже.
 fn is_root_branch_kind(branch: &QualifiedAddress) -> bool {
+    let Some(kind) = branch.segments().first().map(AddressSegment::kind) else {
+        return true;
+    };
     !matches!(
-        branch.segments().first().map(AddressSegment::kind),
-        Some(
-            NodeKind::Form
-                | NodeKind::Template
-                | NodeKind::Command
-                | NodeKind::ExternalDataProcessor
-                | NodeKind::ExternalReport
-        )
-    )
+        kind,
+        NodeKind::Form
+            | NodeKind::Template
+            | NodeKind::Command
+            | NodeKind::ExternalDataProcessor
+            | NodeKind::ExternalReport
+    ) && kind.declaration().nested.is_none()
 }
 
 pub(super) fn project_registered_metadata_branch(
@@ -891,6 +950,26 @@ pub(super) fn project_registered_metadata_branch(
     project_registered_metadata_branch_names_inner(address, kind, names, support)
 }
 
+pub(super) fn project_ordinary_interface(
+    address: &QualifiedAddress,
+    name: &str,
+    synonym: Option<String>,
+) -> NodeViewData {
+    let key = "Synonym";
+    let kind = NodeKind::OrdinaryInterface.as_str();
+    let mut props = Map::new();
+    props.insert("Name".to_owned(), json!(name));
+    let mut limits = Vec::new();
+    if let Some(synonym) = synonym {
+        if synonym.len() <= prop_limit(key) {
+            props.insert(key.to_owned(), json!(synonym));
+        } else {
+            limits.push(compact_limit(key, address, key));
+        }
+    }
+    NodeViewData::Node(NodeView::new(address.to_string(), kind, name, props).with_limits(limits))
+}
+
 pub(super) fn project_registered_metadata_branch_names(
     address: &QualifiedAddress,
     names: &[String],
@@ -909,8 +988,9 @@ pub(super) fn project_registered_metadata_branch_names(
     )
 }
 
-/// Член коллекции несёт `props.support` только в состоянии, отличном от «не на
-/// поддержке»: замок в дереве виден без чтения каждого объекта (#2158).
+/// Член коллекции несёт `support` только в состоянии, отличном от «не на
+/// поддержке»: замок в дереве виден без чтения каждого объекта (#2158, #2877).
+/// Это состояние по правилу поставщика, без учёта политики проекта.
 fn project_registered_metadata_branch_names_inner<'a>(
     address: &QualifiedAddress,
     kind: NodeKind,
@@ -919,18 +999,17 @@ fn project_registered_metadata_branch_names_inner<'a>(
 ) -> Result<NodeViewData, ViewError> {
     let items = names
         .map(|name| {
-            let props = support
-                .states
-                .remove(name)
-                .map(|state| Map::from_iter([("support".to_string(), state)]))
-                .unwrap_or_default();
-            serde_json::to_value(NodeView::new(
+            let mut item = serde_json::to_value(NodeView::new(
                 member_address(address, name),
                 kind.as_str(),
                 name,
-                props,
+                Map::new(),
             ))
-            .expect("NodeView always serializes")
+            .expect("NodeView always serializes");
+            if let Some(state) = support.states.remove(name) {
+                item["support"] = state;
+            }
+            item
         })
         .collect();
     Ok(NodeViewData::Collection(CollectionView::new(
@@ -954,9 +1033,12 @@ fn validate_reader_payload(reader: LogicalReader, payload: &Value) -> Result<(),
     })?;
     let allowed: &[&str] = match reader {
         LogicalReader::Configuration => &[
+            "propertyLimits",
             "format",
             "name",
             "synonym",
+            "caption",
+            "shortCaption",
             "version",
             "vendor",
             "extensionPurpose",
@@ -974,6 +1056,9 @@ fn validate_reader_payload(reader: LogicalReader, payload: &Value) -> Result<(),
         LogicalReader::Role => &[
             "name",
             "synonym",
+            "synonymError",
+            "comment",
+            "commentError",
             "support",
             "defaults",
             "allowed",
@@ -987,6 +1072,7 @@ fn validate_reader_payload(reader: LogicalReader, payload: &Value) -> Result<(),
             "name",
             "synonym",
             "comment",
+            "includeHelpInContents",
             "explanation",
             "picture",
             "includeInCommandInterface",
@@ -1022,6 +1108,8 @@ fn validate_reader_payload(reader: LogicalReader, payload: &Value) -> Result<(),
             "drawingCount",
         ],
         LogicalReader::Xdto => &[
+            "Synonym",
+            "synonymError",
             "Comment",
             "commentError",
             "sourceSet",
@@ -1165,13 +1253,23 @@ fn project_subsystem(
                 .map(str::to_string),
         );
         let mut branches = Vec::new();
-        if !content.is_empty() {
+        if !content.is_empty()
+            || payload
+                .get("content")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        {
             branches.push(BranchRef::new(
                 format!("{address}.{}", NodeKind::Relation.as_str()),
                 content.len(),
             ));
         }
-        if !children.is_empty() {
+        if !children.is_empty()
+            || payload
+                .get("children")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        {
             branches.push(BranchRef::new(
                 format!("{address}.{}", NodeKind::Subsystem.as_str()),
                 children.len(),
@@ -1346,16 +1444,33 @@ fn project_subsystem_interface(
     let subsystems = interface_listed(interface, "subsystemOrder");
     if suffix.len() == 1 {
         let mut branches = Vec::new();
-        if !addressable.is_empty() {
+        if !addressable.is_empty()
+            || ["visibility", "placement"].iter().all(|key| {
+                interface
+                    .get(*key)
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+            })
+        {
             branches.push(BranchRef::new(
                 format!("{}.Command", address),
                 addressable.len(),
             ));
         }
-        if !groups.is_empty() {
+        if !groups.is_empty()
+            || interface
+                .get("groupsOrder")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        {
             branches.push(BranchRef::new(format!("{}.Group", address), groups.len()));
         }
-        if !subsystems.is_empty() {
+        if !subsystems.is_empty()
+            || interface
+                .get("subsystemOrder")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        {
             branches.push(BranchRef::new(
                 format!("{}.Subsystem", address),
                 subsystems.len(),
@@ -1453,7 +1568,7 @@ struct InterfaceCommandLimits {
     malformed: Vec<String>,
 }
 
-fn named_interface_command(reference: &str) -> bool {
+pub(super) fn named_interface_command(reference: &str) -> bool {
     use unica_address::source_target::MetadataAddress;
     use unica_xml_format::names::xml_ncname_is_valid;
     let parts = reference.split('.').collect::<Vec<_>>();
@@ -1634,6 +1749,20 @@ fn project_xdto(
             payload,
         );
         let mut limits = Vec::new();
+        if let Some(synonym) = payload.get("Synonym") {
+            place_prop(
+                &mut props,
+                &mut limits,
+                address,
+                "Synonym",
+                synonym,
+                false,
+                "metadata synonym",
+            );
+        }
+        if let Some(message) = payload.get("synonymError").and_then(Value::as_str) {
+            limits.push(format!("Synonym: {message}"));
+        }
         if let Some(comment) = payload.get("Comment") {
             place_prop(
                 &mut props,
@@ -1670,10 +1799,10 @@ fn project_xdto(
         {
             branches.push(BranchRef::new(format!("{}.Namespace", address), 1));
         }
-        if type_count > 0 {
+        if payload.get("types").is_some_and(Value::is_array) {
             branches.push(BranchRef::new(format!("{}.Type", address), type_count));
         }
-        if property_count > 0 {
+        if payload.get("globalProperties").is_some_and(Value::is_array) {
             branches.push(BranchRef::new(
                 format!("{}.Property", address),
                 property_count,
@@ -1830,13 +1959,41 @@ fn xdto_nested_properties(node: &Value) -> Result<Option<&Value>, ViewError> {
     }
 }
 
+/// rule: CTR.SOURCE.EMPTY-BRANCHES
+#[test]
+fn empty_xdto_properties_belong_only_to_object_types() {
+    for (kind, discriminator, expected) in [
+        ("objectType", "ObjectType", 1),
+        ("valueType", "ValueType", 0),
+    ] {
+        for (suffix, node) in [
+            ("Type.T", json!({"kind":kind,"properties":[]})),
+            (
+                "Type.T.Property.P",
+                json!({"typeDefs":[{"discriminator":discriminator,"properties":[]}]}),
+            ),
+        ] {
+            let address =
+                QualifiedAddress::parse(&format!("main:XDTOPackage.Schema.{suffix}")).unwrap();
+            assert_eq!(
+                xdto_property_branch(&address, &node).unwrap().len(),
+                expected,
+                "{node}"
+            );
+        }
+    }
+}
+
 fn xdto_property_branch(
     address: &QualifiedAddress,
     node: &Value,
 ) -> Result<Vec<BranchRef>, ViewError> {
     Ok(xdto_nested_properties(node)?
         .and_then(Value::as_array)
-        .filter(|items| !items.is_empty())
+        .filter(|items| {
+            !items.is_empty() || node["kind"] == "objectType" ||
+               matches!(node.get("typeDefs").and_then(Value::as_array).map(Vec::as_slice), Some([definition]) if definition["discriminator"] == "ObjectType")
+        })
         .map(|items| vec![BranchRef::new(format!("{address}.Property"), items.len())])
         .unwrap_or_default())
 }
@@ -1915,6 +2072,7 @@ fn bounded_prop(key: &str, value: &Value) -> Option<Value> {
 
 /// Наблюдённое свойство описания без обёртки `{"kind": …}` (#2031): текст,
 /// флаг и число приходят простым значением, пустое значение не публикуется.
+#[cfg(test)]
 fn bounded_observed_prop(key: &str, value: &Value) -> Option<Value> {
     bounded_prop(key, &observed_value(value)?)
 }
@@ -1931,7 +2089,13 @@ pub(super) fn place_prop(
     subject: &str,
 ) {
     let placed = if observed {
-        bounded_observed_prop(key, value)
+        let Some(value) = observed_value(value) else {
+            if !observed_absent(value) {
+                limits.push(format!("{subject} has an invalid observed value"));
+            }
+            return;
+        };
+        bounded_prop(key, &value)
     } else {
         bounded_prop(key, value)
     };
@@ -1939,10 +2103,7 @@ pub(super) fn place_prop(
         Some(value) => {
             props.insert(key.to_string(), value);
         }
-        None if !observed || observed_value(value).is_some() => {
-            limits.push(compact_limit(subject, owner, key));
-        }
-        None => {}
+        None => limits.push(compact_limit(subject, owner, key)),
     }
 }
 
@@ -2073,10 +2234,29 @@ fn prop_limit(key: &str) -> usize {
     }
 }
 
-/// Значение наблюдения без обёртки `{"kind": …}`. `None` — значения нет:
-/// `nil`, `empty` и многоязычная строка без переводов. Переводы
-/// многоязычной строки остаются массивом `{language, content}` в порядке
-/// источника; прочие составные значения не меняются.
+/// Значения нет: `nil`, `empty` и многоязычная строка без переводов.
+fn observed_absent(value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    match object.get("kind").and_then(Value::as_str) {
+        Some("nil" | "empty") => object.len() == 1,
+        Some("localizedString") => {
+            object.len() == 2
+                && object
+                    .get("values")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+        }
+        _ => false,
+    }
+}
+
+/// Значение наблюдения без обёртки `{"kind": …}`. `None` — значения нет
+/// ([`observed_absent`]) или его нельзя опубликовать: многоязычная строка
+/// публикуется строкой НСтр в порядке источника, а переводы, которых НСтр
+/// не выражает, ответ называет в `limits`. Прочие составные значения не
+/// меняются.
 fn observed_value(value: &Value) -> Option<Value> {
     let Some(object) = value.as_object() else {
         return Some(value.clone());
@@ -2087,10 +2267,25 @@ fn observed_value(value: &Value) -> Option<Value> {
         Some("text" | "boolean" | "unsignedInteger") if only("value") => {
             object.get("value").cloned()
         }
-        Some("localizedString") if only("values") => object
-            .get("values")
-            .filter(|values| values.as_array().is_some_and(|values| !values.is_empty()))
-            .cloned(),
+        // A multilingual value is one NStr string with every language
+        // (INV.SOURCE.LOCALIZED-STRING-NSTR); without translations it is absent.
+        Some("localizedString") if only("values") => {
+            let items = object
+                .get("values")
+                .and_then(Value::as_array)?
+                .iter()
+                .map(|item| {
+                    Some(unica_metadata::LocalizedItem {
+                        language: item.get("language")?.as_str()?.to_string(),
+                        content: item.get("content")?.as_str()?.to_string(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            if items.is_empty() {
+                return None;
+            }
+            unica_metadata::format_nstr(&items).map(Value::String)
+        }
         _ => Some(value.clone()),
     }
 }
@@ -2100,6 +2295,7 @@ fn observed_value(value: &Value) -> Option<Value> {
 const SUBSYSTEM_PLATFORM_PROPS: &[(&str, &str)] = &[
     ("synonym", "Synonym"),
     ("comment", "Comment"),
+    ("includeHelpInContents", "IncludeHelpInContents"),
     ("explanation", "Explanation"),
     ("picture", "Picture"),
     ("includeInCommandInterface", "IncludeInCommandInterface"),
@@ -2126,7 +2322,10 @@ fn platform_scalar_props(value: &Value, names: &[(&str, &str)]) -> Map<String, V
         .filter_map(|(source, name)| {
             value
                 .get(*source)
-                .filter(|value| safe_prop(name, value))
+                .filter(|value| {
+                    (!matches!(*name, "Synonym" | "Explanation") || value.is_string())
+                        && safe_prop(name, value)
+                })
                 .map(|value| ((*name).to_string(), value.clone()))
         })
         .collect()
@@ -2205,9 +2404,16 @@ fn node_from_value(
         .and_then(|object| {
             ["title", "synonym", "name", "dataPath", "id"]
                 .into_iter()
-                .find_map(|key| object.get(key).and_then(Value::as_str))
+                .find_map(|key| {
+                    let value = object.get(key).and_then(Value::as_str)?;
+                    if key == "synonym" && reader == LogicalReader::Subsystem {
+                        localized_display_text(value)
+                    } else {
+                        Some(value.to_string())
+                    }
+                })
         })
-        .unwrap_or_else(|| kind.as_str());
+        .unwrap_or_else(|| kind.as_str().to_string());
     let props = reader_node_props(reader, kind, value);
     let limits = dropped_by_size(value, &props, address, |probe| {
         reader_node_props(reader, kind, probe)
@@ -2297,21 +2503,18 @@ fn reader_node_props(reader: LogicalReader, kind: NodeKind, value: &Value) -> Ma
 /// Ветви макета-схемы: адресуемые источники, наборы, вычисляемые поля,
 /// итоги, параметры и варианты; связи наборов — строки ветви `Item`.
 pub(crate) fn dcs_template_branches(payload: &Value) -> Vec<(NodeKind, usize)> {
-    let count = |key: &str| {
-        payload
-            .get(key)
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len)
-    };
-    vec![
-        (NodeKind::DataSource, count("dataSources")),
-        (NodeKind::DataSet, count("dataSets")),
-        (NodeKind::CalculatedField, count("calculatedFields")),
-        (NodeKind::Total, count("totalFields")),
-        (NodeKind::Parameter, count("parameters")),
-        (NodeKind::Setting, count("variants")),
-        (NodeKind::Item, count("links")),
+    [
+        (NodeKind::DataSource, "dataSources"),
+        (NodeKind::DataSet, "dataSets"),
+        (NodeKind::CalculatedField, "calculatedFields"),
+        (NodeKind::Total, "totalFields"),
+        (NodeKind::Parameter, "parameters"),
+        (NodeKind::Setting, "variants"),
+        (NodeKind::Item, "links"),
     ]
+    .into_iter()
+    .filter_map(|(kind, key)| Some((kind, payload.get(key)?.as_array()?.len())))
+    .collect()
 }
 
 fn known_reader_node(
@@ -2325,7 +2528,6 @@ fn known_reader_node(
     if matches!(reader, LogicalReader::Dcs) && kind == NodeKind::Template {
         branches = dcs_template_branches(value)
             .into_iter()
-            .filter(|(_, count)| *count > 0)
             .map(|(kind, count)| BranchRef::new(format!("{address}.{}", kind.as_str()), count))
             .collect();
     }
@@ -2346,14 +2548,10 @@ fn known_reader_branches(
     {
         let mut branches = Vec::new();
         let structure = dcs_structure_root_count(value);
-        if structure > 0 {
+        if value.get("structureItems").is_some_and(Value::is_array) {
             branches.push(BranchRef::new(format!("{address}.Item"), structure));
         }
-        if let Some(items) = value
-            .get("settingItems")
-            .and_then(Value::as_array)
-            .filter(|items| !items.is_empty())
-        {
+        if let Some(items) = value.get("settingItems").and_then(Value::as_array) {
             branches.push(BranchRef::new(format!("{address}.Property"), items.len()));
         }
         return branches;
@@ -2380,13 +2578,21 @@ fn known_reader_branches(
                 Value::Null => 0,
                 _ => 1,
             };
-            (count > 0).then(|| BranchRef::new(format!("{}.{}", address, kind.as_str()), count))
+            let empty_collection = selected.is_array()
+                && match (reader, kind) {
+                    (LogicalReader::Mxl, NodeKind::Area)
+                    | (LogicalReader::Dcs, NodeKind::Field) => true,
+                    (LogicalReader::Dcs, NodeKind::DataSet) => value["kind"] == "Union",
+                    _ => false,
+                };
+            (count > 0 || empty_collection)
+                .then(|| BranchRef::new(format!("{}.{}", address, kind.as_str()), count))
         })
         .take(MAX_PROJECTED_BRANCHES)
         .collect()
 }
 
-fn safe_prop(key: &str, value: &Value) -> bool {
+pub(super) fn safe_prop(key: &str, value: &Value) -> bool {
     match value {
         Value::Null | Value::Bool(_) | Value::Number(_) => true,
         Value::String(text) => text.len() <= prop_limit(key),

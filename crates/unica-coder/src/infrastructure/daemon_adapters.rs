@@ -7,15 +7,12 @@
 //! the daemon's code. Analysis providers reach the daemon through the ports
 //! of `code-intelligence` and `diagnostics`, chosen in `analysis_composition`.
 
-/// The platform runtime: its job request and the full dump publication.
+/// The platform runtime: its job request.
 pub mod runtime {
-    pub use unica_adapter_v8_runner::full_dump::{
-        attest_selected_local, prepare_publication, write_projection, FullDumpSelection,
-    };
+    pub use unica_adapter_v8_runner::progress::RunnerProgress;
     pub use unica_adapter_v8_runner::request::RuntimeJobRequest;
+    pub use unica_adapter_v8_runner::yaxunit::{yaxunit_argv, YaxunitScope};
 
     #[cfg(any(test, feature = "test-support"))]
     pub use unica_adapter_v8_runner::backend::CoordinationOnlyRunner;
-    #[cfg(any(test, feature = "test-support"))]
-    pub use unica_adapter_v8_runner::full_dump::with_test_platform;
 }

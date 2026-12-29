@@ -3,7 +3,6 @@
 pub mod format_profile;
 pub mod probe;
 
-pub mod full_dump_validation;
 pub mod layout;
 pub mod owner;
 pub mod roots;
@@ -28,4 +27,7 @@ pub mod module_layout;
 
 pub mod configuration_layout;
 
+pub mod directory_inspection;
 pub mod external_artifact;
+
+pub mod v8_container;

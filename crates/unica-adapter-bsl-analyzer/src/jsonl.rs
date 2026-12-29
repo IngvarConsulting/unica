@@ -30,7 +30,6 @@ use unica_workspace::paths::normalize_path_identity;
 // problem: неизвестно
 // on-reach: строка отклоняется с ошибкой потока LineTooLong, результат анализа не выдаётся как полный
 // decision: закреплено правилом
-// decision-date: 2026-09-22
 // decision-source: arch/rules/analysis/analyzer-jsonl-stream.md
 pub const MAX_DIAGNOSTICS_JSONL_LINE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -56,6 +55,7 @@ pub struct AnalyzerDiagnosticsBatch {
 pub struct DiagnosticsJsonlParser {
     source_root: PathBuf,
     expected_module: Option<String>,
+    expected_files: Option<BTreeSet<String>>,
     first_error: Option<(usize, StreamErrorKind)>,
     started: bool,
     done: bool,
@@ -64,6 +64,7 @@ pub struct DiagnosticsJsonlParser {
     files_seen: BTreeSet<String>,
     diagnostics_seen: usize,
     failures_seen: usize,
+    incomplete_seen: usize,
     observations: Vec<DiagnosticObservation>,
     elapsed_seconds: Option<f64>,
     reported: Option<usize>,
@@ -77,6 +78,7 @@ impl DiagnosticsJsonlParser {
         Ok(Self {
             source_root: normalize_absolute_root(source_root)?,
             expected_module: None,
+            expected_files: None,
             first_error: None,
             started: false,
             done: false,
@@ -85,6 +87,7 @@ impl DiagnosticsJsonlParser {
             files_seen: BTreeSet::new(),
             diagnostics_seen: 0,
             failures_seen: 0,
+            incomplete_seen: 0,
             observations: Vec::new(),
             elapsed_seconds: None,
             reported: None,
@@ -103,6 +106,21 @@ impl DiagnosticsJsonlParser {
             normalize_reported_path(&parser.source_root, module)
                 .map_err(|_| "diagnostics module is outside the source root".to_string())?,
         );
+        Ok(parser)
+    }
+
+    pub(crate) fn for_files(source_root: &Path, files: &[PathBuf]) -> Result<Self, String> {
+        let mut parser = Self::new(source_root)?;
+        let mut expected = BTreeSet::new();
+        for path in files {
+            let path = path
+                .to_str()
+                .ok_or_else(|| "diagnostics scope path must be UTF-8".to_string())?;
+            let relative = normalize_reported_path(&parser.source_root, path)
+                .map_err(|_| "a diagnostics scope path is outside the source root".to_string())?;
+            expected.insert(relative);
+        }
+        parser.expected_files = Some(expected);
         Ok(parser)
     }
 
@@ -144,6 +162,12 @@ impl DiagnosticsJsonlParser {
         {
             self.first_error = Some((line_number, reason));
         }
+    }
+
+    /// 0.4.8 exits nonzero after reporting a valid partial result. Only a
+    /// checked terminal event can distinguish this case from a broken stream.
+    pub(crate) fn reported_incomplete_files(&self) -> bool {
+        self.first_error.is_none() && self.done && self.incomplete_seen > 0
     }
 
     pub fn finish(mut self) -> AnalyzerDiagnosticsBatch {
@@ -195,6 +219,18 @@ impl DiagnosticsJsonlParser {
                 "bsl-analyzer did not report exactly the requested module".to_string(),
             );
         }
+        if self
+            .expected_files
+            .as_ref()
+            .is_some_and(|expected| expected != &self.files_seen)
+        {
+            return self.failure(
+                DiagnosticProviderStatus::Failed,
+                "diagnostics_incomplete",
+                false,
+                "bsl-analyzer did not report exactly the requested files".to_string(),
+            );
+        }
         // A configured baseline is named with the result, so a list it emptied
         // is reported as filtered, never as a payload-free "no findings".
         let status = if self.observations.is_empty() && self.baseline.suppression.is_none() {
@@ -207,7 +243,7 @@ impl DiagnosticsJsonlParser {
                 status,
                 // A baseline is the user's filter: it costs completeness only
                 // when it is broken or did not classify the findings.
-                complete: failed == 0 && self.baseline.intact,
+                complete: failed == 0 && self.incomplete_seen == 0 && self.baseline.intact,
                 version: self.version,
                 observations: self.observations,
                 rules: Vec::new(),
@@ -237,6 +273,9 @@ impl DiagnosticsJsonlParser {
                 if event.version.trim().is_empty() {
                     return Err(StreamErrorKind::EmptyVersion);
                 }
+                if event.line_base.unwrap_or(0) != 0 || event.column_base.unwrap_or(0) != 0 {
+                    return Err(StreamErrorKind::CoordinateBase);
+                }
                 self.started = true;
                 self.discovered = Some(event.total_files);
                 self.version = Some(event.version);
@@ -246,14 +285,51 @@ impl DiagnosticsJsonlParser {
                     return Err(StreamErrorKind::FileBeforeStart);
                 }
                 let path = normalize_reported_path(&self.source_root, &event.path)?;
+                if self
+                    .expected_files
+                    .as_ref()
+                    .is_some_and(|expected| !expected.contains(&path))
+                {
+                    return Err(StreamErrorKind::OutsidePath);
+                }
                 if !self.files_seen.insert(path.clone()) {
                     return Err(StreamErrorKind::DuplicateFile);
+                }
+                match event.completeness {
+                    Some(FileCompleteness::Incomplete {
+                        reason: IncompleteReason::NotifyProjection,
+                    }) => {
+                        self.incomplete_seen += 1;
+                        if event.error.is_none() {
+                            self.observations
+                                .push(DiagnosticObservation::ResourceFailure {
+                                    provider: BSL_ANALYZER_PROVIDER,
+                                    location: DiagnosticObservationLocation::Resource {
+                                        handle: path.clone(),
+                                    },
+                                    error: DiagnosticError {
+                                        code: "diagnostics_incomplete".to_owned(),
+                                        message:
+                                            "bsl-analyzer did not finish the notification analysis"
+                                                .to_owned(),
+                                        retryable: false,
+                                    },
+                                });
+                        }
+                    }
+                    None if event.error.is_none() && self.version.as_deref() == Some("0.4.8") => {
+                        return Err(StreamErrorKind::InvalidEvent);
+                    }
+                    _ => {}
                 }
                 if let Some(error) = event.error {
                     if error.trim().is_empty() {
                         return Err(StreamErrorKind::EmptyFileError);
                     }
-                    if !event.diagnostics.is_empty() || event.metrics.is_some() {
+                    // 0.4.8 can collect metrics before failing to map a file.
+                    let measured =
+                        self.version.as_deref() == Some("0.4.8") && event.completeness.is_some();
+                    if !event.diagnostics.is_empty() || (event.metrics.is_some() && !measured) {
                         return Err(StreamErrorKind::ConflictingFileError);
                     }
                     self.failures_seen += 1;
@@ -296,6 +372,9 @@ impl DiagnosticsJsonlParser {
                 }
                 if !event.elapsed_secs.is_finite() || event.elapsed_secs < 0.0 {
                     return Err(StreamErrorKind::InvalidElapsed);
+                }
+                if event.incomplete_files != self.incomplete_seen {
+                    return Err(StreamErrorKind::InvalidEvent);
                 }
                 self.done = true;
                 self.elapsed_seconds = Some(event.elapsed_secs);
@@ -378,16 +457,34 @@ enum JsonlEvent {
 struct StartEvent {
     total_files: usize,
     version: String,
+    /// bsl-analyzer 0.4.5 states the coordinate base of every finding; the
+    /// adapter reads 0-based lines and columns only.
+    line_base: Option<u32>,
+    column_base: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileEvent {
     path: String,
+    completeness: Option<FileCompleteness>,
     diagnostics: Vec<UpstreamDiagnostic>,
     #[allow(dead_code)]
     metrics: Option<FileMetrics>,
     error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+enum FileCompleteness {
+    Complete {},
+    Incomplete { reason: IncompleteReason },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum IncompleteReason {
+    NotifyProjection,
 }
 
 #[derive(Debug, Deserialize)]
@@ -408,6 +505,8 @@ struct DoneEvent {
     total_files: usize,
     total_diagnostics: usize,
     failed_files: usize,
+    #[serde(default)]
+    incomplete_files: usize,
     /// bsl-analyzer 0.2.71+ always reports the `[diagnostics.baseline]` of
     /// the analysed project here (`disabled` when none is configured).
     baseline: Option<Box<DoneBaseline>>,
@@ -640,6 +739,68 @@ mod tests {
             }]
         })
         .to_string()
+    }
+
+    /// rule: INV.ANALYSIS.ANALYZER-JSONL-COMPLETION
+    #[test]
+    fn completeness_and_failure_totals_are_independent() {
+        let run = |state: serde_json::Value, count: usize| {
+            let mut parser = parser();
+            let mut file: serde_json::Value =
+                serde_json::from_str(&diagnostic("LineLength", "Warning", 1)).unwrap();
+            if !state.is_null() {
+                file["completeness"] = state;
+            }
+            feed(&mut parser, &[
+                r#"{"type":"start","total_files":1,"version":"0.4.8","line_base":0,"column_base":0}"#,
+                &file.to_string(),
+                &json!({"type":"done","elapsed_secs":0.1,"total_files":1,"total_diagnostics":1,"failed_files":0,"incomplete_files":count}).to_string(),
+            ]);
+            let partial = parser.reported_incomplete_files();
+            (partial, parser.finish().outcome)
+        };
+        let complete = json!({"status":"complete"});
+        let incomplete = json!({"status":"incomplete","reason":"notify_projection"});
+        let (partial, ok) = run(complete.clone(), 0);
+        assert!(!partial && ok.complete);
+        let (partial, actual) = run(incomplete.clone(), 1);
+        assert!(partial && !actual.complete);
+        assert_eq!(actual.status, DiagnosticProviderStatus::Completed);
+        assert_eq!(actual.observations.len(), 2);
+        for (state, count) in [
+            (complete, 1),
+            (incomplete, 0),
+            (json!(null), 0),
+            (json!({"status":"complete","extra":1}), 0),
+            (json!({"status":"incomplete","reason":"other"}), 1),
+            (json!({"status":"incomplete"}), 1),
+        ] {
+            let (partial, result) = run(state, count);
+            assert!(!partial);
+            assert_eq!(result.status, DiagnosticProviderStatus::Failed);
+        }
+    }
+
+    /// rule: INV.ANALYSIS.ANALYZER-JSONL-COMPLETION
+    #[test]
+    fn measured_file_failure_keeps_other_files_findings() {
+        let mut parser = parser();
+        let mut file: serde_json::Value =
+            serde_json::from_str(&diagnostic("LineLength", "Warning", 1)).unwrap();
+        file["completeness"] = json!({"status":"complete"});
+        feed(
+            &mut parser,
+            &[
+                r#"{"type":"start","total_files":2,"version":"0.4.8"}"#,
+                &file.to_string(),
+                r#"{"type":"file","path":"Other.bsl","diagnostics":[],"metrics":{"functions":1,"complexity":1,"cognitive_complexity":1},"error":"unavailable","completeness":{"status":"complete"}}"#,
+                r#"{"type":"done","elapsed_secs":0.1,"total_files":2,"total_diagnostics":1,"failed_files":1}"#,
+            ],
+        );
+        let batch = parser.finish();
+        assert_eq!(batch.files.failed, Some(1));
+        assert!(!batch.outcome.complete);
+        assert_eq!(batch.outcome.observations.len(), 2);
     }
 
     #[test]
@@ -1094,6 +1255,38 @@ mod tests {
                 parser.finish().outcome.error.unwrap().code,
                 "diagnostics_invalid"
             );
+        }
+    }
+
+    /// rule: INV.ANALYSIS.ANALYZER-JSONL-COMPLETION
+    /// bsl-analyzer 0.4.5 states the coordinate base in `start`: the adapter
+    /// reads 0-based coordinates, so a stream on another base is invalid.
+    #[test]
+    fn start_states_a_zero_coordinate_base_or_the_stream_is_invalid() {
+        let done = r#"{"type":"done","elapsed_secs":0.0,"total_files":0,"total_diagnostics":0,"failed_files":0}"#;
+        let mut accepted = parser();
+        feed(
+            &mut accepted,
+            &[
+                r#"{"type":"start","total_files":0,"version":"0.4.5","line_base":0,"column_base":0}"#,
+                done,
+            ],
+        );
+        let accepted = accepted.finish();
+        assert!(
+            accepted.outcome.error.is_none(),
+            "{:?}",
+            accepted.outcome.error
+        );
+        for start in [
+            r#"{"type":"start","total_files":0,"version":"0.4.5","line_base":1,"column_base":0}"#,
+            r#"{"type":"start","total_files":0,"version":"0.4.5","line_base":0,"column_base":1}"#,
+        ] {
+            let mut rejected = parser();
+            feed(&mut rejected, &[start, done]);
+            let error = rejected.finish().outcome.error.unwrap();
+            assert_eq!(error.code, "diagnostics_invalid", "{start}");
+            assert!(error.message.contains("line_base"), "{}", error.message);
         }
     }
 

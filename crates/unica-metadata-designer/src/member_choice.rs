@@ -46,6 +46,36 @@ fn observed<'a, 'i>(
     Ok(node)
 }
 
+fn scalar_eq(node: Node<'_, '_>, expected: &str) -> bool {
+    node.attributes().len() == 0
+        && !node.children().any(|child| child.is_element())
+        && node
+            .children()
+            .filter(Node::is_text)
+            .filter_map(|child| child.text())
+            .collect::<String>()
+            == expected
+}
+
+fn registers_form(node: Node<'_, '_>, form_name: &str) -> bool {
+    if !node.has_tag_name((MD, "Form")) {
+        return false;
+    }
+    if !node.children().any(|child| child.is_element()) {
+        return scalar_eq(node, form_name);
+    }
+    // An embedded descriptor must not mix a registration name with Properties.
+    if node.children().any(|child| {
+        (child.is_text() && !child.text().unwrap_or_default().trim().is_empty())
+            || (child.is_element() && !child.has_tag_name((MD, "Properties")))
+    }) {
+        return false;
+    }
+    child(node, "Properties")
+        .and_then(|properties| child(properties, "Name"))
+        .is_ok_and(|name| scalar_eq(name, form_name))
+}
+
 /// Resolve exact registered form identities through the proposal's retained reads.
 fn validate_form(
     staged: &mut ApplyProposal<'_>,
@@ -117,17 +147,7 @@ fn validate_form(
         let (_, doc) = unica_xml_format::read::parse_metadata_image(&owner_bytes)?;
         if !child(child(doc.root_element(), kind)?, "ChildObjects")?
             .children()
-            .any(|node| {
-                node.has_tag_name((MD, "Form"))
-                    && (node.text() == Some(form_name)
-                        || child(node, "Properties")
-                            .and_then(|properties| child(properties, "Name"))
-                            .is_ok_and(|name| {
-                                name.attributes().len() == 0
-                                    && name.children().all(|child| child.is_text())
-                                    && name.text() == Some(form_name)
-                            }))
-            })
+            .any(|node| registers_form(node, form_name))
         {
             return Err("form is not registered by its owner".into());
         }
@@ -151,7 +171,7 @@ fn validate_form(
         child(descriptor.root_element(), &identity.object_type)?,
         "Properties",
     )?;
-    if child(properties, "FormType")?.text() != Some("Managed") {
+    if !scalar_eq(child(properties, "FormType")?, "Managed") {
         return Err("expected a managed form descriptor".into());
     }
     let payload = path.with_extension("").join("Ext/Form.xml");
@@ -316,18 +336,12 @@ fn type_image<'input>(properties: Node<'_, 'input>) -> Option<&'input str> {
     Some(&ty.document().input_text()[ty.range()])
 }
 
-#[derive(Default)]
-pub(crate) struct ChoiceEdits {
-    pub properties_range: Option<Range<usize>>,
-    pub replacements: Vec<(Range<usize>, String)>,
-}
-
 pub(crate) fn edits(
     xml: &str,
     selected: Range<usize>,
     changes: &MemberChoiceChanges,
-) -> Result<ChoiceEdits, MetaDiagnostic> {
-    let mut edits = ChoiceEdits::default();
+) -> Result<Vec<(Range<usize>, String)>, MetaDiagnostic> {
+    let mut edits = Vec::new();
     let Some((first, _)) = changes.0.first() else {
         return Ok(edits);
     };
@@ -341,7 +355,6 @@ pub(crate) fn edits(
         if !property.accepts(value) {
             return Err(bad(*property, "invalid choice setting"));
         }
-        edits.properties_range.get_or_insert(properties.range());
         let node = observed(properties, *property).map_err(|message| bad(*property, message))?;
         if node.text().unwrap_or_default() != value {
             let raw = &xml[node.range()];
@@ -354,7 +367,7 @@ pub(crate) fn edits(
                     unica_xml_format::text::escape_xml(value)
                 )
             };
-            edits.replacements.push((node.range(), replacement));
+            edits.push((node.range(), replacement));
         }
     }
     Ok(edits)

@@ -43,6 +43,7 @@ pub mod test_support {
         SERVICE_STARTUP_STDERR_TAIL_LIMIT, SESSION_TEARDOWN_GRACE,
         WORKSPACE_SERVICE_PROVIDER_PROFILE,
     };
+    pub use unica_bootstrap::{spawn_workspace_child, WorkspaceChild};
 }
 
 #[cfg(any(test, feature = "test-support"))]

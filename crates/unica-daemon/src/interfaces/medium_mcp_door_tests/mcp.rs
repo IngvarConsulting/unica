@@ -117,13 +117,13 @@ async fn compatibility_daemon_restart_case() {
         daemon.owner(),
         workspace_hint.clone(),
     ));
+    first.initialize().await;
     first
         .send(json!({
             "jsonrpc":"2.0", "id":1, "method":"tools/call",
             "params":{
                 "name":"unica.run",
                 "arguments":{"op": "test.long-work", "args": {}},
-                "_meta":modern_meta()
             }
         }))
         .await;
@@ -140,7 +140,6 @@ async fn compatibility_daemon_restart_case() {
             "jsonrpc":"2.0", "id":2, "method":"tools/call",
             "params":{
                 "name":"unica.task.result", "arguments":{"taskId":task_id_text},
-                "_meta":modern_meta()
             }
         }))
         .await;
@@ -154,7 +153,6 @@ async fn compatibility_daemon_restart_case() {
             "jsonrpc":"2.0", "id":3, "method":"tools/call",
             "params":{
                 "name":"unica.task.get", "arguments":{"taskId":task_id.to_string()},
-                "_meta":modern_meta()
             }
         }))
         .await;
@@ -172,12 +170,12 @@ async fn compatibility_daemon_restart_case() {
         daemon.owner(),
         workspace_hint,
     ));
+    second.initialize().await;
     second
         .send(json!({
             "jsonrpc":"2.0", "id":4, "method":"tools/call",
             "params":{
                 "name":"unica.task.get", "arguments":{"taskId":task_id.to_string()},
-                "_meta":modern_meta()
             }
         }))
         .await;
@@ -191,7 +189,6 @@ async fn compatibility_daemon_restart_case() {
             "jsonrpc":"2.0", "id":5, "method":"tools/call",
             "params":{
                 "name":"unica.task.result", "arguments":{"taskId":task_id.to_string()},
-                "_meta":modern_meta()
             }
         }))
         .await;
@@ -269,6 +266,188 @@ impl Drop for ManualRunnerRelease {
         let _ = std::fs::write(&self.0, "finish mutation");
     }
 }
+
+/// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
+/// rule: INV.SOURCE.REVISION-PROJECTION-CAPTURE-EQUALITY
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn object_remove_scan_progress_is_read_by_the_same_public_task_id() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::{
+        canonical_v13_service, LiveV5Daemon,
+    };
+    use crate::infrastructure::daemon::server::{
+        ActorBoundExecution, ActorBoundInvocation, CanonicalInvocationService,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use unica_execution::receipt_runtime::ports::ExecutionClass;
+    use unica_execution_contract::invocation::{DomainResult, InvocationFailure};
+
+    struct HoldAfterPlanning {
+        inner: Arc<dyn CanonicalInvocationService>,
+        armed: Arc<AtomicBool>,
+        prepared: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl CanonicalInvocationService for HoldAfterPlanning {
+        fn prepare(
+            &self,
+            invocation: &ActorBoundInvocation,
+        ) -> Result<ExecutionClass, Box<DomainResult>> {
+            self.inner.prepare(invocation)
+        }
+
+        fn execute(
+            &self,
+            invocation: &ActorBoundExecution,
+            cancellation: CancellationToken,
+        ) -> Result<DomainResult, InvocationFailure> {
+            let result = self.inner.execute(invocation, cancellation)?;
+            if result.ok && self.armed.swap(false, Ordering::AcqRel) {
+                self.prepared.send(()).unwrap();
+                self.release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("the test releases the held apply preview");
+            }
+            Ok(result)
+        }
+    }
+
+    async fn call(client: &mut McpClient, id: u64, tool: &str, arguments: Value) -> Value {
+        client
+            .send(json!({"jsonrpc":"2.0", "id":id, "method":"tools/call",
+                         "params":{"name":tool,"arguments":arguments}}))
+            .await;
+        client.receive().await["result"]["structuredContent"].clone()
+    }
+
+    async fn settle(client: &mut McpClient, reply: Value, from: u64) -> Value {
+        if let Some(task_id) = reply["data"]["task"]["taskId"].as_str() {
+            completed(client, task_id, from).await
+        } else {
+            reply
+        }
+    }
+
+    async fn completed(client: &mut McpClient, task_id: &str, from: u64) -> Value {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            read_task_result(client, task_id, from),
+        )
+        .await
+        .expect("the test receives a terminal task result")["result"]["structuredContent"]
+            .clone()
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = std::fs::canonicalize(root.path()).unwrap();
+    let source = workspace.join("src");
+    std::fs::write(
+        workspace.join("v8project.yaml"),
+        "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(source.join("Documents/Second/Ext")).unwrap();
+    std::fs::create_dir_all(source.join("Languages")).unwrap();
+    std::fs::write(source.join("Configuration.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration><Properties><Name>Main</Name><DefaultLanguage>Language.Русский</DefaultLanguage></Properties><ChildObjects><Language>Русский</Language><Document>First</Document><Document>Second</Document></ChildObjects></Configuration></MetaDataObject>"#).unwrap();
+    std::fs::write(source.join("Languages/Русский.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Language uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Русский</Name><LanguageCode>ru</LanguageCode></Properties></Language></MetaDataObject>"#).unwrap();
+    for (name, uuid) in [("First", "1"), ("Second", "2")] {
+        std::fs::write(source.join(format!("Documents/{name}.xml")), format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Document uuid="{uuid}1111111-1111-4111-8111-111111111111"><Properties><Name>{name}</Name></Properties></Document></MetaDataObject>"#)).unwrap();
+    }
+    std::fs::write(
+        source.join("Documents/Second/Ext/ObjectModule.bsl"),
+        "Value = Type(\"DocumentRef.First\");\n",
+    )
+    .unwrap();
+
+    let (prepared, prepared_wait) = mpsc::channel();
+    let (release_tx, wait) = mpsc::channel();
+    let armed = Arc::new(AtomicBool::new(false));
+    let daemon = ManualCanonicalDaemonOwner(Some(LiveV5Daemon::start_with_owned_stop(Arc::new(
+        HoldAfterPlanning {
+            inner: canonical_v13_service(),
+            armed: Arc::clone(&armed),
+            prepared,
+            release: Mutex::new(wait),
+        },
+    ))));
+    let release_after_handoff = release_tx;
+    let owner = daemon.owner();
+    let (mut client, _) = spawn_unica_server(UnicaServer::with_canonical_daemon(
+        daemon.owner(),
+        workspace.to_string_lossy().into_owned(),
+    ));
+    client.initialize().await;
+    let arguments = json!({"at":"main:Document.First", "ops":[{"op":"object.remove","args":{}}]});
+    let initial = call(&mut client, 1, "unica.apply", arguments.clone()).await;
+    let baseline = settle(&mut client, initial, 100).await;
+    assert_eq!(baseline["ok"], true, "{baseline}");
+    assert!(baseline["data"].get("progress").is_none(), "{baseline}");
+    assert_eq!(
+        baseline["warnings"][0]["code"], "code_references",
+        "{baseline}"
+    );
+
+    armed.store(true, Ordering::Release);
+    let handoff = call(&mut client, 2, "unica.apply", arguments).await;
+    let task_id = handoff["data"]["task"]["taskId"]
+        .as_str()
+        .expect("Task handoff");
+    prepared_wait.recv_timeout(Duration::from_secs(20)).unwrap();
+    let working = call(
+        &mut client,
+        3,
+        "unica.task.result",
+        json!({"taskId":task_id, "waitMs":0}),
+    )
+    .await;
+    assert_eq!(working["data"]["task"]["status"], "working", "{working}");
+    let progress = &working["data"]["progress"];
+    assert_eq!(progress["taskId"], task_id);
+    assert_eq!(progress["phase"]["id"], "scan_references");
+    assert!(progress.get("stepIndex").is_none(), "{progress}");
+    assert_eq!(
+        progress["count"],
+        json!({"done":3,"total":3,"unit":"files"})
+    );
+    assert!(progress["revision"]
+        .as_u64()
+        .is_some_and(|revision| revision > 1));
+
+    release_after_handoff.send(()).unwrap();
+    let plan = completed(&mut client, task_id, 5).await;
+    assert_eq!(plan["ok"], true, "{plan}");
+    assert!(plan["data"]["planHash"].is_string(), "{plan}");
+    assert_eq!(plan["data"]["planHash"], baseline["data"]["planHash"]);
+    assert_eq!(plan["rev"], baseline["rev"]);
+    assert_eq!(plan["warnings"], baseline["warnings"]);
+    assert!(plan["data"].get("progress").is_none(), "{plan}");
+
+    std::fs::write(
+        source.join("Documents/Second/Ext/NewModule.bsl"),
+        "// added after preview\n",
+    )
+    .unwrap();
+    let stale = call(
+        &mut client,
+        50,
+        "unica.apply",
+        json!({"executionToken":plan["data"]["executionToken"]}),
+    )
+    .await;
+    let stale = settle(&mut client, stale, 200).await;
+    assert_eq!(stale["diagnostics"][0]["code"], "stale_revision", "{stale}");
+    assert!(source.join("Documents/First.xml").is_file());
+    tokio::time::timeout(Duration::from_secs(20), client.shutdown())
+        .await
+        .expect("MCP frontend shuts down after the final receipt");
+    daemon.finish(owner);
+}
+
 struct ManualFlushRelease(Arc<ManualFlushGate>);
 impl Drop for ManualFlushRelease {
     fn drop(&mut self) {
@@ -301,7 +480,7 @@ async fn protected_create_cancel_case(manual: bool) {
             client
                     .send(json!({
                         "jsonrpc":"2.0", "id":request_id, "method":"tools/call",
-                        "params":{"name":"unica.task.result", "arguments":{"taskId":task_id,"waitMs":1000}, "_meta":modern_meta()}
+                        "params":{"name":"unica.task.result", "arguments":{"taskId":task_id,"waitMs":1000}}
                     }))
                     .await;
             let result = client.receive().await;
@@ -339,10 +518,11 @@ async fn protected_create_cancel_case(manual: bool) {
     } else {
         spawn_unica_server(server)
     };
+    client.initialize().await;
     client
             .send(json!({
                 "jsonrpc":"2.0", "id":1, "method":"tools/call",
-                "params":{"name":"unica.run", "arguments":{"op":"infobase.create","args":{},"dryRun":true}, "_meta":modern_meta()}
+                "params":{"name":"unica.run", "arguments":{"op":"infobase.create","args":{},"dryRun":true}}
             }))
             .await;
     let preview = client.receive().await;
@@ -372,7 +552,7 @@ async fn protected_create_cancel_case(manual: bool) {
     client
             .send(json!({
                 "jsonrpc":"2.0", "id":3, "method":"tools/call",
-                "params":{"name":"unica.run", "arguments":{"op":"infobase.create","args":{},"dryRun":false}, "_meta":modern_meta()}
+                "params":{"name":"unica.run", "arguments":{"op":"infobase.create","args":{},"dryRun":false}}
             }))
             .await;
     let apply = client.receive().await;
@@ -410,7 +590,7 @@ async fn protected_create_cancel_case(manual: bool) {
         }
         flush.release();
     } else {
-        client.send(json!({"jsonrpc":"2.0", "id":4, "method":"tools/call", "params":{"name":"unica.task.cancel", "arguments":{"taskId":task_id}, "_meta":modern_meta()}})).await;
+        client.send(json!({"jsonrpc":"2.0", "id":4, "method":"tools/call", "params":{"name":"unica.task.cancel", "arguments":{"taskId":task_id}}})).await;
         let cancelled = client.receive().await;
         assert_eq!(
             cancelled["result"]["structuredContent"]["data"]["task"]["status"], "working",
@@ -520,11 +700,11 @@ async fn public_native_cancel_waits_for_slow_job_attach_before_answering() {
     client
             .send(json!({
                 "jsonrpc":"2.0", "id":3, "method":"tools/call",
-                "params":{"name":"unica.run", "arguments":{"op":"infobase.create","args":{},"dryRun":false}, "_meta":modern_meta()}
+                "params":{"name":"unica.run", "arguments":{"op":"infobase.create","args":{},"dryRun":false}, "_meta":modern_tasks_meta()}
             }))
             .await;
     let apply = client.receive().await;
-    let task_id = apply["result"]["structuredContent"]["data"]["task"]["taskId"]
+    let task_id = apply["result"]["taskId"]
         .as_str()
         .unwrap_or_else(|| panic!("apply did not return a task: {apply}"))
         .to_owned();
@@ -578,32 +758,10 @@ async fn public_native_cancel_waits_for_slow_job_attach_before_answering() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     std::fs::write(workspace.join("release.marker"), "finish mutation").unwrap();
-    let result_deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        assert!(Instant::now() < result_deadline, "task did not settle");
-        client
-                .send(json!({
-                    "jsonrpc":"2.0", "id":6, "method":"tools/call",
-                    "params":{"name":"unica.task.result", "arguments":{"taskId":task_id,"waitMs":1000}, "_meta":modern_meta()}
-                }))
-                .await;
-        let result = client.receive().await;
-        if matches!(
-            result["result"]["structuredContent"]["data"]["task"]["status"].as_str(),
-            Some("queued" | "working")
-        ) {
-            continue;
-        }
-        assert_eq!(
-            result["result"]["structuredContent"]["ok"], true,
-            "{result}"
-        );
-        assert_eq!(
-            result["result"]["structuredContent"]["data"]["state"], "created",
-            "{result}"
-        );
-        break;
-    }
+    let done = settled_task(&mut client, &task_id, 6).await;
+    let result = &done["result"]["result"]["structuredContent"];
+    assert_eq!(result["ok"], true, "{done}");
+    assert_eq!(result["data"]["state"], "created", "{done}");
     assert!(workspace.join("created.marker").exists());
     client.shutdown().await;
     daemon.finish(owner);
@@ -834,7 +992,6 @@ struct ManualFlushGate {
     armed: AtomicBool,
     entered: AtomicBool,
     released: AtomicBool,
-    flush_completed: AtomicBool,
     observed: tokio::sync::Notify,
     waiter: Mutex<Option<std::task::Waker>>,
     partial_write: AtomicBool,
@@ -906,7 +1063,6 @@ impl ManualFlushGate {
 struct ManualFlushWriter {
     writer: tokio::io::WriteHalf<tokio::io::DuplexStream>,
     gate: Arc<ManualFlushGate>,
-    initialize_flush_pause: Option<Arc<ManualFlushGate>>,
 }
 
 impl tokio::io::AsyncWrite for ManualFlushWriter {
@@ -960,15 +1116,6 @@ impl tokio::io::AsyncWrite for ManualFlushWriter {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        let initialize_frame_written = self.initialize_flush_pause.is_some()
-            && self.gate.written.lock().unwrap().contains(&b'\n');
-        if initialize_frame_written {
-            if let Some(pause) = &self.initialize_flush_pause {
-                if !pause.flush_completed.load(Ordering::Acquire) && pause.poll_held(cx) {
-                    return std::task::Poll::Pending;
-                }
-            }
-        }
         if self.gate.poll_held(cx) {
             return std::task::Poll::Pending;
         }
@@ -976,11 +1123,6 @@ impl tokio::io::AsyncWrite for ManualFlushWriter {
         if matches!(&result, std::task::Poll::Ready(Ok(()))) {
             self.gate.unflushed.store(false, Ordering::Release);
             self.gate.observed.notify_waiters();
-        }
-        if initialize_frame_written && matches!(&result, std::task::Poll::Ready(Ok(()))) {
-            if let Some(pause) = &self.initialize_flush_pause {
-                pause.flush_completed.store(true, Ordering::Release);
-            }
         }
         result
     }
@@ -1142,27 +1284,12 @@ fn spawn_manual_flush_server(
     server: UnicaServer,
     gate: Arc<ManualFlushGate>,
 ) -> (McpClient, Arc<InFlightRegistry>) {
-    spawn_manual_flush_server_with_initialize_pause(server, gate, None)
-}
-
-fn spawn_manual_flush_server_with_initialize_pause(
-    server: UnicaServer,
-    gate: Arc<ManualFlushGate>,
-    initialize_flush_pause: Option<Arc<ManualFlushGate>>,
-) -> (McpClient, Arc<InFlightRegistry>) {
     let (client_io, server_io) = tokio::io::duplex(4 * 1024 * 1024);
     let in_flight = server.in_flight_registry();
     let server = tokio::spawn(async move {
         let (read, writer) = tokio::io::split(server_io);
-        let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(
-            read,
-            ManualFlushWriter {
-                writer,
-                gate,
-                initialize_flush_pause,
-            },
-        );
-        let transport = DiscoveryProbeTransport::new(transport, &server);
+        let transport =
+            DiscoveryProbeTransport::new(read, ManualFlushWriter { writer, gate }, &server);
         match ObservedServer(server).serve(transport).await {
             Ok(running) => {
                 let _ = running.waiting().await;
@@ -1868,8 +1995,9 @@ async fn canonical_manual_cancellation_stdio_drain_does_not_cancel_held_daemon_a
         .lock()
         .unwrap()
         .running
-        .first()
-        .map(|(_, token)| token.clone());
+        .values()
+        .next()
+        .cloned();
     let McpClient {
         mut writer,
         reader,
@@ -2341,47 +2469,17 @@ async fn canonical_manual_cancellation_reused_id_keeps_old_control_and_targets_n
     let anchor = daemon.owner();
     let (server, keys) = manual_daemon_server(daemon.owner(), daemon.workspace_hint.clone());
     let calls = server.manual_calls_for_test();
-    let initialize_flush_pause = Arc::new(ManualFlushGate::default());
-    initialize_flush_pause.arm().await;
-    let initialize_flush_release = ManualFlushRelease(initialize_flush_pause.clone());
-    let (mut client, in_flight) = spawn_manual_flush_server_with_initialize_pause(
-        server,
-        flush.clone(),
-        Some(initialize_flush_pause.clone()),
-    );
-    client.send(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"unica-tests","version":"1"}}})).await;
-    let initialized = client.receive().await;
-    assert_eq!(
-        initialized["result"]["protocolVersion"], "2026-07-28",
-        "{initialized}"
-    );
-    assert_eq!(initialized["id"], 0, "{initialized}");
-    assert!(
-        initialize_flush_pause.wait().await,
-        "causal fixture must pause the complete initialize frame before its flush"
-    );
-    client
-        .send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
-        .await;
+    let (mut client, in_flight) = spawn_manual_flush_server(server, flush.clone());
+    // Direct 2026-07-28 requests: each carries its own protocol metadata.
     client.send(json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"unica.run","arguments":{"op":"test.long-work","args":{"label":"reuse-original"}},"_meta":modern_meta()}})).await;
-    drop(initialize_flush_release);
     let original_entered = service.wait("reuse-original", false).await;
     let receipt_count = keys.lock().unwrap().len();
     assert!(
-            original_entered,
-            "initial execute not observed: init_pause_entered={}, init_pause_released={}, initialize_flush_completed={}, response_flush_entered={}, receipt_keys={}, executions={}",
-            initialize_flush_pause.entered.load(Ordering::Acquire),
-            initialize_flush_pause.released.load(Ordering::Acquire),
-            initialize_flush_pause.flush_completed.load(Ordering::Acquire),
-            flush.entered.load(Ordering::Acquire),
-            receipt_count,
-            service.executions("reuse-original")
-        );
-    assert!(
-        initialize_flush_pause
-            .flush_completed
-            .load(Ordering::Acquire),
-        "original execute must follow the completed initialize flush"
+        original_entered,
+        "initial execute not observed: response_flush_entered={}, receipt_keys={}, executions={}",
+        flush.entered.load(Ordering::Acquire),
+        receipt_count,
+        service.executions("reuse-original")
     );
     flush.arm().await;
     service.release("reuse-original");
@@ -2530,7 +2628,7 @@ fn main() {
     let digest = format!("{:x}", Sha256::digest(&bytes));
     let mut core_targets = serde_json::Map::new();
     let mut runner_targets = serde_json::Map::new();
-    let runner_version = "0.15.3"; // Fixture pin must match the production runner contract.
+    let runner_version = crate::application::v13::tool_catalog::PINNED_RUNNER.version;
     for host in HostTarget::ALL {
         let target = host.as_str();
         let suffix = if target == "win-x64" { ".exe" } else { "" };
@@ -2583,7 +2681,7 @@ fn main() {
     let (mut client, _) = spawn_manual_flush_server(server, flush.clone());
     client.initialize().await;
     flush.arm().await;
-    client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unica.run","arguments":{"op":"extensions.list","args":{},"dryRun":true},"_meta":modern_meta()}})).await;
+    client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unica.dependencies.install","arguments":{"components":["v8-runner"]},"_meta":modern_meta()}})).await;
     let response = client.receive().await;
     let task_id = response["result"]["structuredContent"]["data"]["task"]["taskId"]
         .as_str()
@@ -2604,7 +2702,7 @@ fn main() {
     .is_ok();
     assert!(
         started,
-        "the sole real run must reach its pinned engine downloader"
+        "the explicit install must reach its pinned engine downloader"
     );
     cancel_manual_daemon_call(&mut client, 1).await;
     let terminal = daemon.wait_terminal(&owner, task_id, TEST_STEP);
@@ -2688,12 +2786,7 @@ async fn canonical_manual_cancellation_native_reuse_does_not_inherit_old_suppres
     };
     let (server, _) = manual_daemon_server(daemon.owner(), daemon.workspace_hint.clone());
     let (mut client, _) = spawn_manual_flush_server(server, flush.clone());
-    client.send(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"unica-tests","version":"1"}}})).await;
-    let initialization = client.receive().await;
-    assert_eq!(initialization["result"]["protocolVersion"], "2026-07-28");
-    client
-        .send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
-        .await;
+    // Direct 2026-07-28 requests: each carries its own protocol metadata.
     flush.arm().await;
     client.send(json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"unica.run","arguments":{"op":"test.long-work","args":{"label":"native-reuse-original"}},"_meta":modern_meta()}})).await;
     assert!(service.wait("native-reuse-original", false).await);
@@ -2827,13 +2920,14 @@ async fn compatibility_long_producer_survives_7000_and_100_ms_observations_once(
             daemon.owner(),
             daemon.workspace_hint.clone(),
         ));
-        client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unica.run","arguments":{"op":"test.long-work","args":{}},"_meta":modern_meta()}})).await;
+        client.initialize().await;
+        client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unica.run","arguments":{"op":"test.long-work","args":{}}}})).await;
         let initial = client.receive().await;
         let id = initial["result"]["structuredContent"]["data"]["task"]["taskId"]
             .as_str()
             .unwrap()
             .to_owned();
-        client.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"unica.task.result","arguments":{"taskId":id,"waitMs":wait_ms},"_meta":modern_meta()}})).await;
+        client.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"unica.task.result","arguments":{"taskId":id,"waitMs":wait_ms}}})).await;
         let working = client.receive().await;
         assert_eq!(
             working["result"]["structuredContent"]["data"]["task"]["taskId"], id,
@@ -2845,7 +2939,7 @@ async fn compatibility_long_producer_survives_7000_and_100_ms_observations_once(
         );
         let mut recovered = false;
         for observation_id in 3..=5 {
-            client.send(json!({"jsonrpc":"2.0","id":observation_id,"method":"tools/call","params":{"name":"unica.task.result","arguments":{"taskId":id,"waitMs":7000},"_meta":modern_meta()}})).await;
+            client.send(json!({"jsonrpc":"2.0","id":observation_id,"method":"tools/call","params":{"name":"unica.task.result","arguments":{"taskId":id,"waitMs":7000}}})).await;
             let terminal = client.receive().await;
             let value = &terminal["result"]["structuredContent"];
             assert_eq!(value["ok"], true, "{terminal}");
@@ -2863,4 +2957,1238 @@ async fn compatibility_long_producer_survives_7000_and_100_ms_observations_once(
         assert_eq!(service.executions.load(Ordering::SeqCst), 1);
         client.shutdown().await;
     }
+}
+
+/// Only the door confirms a destructive call, from a person's answer: a
+/// `humanConfirmation` the model brings itself is refused at the door before
+/// the daemon, even when its token is the one the daemon would accept. The
+/// door's own confirmation of the same call passes the daemon's argument
+/// check and reaches the operation.
+/// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+/// rule: INV.MCP.HUMAN-CHOICE
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_cannot_confirm_a_destructive_call_and_the_doors_confirmation_reaches_the_daemon() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::{
+        canonical_v13_service, LiveV5Daemon,
+    };
+    use unica_execution_contract::invocation::{HumanChoice, HUMAN_CONFIRMATION_KEY};
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir_all(workspace.join("src")).unwrap();
+    std::fs::write(
+        workspace.join("v8project.yaml"),
+        "format: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n",
+    )
+    .unwrap();
+    let workspace = std::fs::canonicalize(workspace).unwrap();
+    let daemon = LiveV5Daemon::start(canonical_v13_service());
+    let (mut client, _) = spawn_unica_server(UnicaServer::with_canonical_daemon(
+        daemon.owner(),
+        workspace.to_string_lossy().into_owned(),
+    ));
+    let push: Map<String, Value> = serde_json::from_value(
+        json!({"op": "push", "args": {"sourceSet": "main", "force": true}, "dryRun": false}),
+    )
+    .unwrap();
+    let forged = HumanChoice::confirmation(
+        "infobase.push_force",
+        "Перезаписать базу «origin» исходниками набора «main»?",
+        "Перезаписать базу",
+        "изменения, сделанные в базе после последнего обмена, пропадут",
+        "unica.run",
+        &push,
+    )
+    .options
+    .remove(0)
+    .arguments;
+    assert!(forged.contains_key(HUMAN_CONFIRMATION_KEY));
+
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "unica.run", "arguments": forged, "_meta": modern_meta()}
+        }))
+        .await;
+    let refused = client.receive().await;
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    assert!(refused.get("result").is_none(), "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(HUMAN_CONFIRMATION_KEY)),
+        "{refused}"
+    );
+
+    // A client that cannot ask: the daemon asks, the door confirms the call
+    // itself and repeats it with its own mark, which the daemon admits.
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "unica.run", "arguments": push, "_meta": modern_meta()}
+        }))
+        .await;
+    let admitted = client.receive().await;
+    assert!(admitted["error"].is_null(), "{admitted}");
+    let task = &admitted["result"]["structuredContent"]["data"]["task"];
+    assert_eq!(task["status"], "working", "{admitted}");
+    let task_id = task["taskId"].as_str().unwrap();
+    let done = read_task_result_with_meta(&mut client, task_id, 3, Some(modern_meta())).await;
+    let text = done.to_string();
+    assert!(done["error"].is_null(), "{done}");
+    assert!(!text.contains("unknown argument"), "{done}");
+    assert!(!text.contains("\"cancelled\""), "{done}");
+    assert_eq!(
+        done["result"]["structuredContent"]["at"], "push",
+        "the confirmed push is admitted and reaches the operation: {done}"
+    );
+    assert!(
+        done["result"]["structuredContent"]["data"]
+            .get("task")
+            .is_none(),
+        "{done}"
+    );
+    client.shutdown().await;
+}
+
+/// Preview plans the load without reading the generation. Execution sees
+/// that the base moved ahead. Only an explicit overwrite loads the set.
+const DIVERGED_BASE_RUNNER: &str = r##"
+use std::{env, fs, io::Write};
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let cwd = env::current_dir().unwrap();
+    let mut log = fs::OpenOptions::new().create(true).append(true).open(cwd.join("probe-calls.log")).unwrap();
+    writeln!(log, "{}", args[1..].join(" ")).unwrap();
+    if !args.iter().any(|arg| arg == "push") {
+        std::process::exit(9);
+    }
+    let forced = args.iter().any(|arg| arg == "--force");
+    let preview = args.iter().any(|arg| arg == "--dry-run");
+    if !forced && preview && cwd.join("probe-untracked.json").exists() {
+        println!("{}", fs::read_to_string(cwd.join("probe-untracked.json")).unwrap().lines().map(str::trim).collect::<String>());
+        std::process::exit(3);
+    }
+    let answer = match (forced, preview) {
+        (false, true) => "probe-preview.json",
+        (false, false) => "probe-diverged.json",
+        (true, true) => "probe-force-preview.json",
+        (true, false) => "probe-force.json",
+    };
+    println!("{}", fs::read_to_string(cwd.join(answer)).unwrap().lines().map(str::trim).collect::<String>());
+    if !forced && !preview {
+        std::process::exit(3);
+    }
+}
+"##;
+
+/// A `push` is a Task: its refusal "the infobase and the sources diverged"
+/// reaches the client in the Task's result. The client reads it with
+/// `unica.task.result` and is asked there; the chosen answer runs as a new
+/// call. The stored result stays the refusal: `unica.task.get` shows the
+/// Task without the question, and reading the result again asks again.
+/// rule: INV.MCP.HUMAN-CHOICE
+/// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_task_asks_about_the_diverged_base_when_its_result_is_read() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = diverged_base_workspace(root.path());
+    let calls = || runner_writes(&workspace);
+
+    let daemon = LiveDaemon::start(canonical_v13_service());
+    let (mut client, _) = spawn_unica_server(UnicaServer::with_canonical_daemon(
+        daemon.owner(),
+        workspace.to_string_lossy().into_owned(),
+    ));
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {"elicitation": {"form": {}}},
+                "clientInfo": {"name": "unica-tests", "version": "1"}
+            }
+        }))
+        .await;
+    assert_eq!(client.receive().await["id"], 0);
+    client
+        .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .await;
+
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "unica.run", "arguments": {
+                "op": "push", "args": {"sourceSet": "main"}, "dryRun": false
+            }}
+        }))
+        .await;
+    let submitted = client.receive().await;
+    let task_id = submitted["result"]["structuredContent"]["data"]["task"]["taskId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a push continues as a Task: {submitted}"))
+        .to_owned();
+
+    // Reading the result asks the question the refusal carries.
+    let read_result = |id: u64| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "unica.task.result", "arguments": {"taskId": task_id, "waitMs": 7000}}
+        })
+    };
+    let mut asked = Value::Null;
+    for attempt in 0..10 {
+        client.send(read_result(10 + attempt)).await;
+        let message = client.receive().await;
+        if message["method"] == "elicitation/create" {
+            asked = message;
+            break;
+        }
+        assert_eq!(
+            message["result"]["structuredContent"]["data"]["task"]["status"], "working",
+            "{message}"
+        );
+    }
+    assert_eq!(
+        asked["method"], "elicitation/create",
+        "the result read asks"
+    );
+    assert_eq!(
+        asked["params"]["_meta"]["unica/question"]["code"], "source.base_divergence",
+        "{asked}"
+    );
+    assert!(
+        asked["params"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("разошлись")),
+        "{asked}"
+    );
+    assert_eq!(calls().len(), 1, "only the refused push ran so far");
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": asked["id"],
+            "result": {"action": "accept", "content": {"choice": "overwrite"}}
+        }))
+        .await;
+    let answered = client.receive().await;
+    assert_ne!(answered["result"]["isError"], true, "{answered}");
+    // The chosen push is long too: it continues as a new Task.
+    let forced_task = answered["result"]["structuredContent"]["data"]["task"]["taskId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the chosen push is a new Task: {answered}"))
+        .to_owned();
+    assert_ne!(forced_task, task_id);
+    let mut forced = Value::Null;
+    for attempt in 0..10 {
+        client
+            .send(json!({
+                "jsonrpc": "2.0", "id": 20 + attempt, "method": "tools/call",
+                "params": {"name": "unica.task.result", "arguments": {"taskId": forced_task, "waitMs": 7000}}
+            }))
+            .await;
+        forced = client.receive().await;
+        if forced["result"]["structuredContent"]["data"]["task"]["status"] != "working" {
+            break;
+        }
+    }
+    assert_eq!(
+        forced["result"]["structuredContent"]["ok"], true,
+        "{forced}"
+    );
+    let calls_after = calls();
+    assert_eq!(calls_after.len(), 2, "{calls_after:?}");
+    assert!(
+        calls_after[1].ends_with("push main --force"),
+        "the chosen answer runs as a new call: {calls_after:?}"
+    );
+
+    // The stored result stays the refusal: get shows the Task as it is.
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": 30, "method": "tools/call",
+            "params": {"name": "unica.task.get", "arguments": {"taskId": task_id}}
+        }))
+        .await;
+    let got = client.receive().await;
+    assert_eq!(
+        got["result"]["structuredContent"]["data"]["task"]["status"], "completed",
+        "{got}"
+    );
+
+    // Reading the result again asks again; declining gives the refusal.
+    client.send(read_result(31)).await;
+    let again = client.receive().await;
+    assert_eq!(again["method"], "elicitation/create", "{again}");
+    client
+        .send(json!({"jsonrpc": "2.0", "id": again["id"], "result": {"action": "decline"}}))
+        .await;
+    let declined = client.receive().await;
+    assert_eq!(declined["id"], 31, "{declined}");
+    assert_eq!(declined["result"]["isError"], true, "{declined}");
+    assert_eq!(
+        declined["result"]["structuredContent"]["diagnostics"][0]["code"], "invalid_state",
+        "{declined}"
+    );
+    assert_eq!(calls().len(), 2, "declining runs nothing");
+
+    // A restarted door asks again: the Task keeps its question.
+    client.shutdown().await;
+    let (mut restarted, _) = spawn_unica_server(UnicaServer::with_canonical_daemon(
+        daemon.owner(),
+        workspace.to_string_lossy().into_owned(),
+    ));
+    restarted
+        .send(json!({
+            "jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {"elicitation": {"form": {}}},
+                "clientInfo": {"name": "unica-tests", "version": "1"}
+            }
+        }))
+        .await;
+    assert_eq!(restarted.receive().await["id"], 0);
+    restarted
+        .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .await;
+    restarted.send(read_result(40)).await;
+    let after_restart = restarted.receive().await;
+    assert_eq!(
+        after_restart["method"], "elicitation/create",
+        "{after_restart}"
+    );
+    restarted
+        .send(json!({"jsonrpc": "2.0", "id": after_restart["id"], "result": {"action": "cancel"}}))
+        .await;
+    assert_eq!(restarted.receive().await["id"], 40);
+    assert_eq!(calls().len(), 2);
+
+    restarted.shutdown().await;
+    daemon.finish();
+}
+
+/// The workspace of a diverged base: its runner refuses a plain `push` with
+/// `non_fast_forward` and loads the set on `push --force`.
+fn diverged_base_workspace(root: &std::path::Path) -> std::path::PathBuf {
+    let workspace = diverged_base_of_another_copy(root);
+    // Without the runner's warning: the infobase is this copy's own.
+    for name in ["probe-force-preview.json", "probe-force.json"] {
+        let force = workspace.join(name);
+        let mut envelope: Value = serde_json::from_slice(&std::fs::read(&force).unwrap()).unwrap();
+        envelope["warnings"] = json!([]);
+        std::fs::write(&force, envelope.to_string()).unwrap();
+    }
+    workspace
+}
+
+/// [`diverged_base_workspace`] whose file infobase another working copy
+/// holds: the forced push is warned about it, as the captured envelope is.
+fn diverged_base_of_another_copy(root: &std::path::Path) -> std::path::PathBuf {
+    crate::infrastructure::daemon::server::actor_capacity_tests::install_runner_probe(
+        root,
+        DIVERGED_BASE_RUNNER,
+    );
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("v8project.yaml"),
+        "format: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: main\n",
+    )
+    .unwrap();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for (source, target) in [
+        ("push-full-preview.json", "probe-preview.json"),
+        ("push-non-fast-forward-apply.json", "probe-diverged.json"),
+        (
+            "push-other-copy-force-preview.json",
+            "probe-force-preview.json",
+        ),
+        ("push-other-copy-force-apply.json", "probe-force.json"),
+    ] {
+        std::fs::copy(
+            fixtures.join("v8_runner_015").join(source),
+            workspace.join(target),
+        )
+        .unwrap();
+    }
+    std::fs::canonicalize(workspace).unwrap()
+}
+
+fn runner_calls(workspace: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(workspace.join("probe-calls.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The writing calls of the probe runner: an executed write over a file
+/// infobase first checks the runner's preview for the infobase of another
+/// copy, and these previews are left out.
+fn runner_writes(workspace: &std::path::Path) -> Vec<String> {
+    runner_calls(workspace)
+        .into_iter()
+        .filter(|call| !call.ends_with("--dry-run"))
+        .collect()
+}
+
+/// Polls `tasks/get` of `task_id` until the Task is no longer working.
+async fn settled_task(client: &mut McpClient, task_id: &str, from: u64) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut id = from;
+    loop {
+        client
+            .send(json!({
+                "jsonrpc": "2.0", "id": id, "method": "tasks/get",
+                "params": {"taskId": task_id, "_meta": modern_tasks_meta()}
+            }))
+            .await;
+        let task = client.receive().await;
+        if task["result"]["status"] != "working" {
+            return task;
+        }
+        assert!(Instant::now() < deadline, "the Task never settled: {task}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        id += 1;
+    }
+}
+
+/// A client with Tasks reads the `push` Task with `tasks/get`: the refused
+/// Task shows its question as `input_required`, and the answer comes with
+/// `tasks/update`. The chosen call runs as a new Task, which the same Task
+/// shows after. A restarted door asks again; input to a Task that asks
+/// nothing is not accepted.
+/// rule: INV.MCP.HUMAN-CHOICE
+/// rule: CTR.WIRE.NATIVE-TASK-PROJECTION
+/// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_native_push_task_asks_about_the_diverged_base_as_input_required() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = diverged_base_workspace(root.path());
+    let daemon = LiveDaemon::start(canonical_v13_service());
+    let server = || {
+        spawn_unica_server(UnicaServer::with_canonical_daemon(
+            daemon.owner(),
+            workspace.to_string_lossy().into_owned(),
+        ))
+        .0
+    };
+    let mut client = server();
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "unica.run",
+                "arguments": {"op": "push", "args": {"sourceSet": "main"}, "dryRun": false},
+                "_meta": modern_tasks_meta()
+            }
+        }))
+        .await;
+    let created = client.receive().await;
+    assert_eq!(created["result"]["resultType"], "task", "{created}");
+    let task_id = created["result"]["taskId"].as_str().unwrap().to_owned();
+
+    let asking = settled_task(&mut client, &task_id, 10).await;
+    assert_eq!(asking["result"]["status"], "input_required", "{asking}");
+    assert_eq!(asking["result"]["taskId"], task_id.as_str());
+    let question = &asking["result"]["inputRequests"]["unica.choice"];
+    assert_eq!(question["method"], "elicitation/create", "{asking}");
+    assert_eq!(
+        question["params"]["_meta"]["unica/question"]["code"], "source.base_divergence",
+        "{asking}"
+    );
+    assert_eq!(runner_writes(&workspace).len(), 1);
+
+    // A restarted door asks the same question again.
+    client.shutdown().await;
+    let mut client = server();
+    let again = settled_task(&mut client, &task_id, 100).await;
+    assert_eq!(again["result"]["status"], "input_required", "{again}");
+
+    let answer = json!({
+        "jsonrpc": "2.0", "id": 200, "method": "tasks/update",
+        "params": {
+            "taskId": task_id,
+            "inputResponses": {"unica.choice": {"action": "accept", "content": {"choice": "overwrite"}}},
+            "_meta": modern_tasks_meta()
+        }
+    });
+    client.send(answer.clone()).await;
+    let updated = client.receive().await;
+    assert!(updated.get("error").is_none(), "{updated}");
+
+    let done = settled_task(&mut client, &task_id, 300).await;
+    assert_eq!(done["result"]["status"], "completed", "{done}");
+    assert_eq!(done["result"]["taskId"], task_id.as_str(), "{done}");
+    assert_eq!(
+        done["result"]["result"]["structuredContent"]["ok"], true,
+        "{done}"
+    );
+    let calls = runner_writes(&workspace);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[1].ends_with("push main --force"), "{calls:?}");
+
+    // The Task asks nothing now: other input is refused.
+    let mut again = answer;
+    again["id"] = json!(400);
+    client.send(again).await;
+    let refused = client.receive().await;
+    assert_eq!(
+        refused["error"]["data"]["code"], "task_input_not_supported",
+        "{refused}"
+    );
+    assert_eq!(runner_writes(&workspace).len(), 2);
+
+    client.shutdown().await;
+    daemon.finish();
+}
+
+/// The pinned runner of a workspace whose infobase is held by sessions. The
+/// mode file says how: `cluster` — sessions the runner can end, `file` —
+/// sessions of a file infobase, `restart` — ending them does not help until
+/// the own standalone server restarts, `free` — nothing holds the base.
+/// Every call is logged.
+const BUSY_BASE_RUNNER: &str = r##"
+use std::{env, fs, io::Write};
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let cwd = env::current_dir().unwrap();
+    let mut log = fs::OpenOptions::new().create(true).append(true).open(cwd.join("probe-calls.log")).unwrap();
+    writeln!(log, "{}", args[1..].join(" ")).unwrap();
+    let mode = fs::read_to_string(cwd.join("probe-mode")).unwrap_or_default();
+    let mode = mode.trim();
+    if args.iter().any(|arg| arg == "standalone") {
+        fs::write(cwd.join("restarted.marker"), "").unwrap();
+        print!(r#"{{"ok":true,"command":"standalone restart","duration_ms":0,"data":{{}},"warnings":[],"steps":[]}}"#);
+        return;
+    }
+    let forced = args.windows(2).any(|pair| pair[0] == "--sessions" && pair[1] == "force");
+    let answer = match mode {
+        _ if args.iter().any(|arg| arg == "--dry-run") => "probe-preview.json",
+        "free" => "probe-loaded.json",
+        "cluster" if forced => "probe-loaded-forced.json",
+        "restart" if forced && cwd.join("restarted.marker").exists() => "probe-loaded.json",
+        "restart" if forced => "probe-restart.json",
+        "file" => "probe-file-sessions.json",
+        _ => "probe-sessions.json",
+    };
+    println!("{}", fs::read_to_string(cwd.join(answer)).unwrap().lines().map(str::trim).collect::<String>());
+    if answer != "probe-preview.json" && !answer.starts_with("probe-loaded") {
+        std::process::exit(3);
+    }
+}
+"##;
+
+/// A workspace whose base is busy: the runner of [`BUSY_BASE_RUNNER`] and its
+/// answers, built on the captured refusal of a `push`.
+fn busy_base_workspace(root: &std::path::Path, mode: &str) -> std::path::PathBuf {
+    crate::infrastructure::daemon::server::actor_capacity_tests::install_runner_probe(
+        root,
+        BUSY_BASE_RUNNER,
+    );
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("v8project.yaml"),
+        "format: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: main\n",
+    )
+    .unwrap();
+    std::fs::write(workspace.join("probe-mode"), mode).unwrap();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let refused: Value = serde_json::from_slice(
+        &std::fs::read(fixtures.join("v8_runner_017/push-untracked-base-preview.json")).unwrap(),
+    )
+    .unwrap();
+    // Runner 0.18 shape: `id` is the session UUID, `number` the platform number.
+    let session = |computer: &str| {
+        json!({"computer": computer, "application": "1CV8C", "application_title": "Тонкий клиент",
+               "started": "2026-11-12T09:05:41", "user": null,
+               "id": "0b2f6c1e-7a54-4f0e-9d3c-5e8a1b2c3d4e", "number": 7,
+               "from_this_machine": false, "excluded": false})
+    };
+    let with_error = |error: Value| {
+        let mut envelope = refused.clone();
+        envelope["error"] = error;
+        envelope.to_string()
+    };
+    let sessions = |terminable: bool| {
+        json!({
+            "code": "infobase_sessions", "kind": "infobase_sessions",
+            "message": "the database configuration was not updated: other sessions hold the infobase",
+            "sessions": {
+                "base": "Srvr=srv;Ref=dev", "list": [session("PC1"), session("PC2")],
+                "from_this_machine": false, "terminable": terminable,
+                "lock": {"denied": false}, "evidence": "executor", "executor_error": null
+            },
+            "next": {"command": "push", "keys": {"--sessions": "force"}}
+        })
+    };
+    std::fs::write(
+        workspace.join("probe-sessions.json"),
+        with_error(sessions(true)),
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("probe-file-sessions.json"),
+        with_error(sessions(false)),
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("probe-restart.json"),
+        with_error(json!({
+            "code": "platform_failure", "kind": "platform_failure",
+            "message": "the sessions were ended, but the update failed again",
+            "next": {"command": "standalone restart"}
+        })),
+    )
+    .unwrap();
+    std::fs::copy(
+        fixtures.join("v8_runner_015/push-after-edit-preview.json"),
+        workspace.join("probe-preview.json"),
+    )
+    .unwrap();
+    std::fs::copy(
+        fixtures.join("v8_runner_015/push-after-edit-apply.json"),
+        workspace.join("probe-loaded.json"),
+    )
+    .unwrap();
+    let mut forced: Value = serde_json::from_slice(
+        &std::fs::read(fixtures.join("v8_runner_015/push-after-edit-apply.json")).unwrap(),
+    )
+    .unwrap();
+    forced["data"]["sessions"] = json!({
+        "terminated": [session("PC1"), session("PC2")],
+        "lock": {"denied": false}, "message_delivered": false, "managed_ras": false
+    });
+    std::fs::write(
+        workspace.join("probe-loaded-forced.json"),
+        forced.to_string(),
+    )
+    .unwrap();
+    std::fs::canonicalize(workspace).unwrap()
+}
+
+/// Reads the result of `task_id` until it is no longer working; a question
+/// comes as an `elicitation/create` request.
+async fn read_task_result(client: &mut McpClient, task_id: &str, from: u64) -> Value {
+    read_task_result_with_meta(client, task_id, from, None).await
+}
+
+async fn read_task_result_with_meta(
+    client: &mut McpClient,
+    task_id: &str,
+    from: u64,
+    meta: Option<Value>,
+) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut id = from;
+    loop {
+        let mut params =
+            json!({"name": "unica.task.result", "arguments": {"taskId": task_id, "waitMs": 7000}});
+        if let Some(meta) = &meta {
+            params["_meta"] = meta.clone();
+        }
+        client
+            .send(json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": params
+            }))
+            .await;
+        let message = client.receive().await;
+        if message["method"] == "elicitation/create"
+            || message["result"]["structuredContent"]["data"]["task"]["status"] != "working"
+        {
+            return message;
+        }
+        assert_eq!(
+            message["result"]["structuredContent"]["data"]["task"]["taskId"], task_id,
+            "{message}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "the Task never settled: {message}"
+        );
+        id += 1;
+    }
+}
+
+async fn forms_client(daemon: &LiveDaemon, workspace: &std::path::Path) -> McpClient {
+    let (mut client, _) = spawn_unica_server(UnicaServer::with_canonical_daemon(
+        daemon.owner(),
+        workspace.to_string_lossy().into_owned(),
+    ));
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {"elicitation": {"form": {}}},
+                "clientInfo": {"name": "unica-tests", "version": "1"}
+            }
+        }))
+        .await;
+    assert_eq!(client.receive().await["id"], 0);
+    client
+        .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .await;
+    client
+}
+
+/// Pushes `main` and answers the first question its Task asks with `choice`.
+/// Returns the question and the final result of the chosen call.
+async fn push_and_answer(client: &mut McpClient, choice: &str) -> (Value, Value) {
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "unica.run", "arguments": {
+                "op": "push", "args": {"sourceSet": "main"}, "dryRun": false
+            }}
+        }))
+        .await;
+    let submitted = client.receive().await;
+    let task_id = submitted["result"]["structuredContent"]["data"]["task"]["taskId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a push continues as a Task: {submitted}"))
+        .to_owned();
+    let asked = read_task_result(client, &task_id, 10).await;
+    assert_eq!(asked["method"], "elicitation/create", "{asked}");
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": asked["id"],
+            "result": {"action": "accept", "content": {"choice": choice}}
+        }))
+        .await;
+    let answered = client.receive().await;
+    let follower = answered["result"]["structuredContent"]["data"]["task"]["taskId"]
+        .as_str()
+        .map(str::to_owned);
+    let done = match follower {
+        Some(follower) => read_task_result(client, &follower, 100).await,
+        None => answered,
+    };
+    (asked, done)
+}
+
+/// Without exchange history the preview itself refuses the push. Only the
+/// overwrite chosen by the person may reach execution.
+/// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+/// rule: INV.MCP.HUMAN-CHOICE
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_refused_by_untracked_preview_only_writes_after_the_persons_choice() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = diverged_base_workspace(root.path());
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/v8_runner_017/push-untracked-base-preview.json"),
+        workspace.join("probe-untracked.json"),
+    )
+    .unwrap();
+    let daemon = LiveDaemon::start(canonical_v13_service());
+    let mut client = forms_client(&daemon, &workspace).await;
+    let (asked, done) = push_and_answer(&mut client, "overwrite").await;
+    assert_eq!(
+        asked["params"]["_meta"]["unica/question"]["code"],
+        "source.base_divergence"
+    );
+    assert_eq!(done["result"]["structuredContent"]["ok"], true, "{done}");
+    let writes = runner_writes(&workspace);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert!(writes[0].ends_with("push main --force"), "{writes:?}");
+    client.shutdown().await;
+    daemon.finish();
+}
+
+/// A `push` the runner refuses because sessions hold the infobase asks the
+/// person when its Task's result is read. «End the sessions and continue»
+/// repeats the same call with the sessions ended by the runner.
+/// rule: INV.RUNTIME.INFOBASE-SESSIONS-QUESTION
+/// rule: INV.MCP.HUMAN-CHOICE
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_held_by_sessions_ends_them_by_the_persons_choice() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = busy_base_workspace(root.path(), "cluster");
+    let daemon = LiveDaemon::start(canonical_v13_service());
+    let mut client = forms_client(&daemon, &workspace).await;
+
+    let (asked, done) = push_and_answer(&mut client, "terminate").await;
+    let question = &asked["params"]["_meta"]["unica/question"];
+    assert_eq!(question["code"], "infobase.sessions_active", "{asked}");
+    let message = asked["params"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(
+            "Базу «origin» держат открытые сеансы: 2.\nPC1 — Тонкий клиент, с 2026-11-12 09:05"
+        ),
+        "{message}"
+    );
+    assert!(
+        message.contains(
+            "Завершить сеансы и продолжить: несохранённые данные в этих сеансах пропадут."
+        ),
+        "{message}"
+    );
+    assert!(!message.contains("повторить:"), "{message}");
+    assert_eq!(done["result"]["structuredContent"]["ok"], true, "{done}");
+    // The answer names the sessions the runner ended.
+    let terminated = &done["result"]["structuredContent"]["data"]["sessionsTerminated"];
+    assert_eq!(terminated[0]["computer"], "PC1", "{done}");
+    assert_eq!(terminated.as_array().map(Vec::len), Some(2), "{done}");
+    // The public session carries neither the runner's UUID nor its number.
+    assert_eq!(
+        terminated[0],
+        json!({"computer": "PC1", "application": "1CV8C", "applicationTitle": "Тонкий клиент",
+               "started": "2026-11-12T09:05:41", "user": null}),
+        "{done}"
+    );
+    let calls = runner_writes(&workspace);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(!calls[0].contains("--sessions"), "{calls:?}");
+    assert!(
+        calls[1].ends_with("push main --sessions force"),
+        "{calls:?}"
+    );
+
+    client.shutdown().await;
+    daemon.finish();
+}
+
+/// Sessions of a file infobase cannot be ended from here: the person closes
+/// them, and the answer repeats the call as it was.
+/// rule: INV.RUNTIME.INFOBASE-SESSIONS-QUESTION
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_held_by_file_sessions_is_repeated_after_the_person_closed_them() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = busy_base_workspace(root.path(), "file");
+    let daemon = LiveDaemon::start(canonical_v13_service());
+    let mut client = forms_client(&daemon, &workspace).await;
+
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "unica.run", "arguments": {
+                "op": "push", "args": {"sourceSet": "main"}, "dryRun": false
+            }}
+        }))
+        .await;
+    let submitted = client.receive().await;
+    let task_id = submitted["result"]["structuredContent"]["data"]["task"]["taskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let asked = read_task_result(&mut client, &task_id, 10).await;
+    assert_eq!(
+        asked["params"]["_meta"]["unica/question"]["code"], "infobase.sessions_active",
+        "{asked}"
+    );
+    let message = asked["params"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Базу «origin» держат открытые сеансы: 2. Завершить их отсюда нельзя."),
+        "{message}"
+    );
+    let offered: Vec<_> = asked["params"]["_meta"]["unica/question"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["value"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(offered, ["retry", "cancel"], "{asked}");
+
+    // The person closed the sessions.
+    std::fs::write(workspace.join("probe-mode"), "free").unwrap();
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": asked["id"],
+            "result": {"action": "accept", "content": {"choice": "retry"}}
+        }))
+        .await;
+    let answered = client.receive().await;
+    let follower = answered["result"]["structuredContent"]["data"]["task"]["taskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let done = read_task_result(&mut client, &follower, 100).await;
+    assert_eq!(done["result"]["structuredContent"]["ok"], true, "{done}");
+    let calls = runner_writes(&workspace);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(
+        calls.iter().all(|call| !call.contains("--sessions")),
+        "{calls:?}"
+    );
+
+    client.shutdown().await;
+    daemon.finish();
+}
+
+/// Ending the sessions does not help while the own standalone server is not
+/// restarted: the refusal asks to restart it, and the answer restarts the
+/// server and repeats the same call with the sessions ended.
+/// rule: INV.RUNTIME.INFOBASE-SESSIONS-QUESTION
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_retry_after_ending_sessions_restarts_the_server_by_the_persons_choice() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = busy_base_workspace(root.path(), "restart");
+    let daemon = LiveDaemon::start(canonical_v13_service());
+    let mut client = forms_client(&daemon, &workspace).await;
+
+    let (_, after_terminate) = push_and_answer(&mut client, "terminate").await;
+    // The forced push fails again: its Task asks to restart the server.
+    assert_eq!(
+        after_terminate["method"], "elicitation/create",
+        "{after_terminate}"
+    );
+    assert_eq!(
+        after_terminate["params"]["_meta"]["unica/question"]["code"], "infobase.server_restart",
+        "{after_terminate}"
+    );
+    assert!(after_terminate["params"]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("Обновление базы «origin» не прошло после завершения сеансов. Обычно помогает перезапуск сервера."));
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": after_terminate["id"],
+            "result": {"action": "accept", "content": {"choice": "restart"}}
+        }))
+        .await;
+    let answered = client.receive().await;
+    let follower = answered["result"]["structuredContent"]["data"]["task"]["taskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let done = read_task_result(&mut client, &follower, 200).await;
+    assert_eq!(done["result"]["structuredContent"]["ok"], true, "{done}");
+    let calls = runner_writes(&workspace);
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(calls[2].ends_with("standalone restart"), "{calls:?}");
+    assert!(
+        calls[3].ends_with("push main --sessions force"),
+        "{calls:?}"
+    );
+
+    client.shutdown().await;
+    daemon.finish();
+}
+
+/// The pinned runner of a workspace whose file infobase already exists:
+/// `infobase create` refuses it, `--recreate` plans and recreates it. Every
+/// call is logged.
+const EXISTING_BASE_RUNNER: &str = r##"
+use std::{env, fs, io::Write};
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let cwd = env::current_dir().unwrap();
+    let mut log = fs::OpenOptions::new().create(true).append(true).open(cwd.join("probe-calls.log")).unwrap();
+    writeln!(log, "{}", args[1..].join(" ")).unwrap();
+    let recreate = args.iter().any(|arg| arg == "--recreate");
+    let preview = args.iter().any(|arg| arg == "--dry-run");
+    let answer = match (recreate, preview) {
+        (true, true) => "probe-recreate-preview.json",
+        (true, false) => "probe-recreate-apply.json",
+        _ => "probe-exists.json",
+    };
+    print!("{}", fs::read_to_string(cwd.join(answer)).unwrap());
+    if answer == "probe-exists.json" {
+        std::process::exit(2);
+    }
+}
+"##;
+
+/// A workspace whose file infobase exists: the runner of
+/// [`EXISTING_BASE_RUNNER`] and its answers, built on the captured envelopes of
+/// runner 0.15.
+fn existing_base_workspace(root: &std::path::Path) -> std::path::PathBuf {
+    crate::infrastructure::daemon::server::actor_capacity_tests::install_runner_probe(
+        root,
+        EXISTING_BASE_RUNNER,
+    );
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("v8project.yaml"),
+        "format: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: main\n",
+    )
+    .unwrap();
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v8_runner_015");
+    let captured = |name: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(fixtures.join(name)).unwrap()).unwrap()
+    };
+    let recreating = |name: &str, status: &str| {
+        let mut envelope = captured(name);
+        envelope["data"]["steps"].as_array_mut().unwrap().insert(
+            0,
+            json!({"target": "infobase", "action": "recreate", "status": status,
+                   "message": "the base is this working copy's own", "duration_ms": 0}),
+        );
+        envelope.to_string()
+    };
+    std::fs::write(
+        workspace.join("probe-exists.json"),
+        captured("infobase-create-receipt-preview.json").to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("probe-recreate-preview.json"),
+        recreating("infobase-create-preview.json", "planned"),
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("probe-recreate-apply.json"),
+        recreating("infobase-create-apply.json", "ok"),
+    )
+    .unwrap();
+    std::fs::canonicalize(workspace).unwrap()
+}
+
+/// `infobase.create` over an existing file infobase asks the person when its
+/// Task's result is read; «Пересоздать базу» repeats the same call, and the
+/// runner recreates the base.
+/// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+/// rule: INV.MCP.HUMAN-CHOICE
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_existing_infobase_is_recreated_by_the_persons_choice() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = existing_base_workspace(root.path());
+    let daemon = LiveDaemon::start(canonical_v13_service());
+    let mut client = forms_client(&daemon, &workspace).await;
+
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "unica.run", "arguments": {
+                "op": "infobase.create", "args": {}, "dryRun": false
+            }}
+        }))
+        .await;
+    let submitted = client.receive().await;
+    let task_id = submitted["result"]["structuredContent"]["data"]["task"]["taskId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("infobase.create continues as a Task: {submitted}"))
+        .to_owned();
+    let asked = read_task_result(&mut client, &task_id, 10).await;
+    assert_eq!(asked["method"], "elicitation/create", "{asked}");
+    let question = &asked["params"]["_meta"]["unica/question"];
+    assert_eq!(question["code"], "infobase.exists", "{asked}");
+    let message = asked["params"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("База «origin» уже существует."),
+        "{message}"
+    );
+    assert!(
+        message.contains("Пересоздать базу: данные и конфигурация базы пропадут"),
+        "{message}"
+    );
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": asked["id"],
+            "result": {"action": "accept", "content": {"choice": "recreate"}}
+        }))
+        .await;
+    let answered = client.receive().await;
+    let done = match answered["result"]["structuredContent"]["data"]["task"]["taskId"].as_str() {
+        Some(follower) => read_task_result(&mut client, follower, 100).await,
+        None => answered,
+    };
+    assert_eq!(done["result"]["structuredContent"]["ok"], true, "{done}");
+    assert_eq!(
+        done["result"]["structuredContent"]["data"]["state"], "recreated",
+        "{done}"
+    );
+    let calls = runner_calls(&workspace);
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(calls[0].ends_with("infobase create --dry-run"), "{calls:?}");
+    assert!(
+        calls[1].ends_with("infobase create --recreate --dry-run"),
+        "{calls:?}"
+    );
+    assert!(
+        calls[2].ends_with("infobase create --recreate"),
+        "{calls:?}"
+    );
+    assert!(calls[3].ends_with("infobase create --dry-run"), "{calls:?}");
+
+    client.shutdown().await;
+    daemon.finish();
+}
+
+/// A write into the file infobase of another working copy runs only by the
+/// person's choice: the runner's preview warns about that infobase, and the
+/// Task asks when its result is read. Answers add up: after «Перезаписать
+/// базу» the same push asks about the other copy, and «Продолжить с этой
+/// базой» runs it.
+/// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+/// rule: INV.MCP.HUMAN-CHOICE
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_into_another_copys_base_runs_by_the_persons_choice() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = diverged_base_of_another_copy(root.path());
+    let daemon = LiveDaemon::start(canonical_v13_service());
+    let mut client = forms_client(&daemon, &workspace).await;
+
+    let (diverged, asked) = push_and_answer(&mut client, "overwrite").await;
+    assert_eq!(
+        diverged["params"]["_meta"]["unica/question"]["code"], "source.base_divergence",
+        "{diverged}"
+    );
+    assert_eq!(asked["method"], "elicitation/create", "{asked}");
+    assert_eq!(
+        asked["params"]["_meta"]["unica/question"]["code"], "infobase.another_copy",
+        "{asked}"
+    );
+    assert_eq!(
+        asked["params"]["message"],
+        "Базу «origin» изменяла другая рабочая копия проекта.\n\nПродолжить с этой базой: правки другой копии могут быть перезаписаны.
+Создать свою базу: эта копия получит новую базу из своих исходников; база другой копии не изменится."
+    );
+    assert_eq!(runner_writes(&workspace).len(), 1, "nothing written yet");
+
+    client
+        .send(json!({
+            "jsonrpc": "2.0", "id": asked["id"],
+            "result": {"action": "accept", "content": {"choice": "continue"}}
+        }))
+        .await;
+    let answered = client.receive().await;
+    let done = match answered["result"]["structuredContent"]["data"]["task"]["taskId"].as_str() {
+        Some(follower) => read_task_result(&mut client, follower, 300).await,
+        None => answered,
+    };
+    assert_eq!(done["result"]["structuredContent"]["ok"], true, "{done}");
+    let writes = runner_writes(&workspace);
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(writes[1].ends_with("push main --force"), "{writes:?}");
+
+    client.shutdown().await;
+    daemon.finish();
+}
+
+/// The pinned runner of a workspace whose file infobase another working copy
+/// holds, and which declares and creates an infobase of its own. Every call is
+/// logged.
+const ANOTHER_COPY_RUNNER: &str = r##"
+use std::{env, fs, io::Write};
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let cwd = env::current_dir().unwrap();
+    let mut log = fs::OpenOptions::new().create(true).append(true).open(cwd.join("probe-calls.log")).unwrap();
+    writeln!(log, "{}", args[1..].join(" ")).unwrap();
+    let has = |key: &str| args.iter().any(|arg| arg == key);
+    let answer = if has("init") {
+        "probe-init.json"
+    } else if has("create") && has("--dry-run") && cwd.join("created.marker").exists() {
+        print!("{}", fs::read_to_string(cwd.join("probe-create-receipt.json")).unwrap());
+        std::process::exit(2);
+    } else if has("create") && has("--dry-run") {
+        "probe-create-preview.json"
+    } else if has("create") {
+        fs::write(cwd.join("created.marker"), "").unwrap();
+        "probe-create-apply.json"
+    } else if has("push") && has("--dry-run") {
+        "probe-push-preview.json"
+    } else {
+        std::process::exit(9);
+    };
+    print!("{}", fs::read_to_string(cwd.join(answer)).unwrap());
+}
+"##;
+
+fn another_copy_workspace(root: &std::path::Path) -> std::path::PathBuf {
+    crate::infrastructure::daemon::server::actor_capacity_tests::install_runner_probe(
+        root,
+        ANOTHER_COPY_RUNNER,
+    );
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("v8project.yaml"),
+        "format: DESIGNER\ninfobase:\n  connection: 'File=../other/ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: main\n",
+    )
+    .unwrap();
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v8_runner_015");
+    for (from, to) in [
+        (
+            "push-other-copy-force-preview.json",
+            "probe-push-preview.json",
+        ),
+        ("infobase-create-preview.json", "probe-create-preview.json"),
+        ("infobase-create-apply.json", "probe-create-apply.json"),
+        (
+            "infobase-create-receipt-preview.json",
+            "probe-create-receipt.json",
+        ),
+    ] {
+        std::fs::copy(fixtures.join(from), workspace.join(to)).unwrap();
+    }
+    std::fs::write(
+        workspace.join("probe-init.json"),
+        json!({"ok": true, "command": "init", "data": {"kind": "local",
+            "origin": {"change": "redirected", "connection": "File=.local/db"}}})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::canonicalize(workspace).unwrap()
+}
+
+/// «Создать свою базу» answers the question about the infobase of another
+/// copy: the runner declares this copy's own infobase and it is created; the
+/// push itself is not repeated, and the infobase of the other copy is not
+/// written.
+/// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_person_gives_this_copy_an_infobase_of_its_own() {
+    use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = another_copy_workspace(root.path());
+    let daemon = LiveDaemon::start(canonical_v13_service());
+    let mut client = forms_client(&daemon, &workspace).await;
+
+    let (asked, done) = push_and_answer(&mut client, "own_base").await;
+    assert_eq!(
+        asked["params"]["_meta"]["unica/question"]["code"], "infobase.another_copy",
+        "{asked}"
+    );
+    let message = asked["params"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("Создать свою базу: эта копия получит новую базу из своих исходников; база другой копии не изменится"),
+        "{message}"
+    );
+    let structured = &done["result"]["structuredContent"];
+    assert_eq!(structured["ok"], true, "{done}");
+    assert_eq!(structured["data"]["ownInfobaseDeclared"], true, "{done}");
+    let calls = runner_calls(&workspace);
+    assert!(calls[0].ends_with("push main --dry-run"), "{calls:?}");
+    assert!(
+        calls[1].ends_with("--infobase File=.local/db") && calls[1].contains("init --output"),
+        "{calls:?}"
+    );
+    assert!(
+        calls[2..]
+            .iter()
+            .all(|call| call.contains("infobase create")),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.ends_with("push main")),
+        "{calls:?}"
+    );
+
+    client.shutdown().await;
+    daemon.finish();
 }

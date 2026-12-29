@@ -10,6 +10,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Type"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "EnterpriseData"
+        }
       ]
     }
   ]

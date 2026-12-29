@@ -6,6 +6,8 @@ use frontend_process::*;
 mod endpoint_ownership;
 #[path = "platform/daemon_endpoint_security.rs"]
 mod endpoint_security;
+#[path = "platform/workspace_service_lifetime.rs"]
+mod workspace_service_lifetime;
 
 use serde_json::Value;
 use std::fs::OpenOptions;
@@ -212,6 +214,46 @@ fn v5_frontend_process_spawns_the_same_binary_and_pings_the_v5_runtime() {
         Duration::from_secs(5),
         || !endpoint_path(&state_root, production_identity()).exists(),
         "v5 owned endpoint removal",
+    );
+}
+
+#[test]
+fn stdio_initialize_waits_beyond_ping_budget_for_cold_daemon() {
+    use std::str::FromStr;
+    use unica_daemon_protocol::identity::{CoreIdentity, DaemonStateDirectory};
+
+    let root = tempfile::tempdir().unwrap();
+    let state_root = std::fs::canonicalize(root.path()).unwrap().join("state");
+    let workspace = make_stdio_workspace(root.path());
+    let identity = CoreIdentity::from_str(production_identity()).unwrap();
+    let state = DaemonStateDirectory::open(&state_root, &identity).unwrap();
+    let spawn_lock = state
+        .acquire_spawn_lock_before(Instant::now() + Duration::from_secs(5))
+        .expect("hold spawn ownership before the cold connection");
+    let started = Instant::now();
+    let (mut frontend, initialize_elapsed) = thread::scope(|scope| {
+        scope.spawn(move || {
+            thread::sleep(Duration::from_secs(6));
+            drop(spawn_lock);
+        });
+        let frontend = StdioFrontend::spawn(&state_root, &workspace);
+        (frontend, started.elapsed())
+    });
+    assert!(initialize_elapsed >= Duration::from_secs(5));
+    let response = frontend.request(2, "tools/list", serde_json::json!({}));
+    assert!(
+        response["result"]["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty()),
+        "tools/list after delayed cold startup: {response}"
+    );
+    assert!(frontend.process.0.try_wait().unwrap().is_none());
+    assert!(endpoint_path(&state_root, production_identity()).exists());
+    drop(frontend);
+    wait_until(
+        Duration::from_secs(5),
+        || !endpoint_path(&state_root, production_identity()).exists(),
+        "delayed cold-start daemon shutdown",
     );
 }
 
