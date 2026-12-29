@@ -1,0 +1,66 @@
+{
+  "id": "S-3812-reference-owner-declarations",
+  "issue": 3812,
+  "area": "Поиск",
+  "task": "Проверить ссылки на последовательность и наличие другого владельца её UUID.",
+  "journey": {
+    "client": "agent",
+    "request": "Проверь ссылки на последовательность «Probe» и выясни, есть ли второй объект с её UUID.",
+    "outcome": "У последовательности «Probe» найдена запись сгенерированного типа. Другого владельца UUID в поиске нет.",
+    "last": 2
+  },
+  "workspace": "tests/fixtures/acceptance/workspace-root-comments",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Sequence.Probe"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/at",
+          "eq": "main:Sequence.Probe"
+        }
+      ],
+      "captures": {
+        "sequence": {
+          "pointer": "/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "corpus": "references",
+        "at": "$capture.sequence",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sourceCoverage/complete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/matches",
+          "eq": [
+            {
+              "at": "$capture.sequence",
+              "property": "GeneratedType",
+              "area": "properties"
+            }
+          ]
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    }
+  ]
+}
