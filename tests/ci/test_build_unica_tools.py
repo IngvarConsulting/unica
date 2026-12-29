@@ -7,12 +7,16 @@ import io
 import json
 import re
 import shutil
+import struct
 import sys
 import tarfile
 import tempfile
 import unittest
 import zipfile
+import zlib
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 
@@ -815,13 +819,6 @@ class BuildUnicaToolsTests(unittest.TestCase):
                 write_raw_archive(path, members)
                 with self.assertRaises(SystemExit):
                     module.read_upstream_archive(path, asset_name=name, binary="v8-runner-x/v8-runner")
-        backslash = root / "backslash.zip"
-        with zipfile.ZipFile(backslash, "w") as archive:
-            archive.writestr("v8-runner-x\\v8-runner.exe", b"x")
-        with self.assertRaises(SystemExit):
-            module.read_upstream_archive(
-                backslash, asset_name="backslash.zip", binary="v8-runner-x/v8-runner.exe"
-            )
         # Ссылка отклоняется, создан ли архив под Unix (3) или под macOS (19).
         for host in (3, 19):
             link = root / f"link-{host}.zip"
@@ -836,6 +833,69 @@ class BuildUnicaToolsTests(unittest.TestCase):
                 )
         with self.assertRaisesRegex(SystemExit, "neither"):
             module.upstream_archive_media_type("v8-runner.7z")
+
+    def test_upstream_zip_checks_original_names_on_all_separator_modes(self) -> None:
+        """rule: INV.PKG.BUILD-ARCHIVE-SAFETY"""
+        module = load_build_module()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        binary = "v8-runner-x/runner.exe"
+        windows_os = SimpleNamespace(**(vars(zipfile.os) | {"sep": "\\", "altsep": "/"}))
+        for label, portable, original in (
+            ("file", b"v8-runner-x/README.md", b"v8-runner-x\\README.md"),
+            ("directory", b"v8-runner-x/examples/", b"v8-runner-x\\examples/"),
+            ("terminal-separator", b"v8-runner-x/examples/", b"v8-runner-x/examples\\"),
+            ("nul", b"v8-runner-x/readmexsuffix", b"v8-runner-x/readme\x00suffix"),
+        ):
+            path = root / f"{label}.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr(binary, b"runner")
+                archive.writestr(portable.decode("ascii"), b"")
+            layout = path.read_bytes()
+            # Keep both the local and central headers byte-exact. writestr
+            # normalizes names on Windows before either header is written.
+            self.assertEqual(len(portable), len(original))
+            self.assertEqual(layout.count(portable), 2)
+            path.write_bytes(layout.replace(portable, original))
+            self.assertEqual(path.read_bytes().count(original), 2)
+
+            for mode, environment in (
+                ("native", nullcontext()),
+                ("windows-separators", patch.object(zipfile, "os", windows_os)),
+            ):
+                with self.subTest(member=label, normalization=mode), environment:
+                    with zipfile.ZipFile(path) as archive:
+                        member = archive.infolist()[1]
+                        self.assertEqual(member.orig_filename.encode("ascii"), original)
+                        expected = original.decode("ascii").split("\x00", 1)[0]
+                        self.assertEqual(member.filename, expected.replace(zipfile.os.sep, "/"))
+                    with self.assertRaisesRegex(SystemExit, "unsafe member path"):
+                        module.read_upstream_archive(path, asset_name=path.name, binary=binary)
+
+    def test_upstream_zip_preserves_a_safe_unicode_name_selected_by_zipfile(self) -> None:
+        """rule: INV.PKG.BUILD-ARCHIVE-SAFETY"""
+        module = load_build_module()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "unicode.zip"
+        original = "tool/runner.exe"
+        unicode_name = "tool/исполнитель.exe"
+        # Info-ZIP Unicode Path Extra Field. Different Python versions may
+        # choose the original filename or the Unicode alternate filename.
+        extra = struct.pack("<BI", 1, zlib.crc32(original.encode("ascii")))
+        extra += unicode_name.encode("utf-8")
+        info = zipfile.ZipInfo(original)
+        info.extra = struct.pack("<HH", 0x7075, len(extra)) + extra
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr(info, b"runner")
+
+        with zipfile.ZipFile(path) as archive:
+            member = archive.infolist()[0]
+            self.assertEqual(member.orig_filename, original)
+            self.assertIn(member.filename, (original, unicode_name))
+            chosen = member.filename
+        self.assertEqual(
+            module.read_upstream_archive(path, asset_name=path.name, binary=chosen),
+            [(chosen, b"runner", True)],
+        )
 
     def test_bundle_publication_leaves_no_partial_output_after_build_failure(self) -> None:
         module = load_build_module()

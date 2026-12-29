@@ -1,7 +1,7 @@
 //! Role operation decoding and planning over an existing source proposal.
 use crate::writer::{role_name_matches, ROLE_RIGHTS_NAMESPACE};
 use serde_json::{Map, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use unica_address::address::{member_address, NodeKind, QualifiedAddress};
 use unica_address::source_target::MetadataAddress;
 use unica_roles::operations::RoleOperation;
@@ -10,7 +10,7 @@ use unica_source_contract::proposal::input::{bad, creation_name, required_values
 use unica_source_contract::proposal::{
     ApplyPlanError, ApplyPlanErrorKind, ApplyProposal, ApplySourceAuthority, ProvisionalApplyEffect,
 };
-use unica_source_designer::layout::attached_resource_relative;
+use unica_source_designer::layout::{attached_resource_relative, metadata_descriptor_relative};
 /// Новая запись прав роли: объект и его начальные права.
 #[derive(Debug, Clone)]
 pub struct RightEntry {
@@ -320,7 +320,53 @@ fn minimal_rights_xml(version: &str) -> String {
         version
     )
 }
-/// Ensures `<object><name>X</name></object>` exists in the rights document.
+fn first_role_rights_image(
+    staged: &mut ApplyProposal<'_>,
+    authority: &dyn ApplySourceAuthority,
+    role: &MetadataAddress,
+    at_path: &str,
+) -> Result<Option<String>, ApplyPlanError> {
+    if authority.source_kind() != unica_source_contract::SourceSetKind::Extension {
+        return Ok(None);
+    }
+    let Some(name) = role.as_str().strip_prefix("Role.") else {
+        return Ok(None);
+    };
+    let read = |staged: &mut ApplyProposal<'_>, path: &Path| {
+        staged
+            .read(path)
+            .map_err(|error| ApplyPlanError::staging(error, at_path))
+    };
+    let invalid =
+        |message| ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at_path);
+    let relative = metadata_descriptor_relative(role, authority.source_kind()).map_err(invalid)?;
+    let Some(descriptor) = read(staged, &relative)? else {
+        return Ok(None);
+    };
+    let Some(version) = crate::descriptor::own_role_without_rights_format(
+        authority.source_kind(),
+        &descriptor,
+        name,
+    )
+    .filter(|version| *version == authority.expected_format()) else {
+        return Ok(None);
+    };
+    let configuration = Path::new("Configuration.xml");
+    let Some(root) = read(staged, configuration)? else {
+        return Ok(None);
+    };
+    let evidence = unica_source_designer::owner::prove_already_read_source_set_owner(
+        configuration,
+        &root,
+        authority.source_kind(),
+    )
+    .map_err(|error| invalid(error.message))?;
+    Ok(
+        (evidence.version() == Some(version) && evidence.registers("Role", name))
+            .then(|| minimal_rights_xml(version)),
+    )
+}
+
 /// Читает права роли, применяет правку и стадирует результат с проверкой
 /// документа до и после. Неизменный документ не пишется.
 fn stage_role_rights(
@@ -329,6 +375,7 @@ fn stage_role_rights(
     role: &MetadataAddress,
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
+    allow_first_right: bool,
     edit: impl FnOnce(String) -> Result<String, ApplyPlanError>,
 ) -> Result<(), ApplyPlanError> {
     let at_path = format!("ops[{op_index}].args.at");
@@ -338,18 +385,25 @@ fn stage_role_rights(
         })?;
     let preimage = staged
         .read(&relative)
-        .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
-        .ok_or_else(|| {
-            ApplyPlanError::new(
-                ApplyPlanErrorKind::NotFound,
-                "the role rights document (Ext/Rights.xml) was not found",
-            )
-            .at_path(at_path.clone())
-        })?;
+        .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
+    let not_found = || {
+        ApplyPlanError::new(
+            ApplyPlanErrorKind::NotFound,
+            "the role rights document (Ext/Rights.xml) was not found",
+        )
+        .at_path(at_path.clone())
+    };
     let invalid = |message: String| {
         ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at_path.clone())
     };
-    let (bom, body) = crate::writer::decode_role_xml(&preimage).map_err(invalid)?;
+    let (bom, body) = match &preimage {
+        Some(bytes) => crate::writer::decode_role_xml(bytes).map_err(invalid)?,
+        None if allow_first_right => (
+            true,
+            first_role_rights_image(staged, authority, role, &at_path)?.ok_or_else(not_found)?,
+        ),
+        None => return Err(not_found()),
+    };
     crate::writer::validate_role_rights_document(&body, crate::writer::RoleValueScope::SourceImage)
         .map_err(invalid)?;
     let body = edit(body)?;
@@ -359,12 +413,12 @@ fn stage_role_rights(
                 .at_path(format!("ops[{op_index}].args"))
         })?;
     let postimage = crate::writer::encode_role_xml(bom, &body);
-    if postimage == preimage {
-        return Ok(());
+    match preimage {
+        Some(bytes) if postimage == bytes => return Ok(()),
+        Some(bytes) => staged.replace(&relative, bytes, postimage),
+        None => staged.create(&relative, postimage),
     }
-    staged
-        .replace(&relative, &preimage, postimage)
-        .map_err(|error| ApplyPlanError::staging(error, at_path))?;
+    .map_err(|error| ApplyPlanError::staging(error, at_path))?;
     provisional.push(ProvisionalApplyEffect::single(
         relative,
         DomainEvent::new(DomainEventKind::RoleChanged, role.as_str().to_string()),
@@ -640,6 +694,7 @@ pub fn stage_role_plan(
                 role,
                 op_index,
                 provisional,
+                false,
                 |mut body| {
                     // `right.set` пишет только в существующую запись:
                     // опечатка в адресе не создаёт объект роли (#1354).
@@ -680,6 +735,7 @@ pub fn stage_role_plan(
                 role,
                 op_index,
                 provisional,
+                true,
                 |mut body| {
                     for (index, entry) in entries.iter().enumerate() {
                         let location = format!("ops[{op_index}].args.items[{index}]");

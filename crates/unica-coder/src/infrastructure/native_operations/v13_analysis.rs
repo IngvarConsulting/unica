@@ -293,11 +293,11 @@ pub fn node_facts(
         None if is_template => template_flavour_from_descriptor(address, context),
         None => None,
     };
-    let inherited = viewed
-        .and_then(|data| data.get("props"))
-        .and_then(|props| props.get("content"))
-        .and_then(Value::as_str)
-        == Some(crate::infrastructure::v13_read::INHERITED_CONTENT);
+    let content = viewed
+        .and_then(|data| data.pointer("/props/content"))
+        .and_then(Value::as_str);
+    let inherited = content == Some(crate::infrastructure::v13_read::INHERITED_CONTENT);
+    let role_rights_absent = content == Some(crate::infrastructure::v13_read::ABSENT_ROLE_CONTENT);
     let segments = address.segments();
     let owners = match segments.last() {
         Some(last) if last.name().is_none() => &segments[..segments.len() - 1],
@@ -318,6 +318,7 @@ pub fn node_facts(
         extension: source_set_is_extension(address, context),
         template,
         inherited,
+        role_rights_absent,
         subsystem_owned,
         in_template,
         named: address
@@ -569,6 +570,7 @@ mod medium_tests {
                 extension: false,
                 template: Some(TemplateFlavour::DataCompositionSchema),
                 inherited: false,
+                role_rights_absent: false,
                 subsystem_owned: false,
                 in_template: true,
                 named: true,

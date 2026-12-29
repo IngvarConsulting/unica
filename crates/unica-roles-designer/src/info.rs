@@ -36,6 +36,34 @@ fn role_group_data(groups: Vec<RoleInfoGroup>) -> Vec<RoleGroupData> {
 fn role_attribute(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
+/// Descriptor facts and an empty collection of local rights. The defaults
+/// are unobserved until a Rights.xml actually exists.
+pub fn role_info_without_rights(
+    descriptor_text: &str,
+    fallback_name: &str,
+    support: DomainObjectSupportData,
+) -> RoleInfoData {
+    let (name, synonym) = role_info_metadata_xml(Some(descriptor_text), fallback_name);
+    RoleInfoData {
+        name,
+        synonym: (!synonym.is_empty()).then_some(synonym),
+        support,
+        defaults: RoleDefaultsData {
+            set_for_new_objects: None,
+            set_for_attributes_by_default: None,
+            independent_rights_of_child_objects: None,
+        },
+        allowed: Vec::new(),
+        denied: Vec::new(),
+        totals: RoleTotalsData {
+            allowed: 0,
+            denied: 0,
+        },
+        restricted_objects: Vec::new(),
+        templates: Vec::new(),
+    }
+}
+
 pub fn parse_role_info_xml(
     rights_text: &str,
     descriptor_text: Option<&str>,
@@ -46,6 +74,9 @@ pub fn parse_role_info_xml(
     let doc = Document::parse(rights_text.trim_start_matches('\u{feff}'))
         .map_err(|err| format!("XML parse error in Rights.xml: {err}"))?;
     let root = doc.root_element();
+    if !root.has_tag_name((ROLE_RIGHTS_NAMESPACE, "Rights")) {
+        return Err("Rights.xml does not contain the role rights root".to_string());
+    }
     let set_for_new = root.attribute("setForNewObjects").unwrap_or("");
     let set_for_attrs = root.attribute("setForAttributesByDefault").unwrap_or("");
     let independent_child = root
