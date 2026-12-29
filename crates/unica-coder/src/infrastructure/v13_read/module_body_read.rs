@@ -1,6 +1,7 @@
 //! Модули: текст, строки, тела и владельцы модулей.
 
 use super::*;
+use unica_source_contract::ScriptVariant;
 
 impl<'a> LogicalViewReadAuthority<'a> {
     /// Resolve names the node's kind and its own source lines. In a BSL
@@ -518,6 +519,23 @@ impl<'a> LogicalViewReadAuthority<'a> {
         Ok(projection)
     }
 
+    pub(super) fn script_variant_for_events(&self) -> Result<ScriptVariant, ViewError> {
+        if matches!(
+            self.read.source_set_kind(),
+            SourceSetKind::ExternalProcessor | SourceSetKind::ExternalReport
+        ) {
+            return Ok(ScriptVariant::Russian);
+        }
+
+        let variant = self
+            .read
+            .completion_script_variant(&|| self.read_checkpoint());
+        self.read_checkpoint()?;
+        // Event reads already support partial sources without script-profile
+        // evidence. Keep their Russian fallback and resolve the variant when present.
+        Ok(variant.ok().flatten().unwrap_or_default())
+    }
+
     // Draft projections are scoped to one Relations question. Only the caller
     // that read the saved source may populate the shared projection cache.
     pub(super) fn project_module_text(
@@ -556,10 +574,18 @@ impl<'a> LogicalViewReadAuthority<'a> {
         } else {
             Vec::new()
         };
+        let platform = self.platform_profile();
+        let script_variant =
+            if unica_bsl::event_catalog::module_event_catalog(platform, capability).is_empty() {
+                ScriptVariant::Russian
+            } else {
+                self.script_variant_for_events()?
+            };
         Ok(Arc::new(
             project_module(ModuleProjectionRequest {
                 at: module_at,
-                platform: self.platform_profile(),
+                platform,
+                script_variant,
                 capability,
                 title: module_title(module_at, capability),
                 rev: &admitted.revision,

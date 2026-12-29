@@ -2067,56 +2067,90 @@ mod tests {
     /// rule: INV.SOURCE.FORM-EVENT-HANDLER-PARAMETERS
     #[test]
     fn handler_signature_puts_the_item_first_only_where_the_platform_passes_it() {
+        use unica_source_contract::ScriptVariant::{English, Russian};
+
         let signature = |context: &FormEventContext,
                          owner: FormEventOwnerKind,
                          data_path: Option<&str>,
-                         event: &str| {
+                         event: &str,
+                         variant| {
             unica_forms::events::form_event_catalog(context, owner, data_path)
                 .into_iter()
                 .find(|spec| spec.event_id == event)
-                .map(|spec| form_event_handler_signature(owner, spec))
+                .map(|spec| form_event_handler_signature(owner, spec, variant))
                 .unwrap_or_default()
         };
-        let item = |owner, event| signature(&item_form(), owner, Some("Объект.Строки"), event);
-        assert_eq!(item(INPUT, "OnChange"), "Процедура ПриИзменении(Элемент)");
+        let item = |owner, event, variant| {
+            signature(&item_form(), owner, Some("Объект.Строки"), event, variant)
+        };
+        assert_eq!(
+            item(INPUT, "OnChange", Russian),
+            "Процедура ПриИзменении(Элемент)"
+        );
         assert_eq!(
             item(
                 FormEventOwnerKind::Column(FormElementKind::InputField),
-                "EditTextChange"
+                "EditTextChange",
+                Russian
             ),
             "Процедура ИзменениеТекстаРедактирования(Элемент, Текст, СтандартнаяОбработка)"
         );
         assert_eq!(
-            item(FormEventOwnerKind::Table, "BeforeAddRow"),
+            item(FormEventOwnerKind::Table, "BeforeAddRow", Russian),
             "Процедура ПередНачаломДобавления(Элемент, Отказ, Копирование, Родитель, ЭтоГруппа, Параметр)"
         );
         assert_eq!(
-            item(FormEventOwnerKind::Table, "NewWriteProcessing"),
+            item(FormEventOwnerKind::Table, "NewWriteProcessing", Russian),
             "Процедура ОбработкаЗаписиНового(НовыйОбъект, Источник, СтандартнаяОбработка)"
         );
         assert_eq!(
-            item(FormEventOwnerKind::Form, "OnOpen"),
+            item(FormEventOwnerKind::Form, "OnOpen", Russian),
             "Процедура ПриОткрытии(Отказ)"
         );
         assert_eq!(
-            item(FormEventOwnerKind::Command, "Execute"),
+            item(FormEventOwnerKind::Command, "Execute", Russian),
             "Процедура ОбработкаКоманды(Команда)"
         );
-        let list = |event| {
+        let list = |event, variant| {
             signature(
                 &list_form(),
                 FormEventOwnerKind::Table,
                 Some("Список"),
                 event,
+                variant,
             )
         };
         assert_eq!(
-            list("OnUpdateUserSettingSetAtServer"),
+            list("OnUpdateUserSettingSetAtServer", Russian),
             "Процедура ПриОбновленииСоставаПользовательскихНастроекНаСервере(Элемент, СтандартнаяОбработка)"
         );
         assert_eq!(
-            list("OnGetDataAtServer"),
+            list("OnGetDataAtServer", Russian),
             "Процедура ПриПолученииДанныхНаСервере(ИмяЭлемента, Настройки, Строки)"
+        );
+        assert_eq!(
+            item(INPUT, "OnChange", English),
+            "Procedure OnChange(Элемент)"
+        );
+        assert_eq!(
+            item(
+                FormEventOwnerKind::Column(FormElementKind::InputField),
+                "EditTextChange",
+                English
+            ),
+            "Procedure EditTextChange(Элемент, Text, StandardProcessing)"
+        );
+        assert_eq!(
+            item(FormEventOwnerKind::Table, "BeforeAddRow", English),
+            "Procedure BeforeAddRow(Элемент, Cancel, Clone, Parent, IsFolder, Parameter)"
+        );
+        assert_eq!(
+            item(FormEventOwnerKind::Table, "NewWriteProcessing", English),
+            "Procedure NewWriteProcessing(NewObject, Source, StandardProcessing)"
+        );
+        assert_eq!(
+            list("OnGetDataAtServer", English),
+            "Procedure OnGetDataAtServer(ItemName, Settings, Rows)"
         );
         // The check compares a handler with the same list.
         assert_eq!(

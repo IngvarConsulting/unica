@@ -19,12 +19,17 @@ pub enum RequiredEventDirective {
 }
 
 impl RequiredEventDirective {
-    pub const fn canonical(self) -> Option<&'static str> {
-        match self {
-            Self::None => None,
-            Self::Client => Some("&НаКлиенте"),
-            Self::Server => Some("&НаСервере"),
-            Self::ServerOrServerNoContext => Some("&НаСервереБезКонтекста"),
+    const fn canonical(self, script_variant: ScriptVariant) -> Option<&'static str> {
+        match (self, script_variant) {
+            (Self::None, _) => None,
+            (Self::Client, ScriptVariant::Russian) => Some("&НаКлиенте"),
+            (Self::Client, ScriptVariant::English) => Some("&AtClient"),
+            (Self::Server, ScriptVariant::Russian) => Some("&НаСервере"),
+            (Self::Server, ScriptVariant::English) => Some("&AtServer"),
+            (Self::ServerOrServerNoContext, ScriptVariant::Russian) => {
+                Some("&НаСервереБезКонтекста")
+            }
+            (Self::ServerOrServerNoContext, ScriptVariant::English) => Some("&AtServerNoContext"),
         }
     }
 }
@@ -215,9 +220,9 @@ pub fn emit_event_module(
     )
 }
 
-/// The region is the standard 455 handler region of the event owner; only its
-/// name and markers follow the source-set script profile. A missing region is
-/// placed by the standard order of the regions already in the module, before
+/// The event owner's standard 455 region, directive and method terminator
+/// follow the source-set script profile. The caller supplies the signature.
+/// A missing region is placed by the standard order of the regions already in the module, before
 /// the first top-level standard region that comes after it, else at the end.
 /// Existing text stays intact.
 pub fn emit_event_module_with_variant(
@@ -323,7 +328,7 @@ pub fn emit_event_module_with_variant(
     let eol = resolve_observed_line_ending(&snapshot, eol)
         .map_err(|error| invalid_source(error.to_string()))?
         .as_str();
-    let method = render_method(signature, method_kind, directive, eol);
+    let method = render_method(signature, method_kind, directive, eol, script_variant);
     let mut body = text.to_string();
     match insertion_plan {
         ModuleInsertionPlan::Existing { offset } => {
@@ -366,14 +371,17 @@ fn render_method(
     method_kind: MethodKind,
     directive: RequiredEventDirective,
     eol: &str,
+    script_variant: ScriptVariant,
 ) -> String {
     let directive = directive
-        .canonical()
+        .canonical(script_variant)
         .map(|directive| format!("{directive}{eol}"))
         .unwrap_or_default();
-    let end = match method_kind {
-        MethodKind::Procedure => "КонецПроцедуры",
-        MethodKind::Function => "КонецФункции",
+    let end = match (method_kind, script_variant) {
+        (MethodKind::Procedure, ScriptVariant::Russian) => "КонецПроцедуры",
+        (MethodKind::Procedure, ScriptVariant::English) => "EndProcedure",
+        (MethodKind::Function, ScriptVariant::Russian) => "КонецФункции",
+        (MethodKind::Function, ScriptVariant::English) => "EndFunction",
     };
     format!("{directive}{}{eol}{eol}{end}{eol}", signature)
 }
@@ -401,7 +409,8 @@ mod script_variant_tests {
         .unwrap();
         let output = std::str::from_utf8(&output).unwrap();
         assert_eq!(output.matches("#Region FormEventHandlers").count(), 1);
-        assert!(output.find("Opened()").unwrap() < output.find("#EndRegion").unwrap());
+        assert!(output.contains("&AtClient\r\nProcedure Opened()\r\n\r\nEndProcedure\r\n"));
+        assert!(output.find("EndProcedure").unwrap() < output.find("#EndRegion").unwrap());
         assert!(!output.contains("#Область"));
         assert!(!output.replace("\r\n", "").contains('\n'));
     }
@@ -425,11 +434,43 @@ mod script_variant_tests {
         assert!(output.contains("#EndRegion\n"));
     }
 
+    #[test]
+    fn new_no_context_function_uses_the_selected_directive_and_terminator() {
+        for (variant, signature, expected) in [
+            (
+                ScriptVariant::Russian,
+                "Функция Lookup()",
+                "&НаСервереБезКонтекста\nФункция Lookup()\n\nКонецФункции\n",
+            ),
+            (
+                ScriptVariant::English,
+                "Function Lookup()",
+                "&AtServerNoContext\nFunction Lookup()\n\nEndFunction\n",
+            ),
+        ] {
+            let output = emit_event_module_with_variant(
+                None,
+                "Lookup",
+                signature,
+                MethodKind::Function,
+                RequiredEventDirective::ServerOrServerNoContext,
+                standard_region::FORM_EVENT_HANDLERS,
+                variant,
+            )
+            .unwrap();
+            assert!(std::str::from_utf8(&output).unwrap().contains(expected));
+        }
+    }
+
     fn emit(text: &str, handler: &str, region: &str, variant: ScriptVariant) -> String {
+        let keyword = match variant {
+            ScriptVariant::Russian => "Процедура",
+            ScriptVariant::English => "Procedure",
+        };
         let output = emit_event_module_with_variant(
             Some(text.as_bytes()),
             handler,
-            &format!("Процедура {handler}(Элемент)"),
+            &format!("{keyword} {handler}(Элемент)"),
             MethodKind::Procedure,
             RequiredEventDirective::Client,
             region,

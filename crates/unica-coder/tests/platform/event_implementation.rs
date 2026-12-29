@@ -673,6 +673,77 @@ fn staged_missing_property_keeps_form_byte_exact_and_platform_creates_only_modul
     std::fs::remove_dir_all(clean_root).unwrap();
 }
 
+/// rule: INV.SOURCE.EVENT-IMPLEMENTATION-PAIR
+#[test]
+fn english_missing_command_keeps_its_name_and_call_type_beside_a_manual_handler() {
+    let root = temp_root("english-manual-command");
+    let form = write_extension_catalog_form_fixture(&root, true);
+    let configuration_path = root.join("Configuration.xml");
+    let configuration = std::fs::read_to_string(&configuration_path)
+        .unwrap()
+        .replace(
+            "</Properties>",
+            "<ScriptVariant>English</ScriptVariant></Properties>",
+        );
+    std::fs::write(configuration_path, configuration).unwrap();
+
+    let form_path = root.join("Catalogs/Products/Forms/Main/Ext/Form.xml");
+    let form = String::from_utf8(form).unwrap().replace(
+        "<Commands/>",
+        concat!(
+            "<Commands>",
+            "<Command name=\"Existing\" id=\"1\"><Action callType=\"Before\">РучнаяКоманда</Action></Command>",
+            "<Command name=\"Generate\" id=\"2\"><Action callType=\"After\">OldHandler</Action></Command>",
+            "</Commands>"
+        ),
+    );
+    std::fs::write(&form_path, &form).unwrap();
+    let module_path = root.join("Catalogs/Products/Forms/Main/Ext/Form/Module.bsl");
+    std::fs::create_dir_all(module_path.parent().unwrap()).unwrap();
+    let original_module =
+        "&НаКлиенте\r\nПроцедура РучнаяКоманда(Команда)\r\n\r\nКонецПроцедуры\r\n";
+    std::fs::write(&module_path, original_module).unwrap();
+
+    let args = |command| EventImplementArgs {
+        at: QualifiedAddress::parse(&format!(
+            "main:Catalog.Products.Form.Main.Command.{command}.Event.Execute"
+        ))
+        .unwrap(),
+        call_type: None,
+    };
+    let plan = |command| {
+        plan_event_implement_batch_owned_for_test(
+            staged(&root),
+            "main",
+            SourceSetKind::Extension,
+            PlatformProfile::v8_3_27(),
+            &[args(command)],
+        )
+    };
+    let error = plan("Existing").unwrap_err();
+    assert_eq!(error.kind(), ApplyPlanErrorKind::InvalidState);
+    assert!(error.to_string().contains("Implemented"));
+
+    let (planned, effects) = plan("Generate").unwrap();
+    let changes = planned.planned_changes();
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].relative_path.ends_with("Module.bsl"));
+    let unica_source_contract::proposal::StagedFileState::Bytes(bytes) = &changes[0].current else {
+        panic!("Command handler must be added to the existing module");
+    };
+    let code = std::str::from_utf8(bytes).unwrap();
+    assert!(code.starts_with(original_module));
+    assert!(code.contains("&AtClient\r\nProcedure OldHandler(Command)\r\n\r\nEndProcedure\r\n"));
+    assert_eq!(effects.events().len(), 1);
+    assert_eq!(effects.events()[0].kind, DomainEventKind::ModuleChanged);
+    assert_eq!(std::fs::read_to_string(&form_path).unwrap(), form);
+    assert_eq!(
+        std::fs::read_to_string(&module_path).unwrap(),
+        original_module
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn unsupported_frozen_catalog_event_is_provider_unavailable_not_malformed_source() {
     let root = temp_root("unsupported-platform-event");

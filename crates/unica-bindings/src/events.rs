@@ -17,6 +17,7 @@ use unica_metadata::event::FormCallType;
 use unica_metadata::event_catalog::PlatformEventSpec;
 use unica_refusal::RefusalCode;
 use unica_source_contract::proposal::{ApplyPlanError, ApplyPlanErrorKind};
+use unica_source_contract::ScriptVariant;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventProjectionError {
     kind: EventProjectionErrorKind,
@@ -115,11 +116,13 @@ pub fn project_platform_event_implementation(
     platform: PlatformProfile,
     capability: ModuleCapability,
     module_text: Option<&str>,
+    script_variant: ScriptVariant,
 ) -> Result<EventImplementationShape, EventProjectionError> {
     let record = project_module_event_record(
         ModuleProjectionRequest {
             at: module_at,
             platform,
+            script_variant,
             capability,
             title: String::new(),
             rev: "",
@@ -143,11 +146,12 @@ pub fn project_platform_event_implementation(
     shape_from_spec(
         record.projection,
         EventImplementationOwner::Platform,
-        None,
+        record.spec.handler_for_variant(script_variant).to_string(),
         None,
         module_at,
         EventDirectiveOwner::Platform(capability),
         record.spec,
+        script_variant,
     )
 }
 
@@ -158,6 +162,7 @@ pub fn project_property_event_implementation(
     owner_chain: &[PropertyEventOwner],
     mut evidence: FormEventEvidence,
     module_text: Option<&str>,
+    script_variant: ScriptVariant,
 ) -> Result<EventImplementationShape, EventProjectionError> {
     evidence.context.metadata_owner = form_at
         .segments()
@@ -173,6 +178,7 @@ pub fn project_property_event_implementation(
     let module = project_module(ModuleProjectionRequest {
         at: module_at,
         platform,
+        script_variant,
         capability,
         title: String::new(),
         rev: "",
@@ -203,6 +209,7 @@ pub fn project_property_event_implementation(
         &inputs.bindings,
         &methods,
         &event_at.to_string(),
+        script_variant,
     )
     .ok_or_else(|| {
         EventProjectionError::unavailable("projected Property event lost its catalog record")
@@ -214,11 +221,12 @@ pub fn project_property_event_implementation(
         FormBindingOwner::Column(_) => EventImplementationOwner::Column,
         FormBindingOwner::Command => EventImplementationOwner::Command,
     };
-    let canonical_handler = match (record.projection.state, implementation_owner) {
+    let catalog_handler = record.spec.handler_for_variant(script_variant);
+    let handler = match (record.projection.state, implementation_owner) {
         (EventState::Missing | EventState::Implemented | EventState::Invalid, _) => {
             record.projection.handler.clone()
         }
-        (_, EventImplementationOwner::Form) => record.spec.handler_ru.clone(),
+        (_, EventImplementationOwner::Form) => catalog_handler.to_string(),
         (
             _,
             EventImplementationOwner::Element
@@ -233,18 +241,19 @@ pub fn project_property_event_implementation(
                 .ok_or_else(|| {
                     EventProjectionError::unavailable("property owner has no exact leaf name")
                 })?;
-            format!("{leaf}{}", record.spec.handler_ru)
+            format!("{leaf}{catalog_handler}")
         }
         (_, EventImplementationOwner::Platform) => unreachable!(),
     };
     shape_from_spec(
         record.projection,
         implementation_owner,
-        Some(canonical_handler),
+        handler,
         owning_form_table(owner_chain),
         module_at,
         EventDirectiveOwner::Property(record.owner),
         record.spec,
+        script_variant,
     )
 }
 
@@ -272,14 +281,16 @@ fn form_method_facts(module: &ModuleProjectionSet) -> Vec<FormMethodFact<'_>> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shape_from_spec(
     projection: EventProjection,
     owner: EventImplementationOwner,
-    handler: Option<String>,
+    handler: String,
     form_table: Option<&str>,
     module_at: &QualifiedAddress,
     directive_owner: EventDirectiveOwner,
     spec: &PlatformEventSpec,
+    script_variant: ScriptVariant,
 ) -> Result<EventImplementationShape, EventProjectionError> {
     let method_kind = match spec.method_kind.as_str() {
         "procedure" => MethodKind::Procedure,
@@ -290,17 +301,20 @@ fn shape_from_spec(
             ))
         }
     };
-    let handler = handler.unwrap_or_else(|| spec.handler_ru.clone());
     let implementation_at = format!("{module_at}.Method.{handler}");
     // A form event handler gets the current signature, with `Элемент` first
     // for an item, table or column event (#1390); the help omits it.
     let catalog_signature = match directive_owner {
-        EventDirectiveOwner::Platform(_) => spec.signature_ru.clone(),
+        EventDirectiveOwner::Platform(_) => spec.signature_for_variant(script_variant).to_string(),
         EventDirectiveOwner::Property(owner) => {
-            form_event_handler_signature(owner.catalog_owner(), spec)
+            form_event_handler_signature(owner.catalog_owner(), spec, script_variant)
         }
     };
-    let signature = substitute_catalog_handler(&catalog_signature, &spec.handler_ru, &handler)?;
+    let signature = substitute_catalog_handler(
+        &catalog_signature,
+        spec.handler_for_variant(script_variant),
+        &handler,
+    )?;
     let directive = required_event_directive(directive_owner, spec)
         .map_err(|error| EventProjectionError::unavailable(error.to_string()))?;
     let region = handler_region(owner, form_table);
@@ -345,20 +359,38 @@ fn owning_form_table(owner_chain: &[PropertyEventOwner]) -> Option<&str> {
         .and_then(unica_address::address::AddressSegment::name)
 }
 
-fn substitute_catalog_handler(
+pub(crate) fn substitute_catalog_handler(
     signature: &str,
     catalog_handler: &str,
     handler: &str,
 ) -> Result<String, EventProjectionError> {
-    let (prefix, tail) = signature.split_once(catalog_handler).ok_or_else(|| {
-        EventProjectionError::unavailable("event catalog signature does not contain its handler")
+    let (head, parameters) = signature.split_once('(').ok_or_else(|| {
+        EventProjectionError::unavailable("event catalog signature has no parameter list")
     })?;
-    if prefix.contains('(') || tail.matches(catalog_handler).count() != 0 {
-        return Err(EventProjectionError::unavailable(
-            "event catalog signature has an ambiguous handler slot",
-        ));
-    }
-    Ok(format!("{prefix}{handler}{tail}"))
+    let declaration = head.trim_end();
+    let prefix = declaration
+        .strip_suffix(catalog_handler)
+        .filter(|prefix| prefix.ends_with(char::is_whitespace))
+        .ok_or_else(|| {
+            EventProjectionError::unavailable(
+                "event catalog signature does not contain its handler",
+            )
+        })?;
+    let spacing = &head[declaration.len()..];
+    Ok(format!("{prefix}{handler}{spacing}({parameters}"))
+}
+
+#[test]
+fn replacing_the_handler_preserves_parameters_with_matching_name_prefixes() {
+    assert_eq!(
+        substitute_catalog_handler(
+            "Procedure Drag(DragParameters, StandardProcessing)",
+            "Drag",
+            "RowsDrag",
+        )
+        .unwrap(),
+        "Procedure RowsDrag(DragParameters, StandardProcessing)"
+    );
 }
 
 pub fn project_platform_event(
@@ -371,6 +403,7 @@ pub fn project_platform_event(
     let projection = project_module(ModuleProjectionRequest {
         at: module_at,
         platform,
+        script_variant: ScriptVariant::Russian,
         capability,
         title: String::new(),
         rev: "",
@@ -417,6 +450,7 @@ pub fn project_property_events(
     let module = project_module(ModuleProjectionRequest {
         at: &module_at,
         platform,
+        script_variant: ScriptVariant::Russian,
         capability,
         title: String::new(),
         rev: "",
@@ -428,13 +462,14 @@ pub fn project_property_events(
         platform_event_write: PlatformEventWriteCapability::Proven,
     })
     .map_err(EventProjectionError::invalid_source)?;
-    project_property_events_from_projection(evidence, &inputs, &module)
+    project_property_events_from_projection(evidence, &inputs, &module, ScriptVariant::Russian)
 }
 
 pub fn project_property_events_from_projection(
     evidence: &FormEventEvidence,
     inputs: &FormSemanticInputs,
     module: &ModuleProjectionSet,
+    script_variant: ScriptVariant,
 ) -> Result<Vec<EventProjection>, EventProjectionError> {
     let methods = form_method_facts(module);
     Ok(project_form_owner_events(
@@ -442,6 +477,7 @@ pub fn project_property_events_from_projection(
         &inputs.owners,
         &inputs.bindings,
         &methods,
+        script_variant,
     ))
 }
 

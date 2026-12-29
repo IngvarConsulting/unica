@@ -147,12 +147,15 @@ fn plan_one_event(
         let capability = profile
             .module_capability(&source.module_at)
             .ok_or_else(|| provider_unavailable("Platform module capability disappeared"))?;
+        let script_variant =
+            unica_source_designer::language::staged_script_variant(staged, source_set_kind, "at")?;
         let shape = project_platform_event_implementation(
             &source.event_at,
             &source.module_at,
             profile,
             capability,
             module_text.as_deref(),
+            script_variant,
         )
         .map_err(projection_error)?;
         require_plannable_state(&shape)?;
@@ -165,11 +168,7 @@ fn plan_one_event(
                 method.method_kind,
                 method.directive,
                 &method.region,
-                unica_source_designer::language::staged_script_variant(
-                    staged,
-                    source_set_kind,
-                    "at",
-                )?,
+                script_variant,
             )
         }?;
         let post_text = utf8_module(&module_after)?;
@@ -179,6 +178,7 @@ fn plan_one_event(
             profile,
             capability,
             Some(post_text),
+            script_variant,
         )
         .map_err(|error| postcondition(error.to_string()))?;
         require_postcondition(&shape, &post, None)?;
@@ -244,8 +244,15 @@ fn plan_one_event(
             .map_err(projection_error)?;
     let module_before = staged.read(&module_relative).map_err(staging)?;
     let module_text = optional_utf8_module(module_before.as_deref())?;
-    let shape = project_property_event_implementation(&source, form_text, module_text.as_deref())
-        .map_err(projection_error)?;
+    let script_variant =
+        unica_source_designer::language::staged_script_variant(staged, source_set_kind, "at")?;
+    let shape = project_property_event_implementation(
+        &source,
+        form_text,
+        module_text.as_deref(),
+        script_variant,
+    )
+    .map_err(projection_error)?;
     require_plannable_state(&shape)?;
     let evidence =
         parse_form_event_evidence_xml(form_text, Some(profile.line())).map_err(invalid_source)?;
@@ -280,14 +287,18 @@ fn plan_one_event(
             method.method_kind,
             method.directive,
             &method.region,
-            unica_source_designer::language::staged_script_variant(staged, source_set_kind, "at")?,
+            script_variant,
         )
     }?;
     let form_after_text = utf8_source(&form_after, "patched Form.xml")?;
     let module_after_text = utf8_module(&module_after)?;
-    let post =
-        project_property_event_implementation(&source, form_after_text, Some(module_after_text))
-            .map_err(|error| postcondition(error.to_string()))?;
+    let post = project_property_event_implementation(
+        &source,
+        form_after_text,
+        Some(module_after_text),
+        script_variant,
+    )
+    .map_err(|error| postcondition(error.to_string()))?;
     require_postcondition(&shape, &post, effective_call_type)?;
 
     if form_after != form_before {

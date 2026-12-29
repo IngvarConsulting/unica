@@ -14,6 +14,7 @@ use unica_metadata::event::BindingFact;
 use unica_metadata::event::FormCallType;
 
 use unica_metadata::identifier::is_1c_identifier;
+use unica_source_contract::ScriptVariant;
 
 const FORM_EVENTS: &[&str] = &[
     "OnCreateAtServer",
@@ -620,36 +621,52 @@ pub fn form_event_handler_parameters(
     owner: FormEventOwnerKind,
     spec: &PlatformEventSpec,
 ) -> Option<Vec<String>> {
-    let mut parameters = signature_parameters(&spec.signature_ru)?;
+    handler_parameters(owner, spec, ScriptVariant::Russian)
+}
+
+fn handler_parameters(
+    owner: FormEventOwnerKind,
+    spec: &PlatformEventSpec,
+    script_variant: ScriptVariant,
+) -> Option<Vec<String>> {
+    let mut parameters = signature_parameters(spec.signature_for_variant(script_variant))?;
     let item_owner = matches!(
         owner,
         FormEventOwnerKind::Element(_) | FormEventOwnerKind::Table | FormEventOwnerKind::Column(_)
     );
-    let explicit_item = parameters
-        .first()
-        .is_some_and(|first| first.to_lowercase() == "элемент");
     let without_item = owner == FormEventOwnerKind::Table
         && TABLE_EVENTS_WITHOUT_ITEM.contains(&spec.event_id.as_str());
-    if item_owner && !explicit_item && !without_item {
-        parameters.insert(0, "Элемент".to_string());
+    if !item_owner || without_item {
+        return Some(parameters);
+    }
+
+    match parameters.first_mut() {
+        Some(first) if first.to_lowercase() == "элемент" => {}
+        Some(first)
+            if script_variant == ScriptVariant::English && first.eq_ignore_ascii_case("Item") =>
+        {
+            *first = "Элемент".to_string();
+        }
+        _ => parameters.insert(0, "Элемент".to_string()),
     }
     Some(parameters)
 }
 
-/// The Russian catalog signature of the event with the parameters of
-/// [`form_event_handler_parameters`]. A signature without a parameter
-/// list is returned as the catalog has it.
-pub fn form_event_handler_signature(owner: FormEventOwnerKind, spec: &PlatformEventSpec) -> String {
-    let Some(parameters) = form_event_handler_parameters(owner, spec) else {
-        return spec.signature_ru.clone();
+/// The catalog signature with the parameters passed by the platform. Item,
+/// table and column handlers use the prescribed `Элемент` in either variant.
+pub fn form_event_handler_signature(
+    owner: FormEventOwnerKind,
+    spec: &PlatformEventSpec,
+    script_variant: ScriptVariant,
+) -> String {
+    let signature = spec.signature_for_variant(script_variant);
+    let Some(parameters) = handler_parameters(owner, spec, script_variant) else {
+        return signature.to_string();
     };
-    let Some((head, _)) = spec.signature_ru.split_once('(') else {
-        return spec.signature_ru.clone();
+    let Some((head, _)) = signature.split_once('(') else {
+        return signature.to_string();
     };
-    let tail = spec
-        .signature_ru
-        .rsplit_once(')')
-        .map_or("", |(_, tail)| tail);
+    let tail = signature.rsplit_once(')').map_or("", |(_, tail)| tail);
     format!("{head}({}){tail}", parameters.join(", "))
 }
 

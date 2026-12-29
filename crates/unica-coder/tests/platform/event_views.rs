@@ -70,7 +70,9 @@ fn implementation_shape_uses_typed_owner_leaf_and_the_selected_catalog_record() 
             form_xml,
         )
         .unwrap();
-        let shape = project_property_event_implementation(&source, form_xml, None).unwrap();
+        let shape =
+            project_property_event_implementation(&source, form_xml, None, ScriptVariant::Russian)
+                .unwrap();
         assert_eq!(shape.owner, owner, "{at}");
         assert_eq!(shape.handler, handler, "{at}");
         assert_eq!(

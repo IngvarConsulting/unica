@@ -35,6 +35,7 @@ pub fn project_declarative_binding(
     project_module(ModuleProjectionRequest {
         at: &at,
         platform,
+        script_variant: unica_source_contract::ScriptVariant::Russian,
         capability,
         title: format!("{} module", capability.role().as_str()),
         rev: "fixture-rev",

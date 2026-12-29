@@ -13,7 +13,7 @@ use unica_bsl::projection::EventProjection;
 #[cfg(any(test, feature = "test-support"))]
 use unica_bsl::projection::MethodKind;
 use unica_forms_designer::codec::parse_form_event_evidence_xml;
-use unica_source_contract::SourceSetKind;
+use unica_source_contract::{ScriptVariant, SourceSetKind};
 
 pub(crate) fn project_property_event(
     source: &PropertyEventSource,
@@ -102,6 +102,7 @@ pub(crate) fn project_property_event_implementation(
     source: &PropertyEventSource,
     form_xml: &str,
     module_text: Option<&str>,
+    script_variant: ScriptVariant,
 ) -> Result<EventImplementationShape, EventProjectionError> {
     let evidence = parse_form_event_evidence_xml(form_xml, Some(source.platform.line()))
         .map_err(EventProjectionError::invalid_source)?;
@@ -112,6 +113,7 @@ pub(crate) fn project_property_event_implementation(
         &source.owner_chain,
         evidence,
         module_text,
+        script_variant,
     )
 }
 

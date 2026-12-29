@@ -25,6 +25,7 @@ use unica_forms::events::{
 };
 use unica_metadata::event_catalog::PlatformEventSpec;
 use unica_refusal::RefusalCode;
+use unica_source_contract::ScriptVariant;
 
 mod completion_contexts;
 pub use completion_contexts::{CompletionContexts, CompletionSite};
@@ -236,6 +237,7 @@ pub struct ModuleProjectionRequest<'a> {
     pub at: &'a QualifiedAddress,
     /// Профиль линии набора: он выбирает каталог возможных событий.
     pub platform: PlatformProfile,
+    pub script_variant: ScriptVariant,
     pub capability: ModuleCapability,
     pub title: String,
     pub rev: &'a str,
@@ -363,7 +365,14 @@ fn project_module_with_specs(
     let Some(source) = request.source else {
         let events = possible_events
             .iter()
-            .map(|spec| available_module_event(request.at, spec, request.platform_event_write))
+            .map(|spec| {
+                available_module_event(
+                    request.at,
+                    spec,
+                    request.platform_event_write,
+                    request.script_variant,
+                )
+            })
             .collect();
         return Ok(ModuleProjectionSet::new(
             identity,
@@ -417,6 +426,7 @@ fn project_module_with_specs(
         possible_events,
         &mut methods,
         request.platform_event_write,
+        request.script_variant,
     );
     let body = source
         .lines()
@@ -444,16 +454,17 @@ fn available_module_event(
     at: &QualifiedAddress,
     spec: &PlatformEventSpec,
     write: PlatformEventWriteCapability,
+    script_variant: ScriptVariant,
 ) -> EventProjection {
     let event_at = format!("{at}.Event.{}", spec.event_id);
     EventProjection {
         at: event_at.clone(),
         event_id: spec.event_id.to_string(),
         state: EventState::Available,
-        signature: spec.signature_ru.clone(),
+        signature: spec.signature_for_variant(script_variant).to_string(),
         contexts: spec.contexts.clone(),
         binding: spec.binding,
-        handler: spec.handler_ru.clone(),
+        handler: spec.handler_for_variant(script_variant).to_string(),
         handler_en: spec.handler_en.clone(),
         implementation_at: None,
         call_type: None,
@@ -471,6 +482,7 @@ fn project_module_events(
     specs: &[PlatformEventSpec],
     methods: &mut [MethodProjection],
     write: PlatformEventWriteCapability,
+    script_variant: ScriptVariant,
 ) -> Vec<EventProjection> {
     specs
         .iter()
@@ -482,7 +494,7 @@ fn project_module_events(
                 .map(|(index, _)| index)
                 .collect::<Vec<_>>();
             let Some(&method_index) = matching.first() else {
-                return available_module_event(at, spec, write);
+                return available_module_event(at, spec, write, script_variant);
             };
             let duplicate = matching.len() > 1;
             let event_at = format!("{at}.Event.{}", spec.event_id);
@@ -537,14 +549,17 @@ fn project_module_events(
                 signature: if duplicate {
                     String::new()
                 } else {
-                    spec.signature_ru.clone()
+                    spec.signature_for_variant(script_variant).to_string()
                 },
                 contexts: spec.contexts.clone(),
                 binding: spec.binding,
                 handler: if duplicate {
                     String::new()
                 } else {
-                    spec.handler_ru.clone()
+                    match script_variant {
+                        ScriptVariant::Russian => spec.handler_ru.clone(),
+                        ScriptVariant::English => method.name.clone(),
+                    }
                 },
                 handler_en: if duplicate {
                     String::new()
@@ -1491,7 +1506,7 @@ pub fn project_form_events(
             owners.push(FormEventOwnerInput::new(binding.owner, &binding.owner_at));
         }
     }
-    project_form_owner_events(context, &owners, bindings, methods)
+    project_form_owner_events(context, &owners, bindings, methods, ScriptVariant::Russian)
 }
 
 pub struct FormEventProjectionRecord {
@@ -1506,6 +1521,7 @@ pub fn project_form_owner_event_record(
     bindings: &[FormEventBindingInput],
     methods: &[FormMethodFact<'_>],
     event_at: &str,
+    script_variant: ScriptVariant,
 ) -> Option<FormEventProjectionRecord> {
     let catalog = form_event_catalog(
         context,
@@ -1522,6 +1538,7 @@ pub fn project_form_owner_event_record(
                 methods,
                 spec,
                 &OnceCell::new(),
+                script_variant,
             ),
             spec,
             owner: owner.owner,
@@ -1534,6 +1551,7 @@ pub fn project_form_owner_events(
     owners: &[FormEventOwnerInput],
     bindings: &[FormEventBindingInput],
     methods: &[FormMethodFact<'_>],
+    script_variant: ScriptVariant,
 ) -> Vec<EventProjection> {
     let mut events = Vec::new();
     let mut projected_owners = std::collections::HashSet::new();
@@ -1558,6 +1576,7 @@ pub fn project_form_owner_events(
                 methods,
                 spec,
                 &owner_events,
+                script_variant,
             ));
         }
         let known = catalog
@@ -1640,6 +1659,7 @@ fn project_known_form_event(
     methods: &[FormMethodFact<'_>],
     spec: &PlatformEventSpec,
     owner_events: &OnceCell<Vec<FormEventParameterForms>>,
+    script_variant: ScriptVariant,
 ) -> EventProjection {
     let owner_prefix = owner.at.as_str();
     let at = format!("{owner_prefix}.Event.{}", spec.event_id);
@@ -1705,15 +1725,21 @@ fn project_known_form_event(
         (false, Some(_), Some(_), true) => EventState::Invalid,
     };
     // A conflict names no handler, so no catalog signature stands in for one.
+    let catalog_handler = spec.handler_for_variant(script_variant);
     let signature = if duplicate {
         String::new()
-    } else if owner.owner == FormBindingOwner::Command {
-        actual.map_or_else(
-            || spec.signature_ru.clone(),
-            |binding| format!("Процедура {}(Команда)", binding.handler),
-        )
     } else {
-        form_event_handler_signature(owner.owner.catalog_owner(), spec)
+        let catalog_signature =
+            form_event_handler_signature(owner.owner.catalog_owner(), spec, script_variant);
+        match actual.filter(|_| owner.owner == FormBindingOwner::Command) {
+            Some(binding) => crate::events::substitute_catalog_handler(
+                &catalog_signature,
+                catalog_handler,
+                &binding.handler,
+            )
+            .unwrap_or(catalog_signature),
+            None => catalog_signature,
+        }
     };
     let can = match state {
         EventState::Available if context.direct_part_writable => {
@@ -1743,7 +1769,7 @@ fn project_known_form_event(
             String::new()
         } else {
             actual
-                .map_or(spec.handler_ru.as_str(), |binding| binding.handler.as_str())
+                .map_or(catalog_handler, |binding| binding.handler.as_str())
                 .to_string()
         },
         handler_en: if duplicate {

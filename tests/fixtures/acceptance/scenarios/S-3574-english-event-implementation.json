@@ -1,0 +1,498 @@
+{
+  "id": "S-3574-english-event-implementation",
+  "issue": 3574,
+  "area": "Код BSL",
+  "task": "Добавить обработчик компоновки отчёта в конфигурации с английским встроенным языком.",
+  "workspace": "tests/fixtures/acceptance/workspace-english-script",
+  "journey": {
+    "client": "agent",
+    "request": "Добавь в отчёт Sales обработчик OnComposeResult на английском и покажи его сигнатуру.",
+    "outcome": "В отчёте Sales создан обработчик OnComposeResult с параметрами ResultDocument, DetailsData и StandardProcessing.",
+    "last": 5
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Report.Sales.Module.Object.Event.OnComposeResult"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/state",
+          "eq": "available"
+        }
+      ],
+      "captures": {
+        "eventAt": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.eventAt",
+        "ops": [
+          {
+            "op": "event.implement"
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/cf/Reports/Sales/Ext/ObjectModule.bsl",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.diff",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/chunks/1/path",
+          "eq": "Reports/Sales/Ext/ObjectModule.bsl"
+        },
+        {
+          "pointer": "/data/chunks/1/content",
+          "contains": "Procedure OnComposeResult(ResultDocument, DetailsData, StandardProcessing)"
+        },
+        {
+          "pointer": "/data/chunks/1/content",
+          "contains": "EndProcedure"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/cf/Reports/Sales/Ext/ObjectModule.bsl",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.eventAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/state",
+          "eq": "implemented"
+        },
+        {
+          "pointer": "/data/props/signature",
+          "eq": "Procedure OnComposeResult(ResultDocument, DetailsData, StandardProcessing)"
+        },
+        {
+          "pointer": "/data/props/implementationAt",
+          "eq": "cf:Report.Sales.Module.Object.Method.OnComposeResult"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "cf:Report.Sales",
+        "ops": [
+          {
+            "op": "form.add",
+            "args": {
+              "items": [
+                {
+                  "name": "Main",
+                  "type": "ObjectForm"
+                }
+              ]
+            }
+          },
+          {
+            "op": "command.add",
+            "args": {
+              "at": "cf:Report.Sales.Form.Main",
+              "items": [
+                {
+                  "name": "Refresh",
+                  "title": "en = 'Refresh'",
+                  "action": "Refresh"
+                }
+              ]
+            }
+          },
+          {
+            "op": "attribute.add",
+            "args": {
+              "at": "cf:Report.Sales.Form.Main",
+              "items": [
+                {
+                  "name": "Text",
+                  "type": "String"
+                }
+              ]
+            }
+          },
+          {
+            "op": "item.add",
+            "args": {
+              "at": "cf:Report.Sales.Form.Main",
+              "items": [
+                {
+                  "name": "TextInput",
+                  "path": "Text"
+                }
+              ]
+            }
+          },
+          {
+            "op": "event.implement",
+            "args": {
+              "at": "cf:Report.Sales.Form.Main.Event.OnCreateAtServer"
+            }
+          },
+          {
+            "op": "event.implement",
+            "args": {
+              "at": "cf:Report.Sales.Form.Main.Event.OnOpen"
+            }
+          },
+          {
+            "op": "event.implement",
+            "args": {
+              "at": "cf:Report.Sales.Form.Main.Item.TextInput.Event.OnChange"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "captures": {
+        "formToken": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "kind": "exists",
+          "path": "src/cf/Reports/Sales/Forms/Main/Ext/Form.xml",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.formToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/cf/Reports/Sales/Forms/Main/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Events/{http://v8.1c.ru/8.3/xcf/logform}Event[@name='OnCreateAtServer']",
+          "eq": [
+            "OnCreateAtServer"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/cf/Reports/Sales/Forms/Main/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Events/{http://v8.1c.ru/8.3/xcf/logform}Event[@name='OnOpen']",
+          "eq": [
+            "OnOpen"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/cf/Reports/Sales/Forms/Main/Ext/Form.xml",
+          "select": ".//{http://v8.1c.ru/8.3/xcf/logform}InputField[@name='TextInput']/{http://v8.1c.ru/8.3/xcf/logform}Events/{http://v8.1c.ru/8.3/xcf/logform}Event[@name='OnChange']",
+          "eq": [
+            "TextInputOnChange"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/cf/Reports/Sales/Forms/Main/Ext/Form.xml",
+          "select": ".//{http://v8.1c.ru/8.3/xcf/logform}Command[@name='Refresh']/{http://v8.1c.ru/8.3/xcf/logform}Action",
+          "eq": [
+            "Refresh"
+          ]
+        }
+      ],
+      "captures": {
+        "boundForm": {
+          "file": "src/cf/Reports/Sales/Forms/Main/Ext/Form.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Report.Sales.Form.Main.Event.OnCreateAtServer"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/state",
+          "eq": "implemented"
+        },
+        {
+          "pointer": "/data/props/signature",
+          "eq": "Procedure OnCreateAtServer(Cancel, StandardProcessing)"
+        },
+        {
+          "pointer": "/data/props/implementationAt",
+          "eq": "cf:Report.Sales.Form.Main.Module.Form.Method.OnCreateAtServer"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Report.Sales.Form.Main.Event.OnOpen"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/state",
+          "eq": "implemented"
+        },
+        {
+          "pointer": "/data/props/signature",
+          "eq": "Procedure OnOpen(Cancel)"
+        },
+        {
+          "pointer": "/data/props/implementationAt",
+          "eq": "cf:Report.Sales.Form.Main.Module.Form.Method.OnOpen"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Report.Sales.Form.Main.Item.TextInput.Event.OnChange"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/state",
+          "eq": "implemented"
+        },
+        {
+          "pointer": "/data/props/signature",
+          "eq": "Procedure OnChange(Элемент)"
+        },
+        {
+          "pointer": "/data/props/implementationAt",
+          "eq": "cf:Report.Sales.Form.Main.Module.Form.Method.TextInputOnChange"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Report.Sales.Form.Main.Command.Refresh.Event.Execute"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/state",
+          "eq": "missing"
+        },
+        {
+          "pointer": "/data/props/signature",
+          "eq": "Procedure Refresh(Command)"
+        },
+        {
+          "pointer": "/data/props/handler",
+          "eq": "Refresh"
+        },
+        {
+          "pointer": "/data/props/callType",
+          "eq": null
+        }
+      ],
+      "captures": {
+        "commandAt": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.commandAt",
+        "ops": [
+          {
+            "op": "event.implement"
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "captures": {
+        "commandToken": {
+          "pointer": "/data/executionToken"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.commandToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/cf/Reports/Sales/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.boundForm"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.commandAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/state",
+          "eq": "implemented"
+        },
+        {
+          "pointer": "/data/props/signature",
+          "eq": "Procedure Refresh(Command)"
+        },
+        {
+          "pointer": "/data/props/implementationAt",
+          "eq": "cf:Report.Sales.Form.Main.Module.Form.Method.Refresh"
+        },
+        {
+          "pointer": "/data/props/callType",
+          "eq": null
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "cf:Report.Sales.Form.Main.Module.Form.Body"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/sourceText",
+          "contains": "&AtServer\r\nProcedure OnCreateAtServer(Cancel, StandardProcessing)"
+        },
+        {
+          "pointer": "/sourceText",
+          "contains": "&AtClient\r\nProcedure OnOpen(Cancel)"
+        },
+        {
+          "pointer": "/sourceText",
+          "contains": "&AtClient\r\nProcedure TextInputOnChange(Элемент)"
+        },
+        {
+          "pointer": "/sourceText",
+          "contains": "&AtClient\r\nProcedure Refresh(Command)"
+        },
+        {
+          "pointer": "/sourceText",
+          "contains": "EndProcedure"
+        }
+      ]
+    }
+  ]
+}
