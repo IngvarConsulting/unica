@@ -13073,11 +13073,13 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
 /// Вызывающие из модулей набора записей, значения константы и сеанса
 /// приходят строками с адресом, а их собственные ветви спрашивают анализатор
 /// измеренным именем. Файл последовательности вне состава конфигурации
-/// адреса не получает.
+/// адреса не получает. Ветвям модуля сеанса и последовательности раскладка
+/// конфигурации не нужна: они открываются и там, где её предел исчерпан.
 /// rule: INV.ANALYSIS.CALL-GRAPH-ON-DEMAND
 /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
 #[test]
 fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
+    use crate::infrastructure::daemon::v13_service::CanonicalV13ReadService;
     use unica_code_intelligence::model::CallEdgeProvenance;
     use unica_code_intelligence::model::CallGraphDirection;
     use unica_code_intelligence::model::CallGraphEdge;
@@ -13166,6 +13168,9 @@ fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
                 ("method/common/Handlers/Run", CallGraphDirection::Callers) => {
                     HANDLERS.iter().map(|(_, id, _)| *id).collect()
                 }
+                ("method/common/Handlers/Last", CallGraphDirection::Callers) => {
+                    vec!["method/file/Ext/SessionModule.bsl::OnWrite"]
+                }
                 ("method/common/Handlers/Next", CallGraphDirection::Callers) => {
                     vec!["method/file/Sequences/Orphan/Ext/RecordSetModule.bsl::OnWrite"]
                 }
@@ -13204,7 +13209,7 @@ fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
 
     let workspace = scheduled_handler_workspace(
         "CONFIGURATION",
-        "Procedure Run() Export\nEndProcedure\nProcedure Next() Export\nEndProcedure\n",
+        "Procedure Run() Export\nEndProcedure\nProcedure Next() Export\nEndProcedure\nProcedure Last() Export\nEndProcedure\n",
     );
     let source = workspace.path().join("src");
     let mut registered = String::new();
@@ -13252,7 +13257,8 @@ fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
     }
 
     let runtime = bootstrap_runtime();
-    let service = crate::infrastructure::daemon::v13_service::CanonicalV13ReadService::default();
+    let service = CanonicalV13ReadService::default();
+    let without_layout = CanonicalV13ReadService::with_directory_fact_limit_for_test(1);
     let cancellation = CancellationToken::new();
     let provider = Arc::new(MeasuredCallGraph(Mutex::new(Vec::new())));
     // Сбрасывает подмену на любом выходе из теста, в том числе при панике.
@@ -13266,7 +13272,7 @@ fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
     let _reset_override = ResetOverride;
     crate::infrastructure::application_ports::CODE_INTELLIGENCE_PROVIDER_OVERRIDE
         .with(|slot| *slot.borrow_mut() = Some(vec![provider.clone()]));
-    let view = |at: String| {
+    let view_with = |service: &CanonicalV13ReadService, at: String| {
         let request = InvocationRequest::new(
             ToolIdentity::View,
             serde_json::json!({"at": at}),
@@ -13296,6 +13302,7 @@ fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
         assert!(result.ok, "{at}: {result:?}");
         result.data.unwrap()
     };
+    let view = |at: String| view_with(&service, at);
 
     let callers = view(format!("{SHARED}.Caller"));
     assert_eq!(callers["props"]["total"], HANDLERS.len());
@@ -13313,11 +13320,36 @@ fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
             .collect::<std::collections::BTreeSet<_>>()
     );
 
-    let orphan = view("main:CommonModule.Handlers.Method.Next.Caller".to_string());
-    assert_eq!(orphan["props"]["total"], 1);
-    assert_eq!(orphan["items"], serde_json::json!([]));
-    assert_eq!(orphan["limits"][0]["kind"], "unaddressablePeer");
-    assert_eq!(orphan["limits"][0]["count"], 1);
+    for service in [&service, &without_layout] {
+        // Модуль сеанса здесь единственный сосед, названный файлом.
+        let session = view_with(
+            service,
+            "main:CommonModule.Handlers.Method.Last.Caller".to_string(),
+        );
+        assert_eq!(
+            session["items"][0]["at"],
+            "main:Module.Session.Method.OnWrite"
+        );
+        assert!(session.get("limits").is_none(), "{session:#}");
+
+        let callees = view_with(
+            service,
+            "main:Sequence.Seq.Module.RecordSet.Method.OnWrite.Callee".to_string(),
+        );
+        assert_eq!(callees["items"][0]["at"], SHARED);
+
+        let callers = view_with(service, format!("{SHARED}.Caller"));
+        assert_eq!(callers["items"].as_array().unwrap().len(), HANDLERS.len());
+
+        let orphan = view_with(
+            service,
+            "main:CommonModule.Handlers.Method.Next.Caller".to_string(),
+        );
+        assert_eq!(orphan["props"]["total"], 1);
+        assert_eq!(orphan["items"], serde_json::json!([]));
+        assert_eq!(orphan["limits"][0]["kind"], "unaddressablePeer");
+        assert_eq!(orphan["limits"][0]["count"], 1);
+    }
 
     for (at, id, _) in HANDLERS {
         let node = view(at.to_string());

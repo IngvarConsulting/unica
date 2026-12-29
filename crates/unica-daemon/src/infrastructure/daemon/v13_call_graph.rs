@@ -39,15 +39,17 @@ pub(super) struct CallGraphSummary {
 }
 
 impl CallGraphSummary {
-    /// Есть ли в запрошенном направлении сосед, которого анализатор называет
-    /// файлом: только ему нужна раскладка, чтобы получить адрес. Направление
+    /// Есть ли в запрошенном направлении сосед, чей адрес даёт раскладка: файл
+    /// формы или команды. Остальным соседям она не нужна. Направление
     /// спрашивается именно потому, что страница отвечает за своё: сосед другого
     /// направления не повод строить раскладку и не повод отказать этой странице.
-    pub(super) fn names_a_peer_by_file(&self, direction: CallGraphDirection) -> bool {
-        self.result(direction)
-            .edges
-            .iter()
-            .any(|edge| edge.id.starts_with("method/file/"))
+    pub(super) fn names_a_peer_by_layout(&self, direction: CallGraphDirection) -> bool {
+        self.result(direction).edges.iter().any(|edge| {
+            matches!(
+                CallGraphIdentity::parse_analyzer_id(&edge.id),
+                Ok(CallGraphIdentity::File { path, .. }) if placed_for_module_file(&path).is_some()
+            )
+        })
     }
 
     pub(super) fn result(&self, direction: CallGraphDirection) -> &CallGraphResult {
@@ -408,19 +410,32 @@ pub(super) fn fetch_summary(
 /// Файл модуля сеанса от корня набора: своего дескриптора у него нет.
 pub(super) const SESSION_MODULE_FILE: &str = "Ext/SessionModule.bsl";
 
-/// Файл модуля, которым анализатор называет форму, команду или набор записей
-/// последовательности, по месту их дескриптора в раскладке: форма размещена
-/// по `…/Forms/<Имя>.xml`, её модуль лежит в `…/Forms/<Имя>/Ext/Form/Module.bsl`;
-/// команда размещена каталогом, её модуль — `Ext/CommandModule.bsl` в нём.
-/// Остальные виды анализатор называет логически, и файла им не нужно.
+/// Адрес модуля, который виден по самому пути файла: модуль сеанса и набор
+/// записей последовательности. Раскладка им не нужна, но путь не доказывает ни
+/// самого файла, ни состава конфигурации: их проверяет вызывающий.
+pub(super) fn module_addressed_by_path(source_set: &str, path: &str) -> Option<QualifiedAddress> {
+    let module = if path == SESSION_MODULE_FILE {
+        "Module.Session".to_string()
+    } else {
+        let name = path
+            .strip_prefix("Sequences/")?
+            .strip_suffix("/Ext/RecordSetModule.bsl")
+            .filter(|name| !name.contains('/'))?;
+        format!("Sequence.{name}.Module.RecordSet")
+    };
+    QualifiedAddress::parse(&format!("{source_set}:{module}")).ok()
+}
+
+/// Файл модуля, которым анализатор называет форму или команду, по месту их
+/// дескриптора в раскладке: форма размещена по `…/Forms/<Имя>.xml`, её модуль
+/// лежит в `…/Forms/<Имя>/Ext/Form/Module.bsl`; команда размещена каталогом,
+/// её модуль — `Ext/CommandModule.bsl` в нём. Остальным видам раскладка не
+/// нужна: их анализатор называет логически или файлом, известным по адресу.
 pub(super) fn module_file_for_placed(kind: &str, placed: &str) -> Option<String> {
     match kind {
         "Form" => placed
             .strip_suffix(".xml")
             .map(|directory| format!("{directory}/Ext/Form/Module.bsl")),
-        "Sequence" => placed
-            .strip_suffix(".xml")
-            .map(|directory| format!("{directory}/Ext/RecordSetModule.bsl")),
         "Command" => Some(format!(
             "{}/Ext/CommandModule.bsl",
             placed.trim_end_matches('/')
@@ -437,12 +452,6 @@ pub(super) fn placed_for_module_file(path: &str) -> Option<(String, &'static str
     }
     if let Some(directory) = path.strip_suffix("/Ext/CommandModule.bsl") {
         return Some((directory.to_string(), "Command"));
-    }
-    if let Some(directory) = path.strip_suffix("/Ext/RecordSetModule.bsl") {
-        return directory
-            .strip_prefix("Sequences/")
-            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
-            .then(|| (format!("{directory}.xml"), "RecordSet"));
     }
     None
 }
@@ -462,9 +471,9 @@ fn unavailable() -> CallGraphResult {
 mod tests {
     use super::{
         branch_collection, branch_direction, branch_owner, complete_branch,
-        declare_method_branches, full_branch_matches, module_file_for_placed,
-        placed_for_module_file, required_full_branch_limit, unready_branch_result,
-        CallGraphSummary, CompleteBranchError,
+        declare_method_branches, full_branch_matches, module_addressed_by_path,
+        module_file_for_placed, placed_for_module_file, required_full_branch_limit,
+        unready_branch_result, CallGraphSummary, CompleteBranchError,
     };
     use serde_json::{json, Map};
     use unica_address::address::QualifiedAddress;
@@ -887,34 +896,52 @@ mod tests {
             placed_for_module_file("Catalogs/Валюты/Ext/ObjectModule.bsl"),
             None
         );
-        assert_eq!(
-            module_file_for_placed("Sequence", "Sequences/Партии.xml").as_deref(),
-            Some("Sequences/Партии/Ext/RecordSetModule.bsl")
-        );
-        assert_eq!(
-            placed_for_module_file("Sequences/Партии/Ext/RecordSetModule.bsl"),
-            Some(("Sequences/Партии.xml".to_string(), "RecordSet"))
-        );
+    }
+
+    /// Модуль сеанса и набор записей последовательности узнаются по пути и
+    /// раскладки не просят.
+    #[test]
+    fn session_and_sequence_modules_are_addressed_by_their_path() {
+        for (path, module) in [
+            ("Ext/SessionModule.bsl", "main:Module.Session"),
+            (
+                "Sequences/Партии/Ext/RecordSetModule.bsl",
+                "main:Sequence.Партии.Module.RecordSet",
+            ),
+        ] {
+            assert_eq!(
+                module_addressed_by_path("main", path),
+                Some(address(module)),
+                "{path}"
+            );
+            assert_eq!(placed_for_module_file(path), None, "{path}");
+        }
         for foreign in [
             "InformationRegisters/Курсы/Ext/RecordSetModule.bsl",
             "ext/Sequences/Партии/Ext/RecordSetModule.bsl",
             "Sequences/Ext/RecordSetModule.bsl",
+            "Sequences//Ext/RecordSetModule.bsl",
+            "Catalogs/Валюты/Forms/Форма/Ext/Form/Module.bsl",
         ] {
-            assert_eq!(placed_for_module_file(foreign), None, "{foreign}");
+            assert_eq!(module_addressed_by_path("main", foreign), None, "{foreign}");
         }
     }
 
     /// Страница отвечает за своё направление: файловый сосед у вызываемых не
-    /// заставляет страницу вызывающих просить раскладку.
+    /// заставляет страницу вызывающих просить раскладку, а сосед, чей адрес
+    /// виден по пути, не просит её и в своём направлении.
     #[test]
-    fn a_file_named_peer_is_seen_only_in_its_own_direction() {
+    fn a_peer_placed_by_layout_is_seen_only_in_its_own_direction() {
         let summary = CallGraphSummary {
             callers: ready(
-                1,
-                vec![edge(
+                3,
+                [
                     "method/object/Catalog/Валюты/ПриЗаписи",
-                    CallEdgeProvenance::Resolved,
-                )],
+                    "method/file/Ext/SessionModule.bsl::УстановкаПараметровСеанса",
+                    "method/file/Sequences/Партии/Ext/RecordSetModule.bsl::ПриЗаписи",
+                ]
+                .map(|id| edge(id, CallEdgeProvenance::Resolved))
+                .to_vec(),
             ),
             callees: ready(
                 1,
@@ -926,8 +953,8 @@ mod tests {
             reason: None,
         };
 
-        assert!(!summary.names_a_peer_by_file(CallGraphDirection::Callers));
-        assert!(summary.names_a_peer_by_file(CallGraphDirection::Callees));
+        assert!(!summary.names_a_peer_by_layout(CallGraphDirection::Callers));
+        assert!(summary.names_a_peer_by_layout(CallGraphDirection::Callees));
     }
 
     /// Адрес, не называющий ветвь графа, направления не даёт.

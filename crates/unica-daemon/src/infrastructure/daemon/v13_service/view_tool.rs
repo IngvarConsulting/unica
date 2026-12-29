@@ -434,13 +434,13 @@ impl CanonicalV13ReadService {
                     }
                     // Сосед, которого анализатор называет файлом, получает адрес
                     // через раскладку: файл модуля → дескриптор → узел → роль
-                    // модуля. Модуль сеанса дескриптора не имеет, его адрес
-                    // известен по пути. Раскладка строится один раз и только когда такой
+                    // модуля. Раскладка строится один раз и только когда такой
                     // сосед есть; кого раскладка не размещает, тот остаётся в
-                    // `limits`.
+                    // `limits`. Модуль сеанса и последовательность обходятся
+                    // без неё: их адрес виден по пути.
                     let directory = match directory {
                         Some(directory) => Some(directory),
-                        None if summary.names_a_peer_by_file(direction) => {
+                        None if summary.names_a_peer_by_layout(direction) => {
                             match self.layout_directory(
                                 invocation,
                                 Some(owner.to_string()),
@@ -454,9 +454,9 @@ impl CanonicalV13ReadService {
                         None => None,
                     };
                     let source_set = owner.source_set();
-                    // Файл последовательности на диске не подтверждает состав
-                    // конфигурации. Соседи из одного модуля подтверждаются одним
-                    // чтением, а прерванное чтение не выдаётся за отсутствие адреса.
+                    // Путь не подтверждает ни файла, ни состава конфигурации.
+                    // Соседи из одного модуля подтверждаются одним чтением, а
+                    // прерванное чтение не выдаётся за отсутствие адреса.
                     let proven =
                         std::cell::RefCell::new(std::collections::BTreeMap::<String, bool>::new());
                     let interrupted = std::cell::RefCell::new(None);
@@ -487,10 +487,8 @@ impl CanonicalV13ReadService {
                         found.then_some(module)
                     };
                     let data = branch_collection(&address, direction, &summary, |path| {
-                        if path == SESSION_MODULE_FILE {
-                            let module =
-                                QualifiedAddress::parse(&format!("{source_set}:Module.Session"));
-                            return confirmed(module.ok()?, path);
+                        if let Some(module) = module_addressed_by_path(source_set, path) {
+                            return confirmed(module, path);
                         }
                         let directory = directory.as_ref()?;
                         let (placed, role) = placed_for_module_file(path)?;
@@ -499,13 +497,7 @@ impl CanonicalV13ReadService {
                         if entry.at().split(':').next() != Some(source_set) {
                             return None;
                         }
-                        let module =
-                            QualifiedAddress::parse(&format!("{}.Module.{role}", entry.at()))
-                                .ok()?;
-                        if entry.kind() == NodeKind::Sequence.as_str() {
-                            return confirmed(module, path);
-                        }
-                        Some(module)
+                        QualifiedAddress::parse(&format!("{}.Module.{role}", entry.at())).ok()
                     });
                     if let Some(error) = interrupted.into_inner() {
                         return view_error_result(Some(at.to_string()), error);
@@ -831,10 +823,10 @@ impl CanonicalV13ReadService {
     /// Сводка графа вызовов для одного метода.
     ///
     /// Личность узла строится из адреса. Если анализатор называет модуль
-    /// файлом, путь к нему даёт раскладка — та же, которой живёт `resolve`;
-    /// у модуля сеанса путь постоянен. Раскладка строится только для таких адресов и возвращается
-    /// вызывающему, чтобы соседей, названных файлом, не переводить второй
-    /// сборкой.
+    /// файлом, путь к форме и команде даёт раскладка — та же, которой живёт
+    /// `resolve`. Она строится только для них и возвращается вызывающему, чтобы
+    /// соседей, названных файлом, не переводить второй сборкой. У модуля сеанса
+    /// путь постоянен, а у последовательности его даёт чтение самого модуля.
     pub(super) fn call_graph_summary(
         &self,
         invocation: &ActorBoundExecution,
@@ -849,6 +841,16 @@ impl CanonicalV13ReadService {
                     && method_at.segments()[0].name() == Some("Session") =>
             {
                 CallGraphIdentity::from_address(method_at, Some(SESSION_MODULE_FILE))
+            }
+            Err(CallGraphIdentityError::PathRequired)
+                if method_at.segments()[0].kind() == NodeKind::Sequence =>
+            {
+                let resolved = self
+                    .resolve_projected_source(invocation, method_at, cancellation)
+                    .map_err(|error| {
+                        Box::new(view_error_result(Some(method_at.to_string()), error))
+                    })?;
+                CallGraphIdentity::from_address(method_at, Some(resolved.path()))
             }
             Err(CallGraphIdentityError::PathRequired) => {
                 let built = self.layout_directory(
