@@ -3348,7 +3348,7 @@ fn nested_subsystem_names_keep_registered_paths_across_pages() {
         "Subsystems/A.xml",
         "Subsystem",
         "A",
-        &["MissingLine", "WrongLine", "Line"],
+        &["MissingLine", "WrongLine", "Line", "PaddedLine"],
     );
     write(
         "Subsystems/A/Subsystems/WrongLine.xml",
@@ -3356,6 +3356,17 @@ fn nested_subsystem_names_keep_registered_paths_across_pages() {
         "Different",
         &[],
     );
+    write(
+        "Subsystems/A/Subsystems/PaddedLine.xml",
+        "Subsystem",
+        " PaddedLine ",
+        &[],
+    );
+    let invalid = call(
+        "unica.view",
+        json!({"at":"main:Subsystem.A.Subsystem.PaddedLine"}),
+    );
+    assert_eq!(invalid["ok"], false, "{invalid}");
     std::fs::write(
         workspace.join("Subsystems/A/Subsystems/Line.xml"),
         "<broken",
@@ -3366,7 +3377,7 @@ fn nested_subsystem_names_keep_registered_paths_across_pages() {
         json!({"corpus":"names","query":"Line","match":"nameContains"}),
     );
     assert_eq!(partial["data"]["sourceCoverage"]["complete"], false);
-    assert_eq!(partial["data"]["sourceCoverage"]["omitted"], 3);
+    assert_eq!(partial["data"]["sourceCoverage"]["omitted"], 4);
     let hits = partial["data"]["matches"].as_array().unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0]["at"], expected[2]);

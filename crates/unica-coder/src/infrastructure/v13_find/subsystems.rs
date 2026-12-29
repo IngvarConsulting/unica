@@ -197,21 +197,21 @@ impl<'a> SubsystemWalk<'a> {
         let root = document.root_element();
         let mut elements = root.children().filter(|n| n.is_element());
         let owner = elements.next().ok_or_else(unreadable)?;
+        let properties = owner
+            .children()
+            .find(|n| n.has_tag_name((MD_CLASSES_NS, "Properties")))
+            .ok_or_else(unreadable)?;
+        // As in view, the declared name must match the registration verbatim.
         if !root.has_tag_name((MD_CLASSES_NS, "MetaDataObject"))
             || !owner.has_tag_name((MD_CLASSES_NS, "Subsystem"))
             || elements.next().is_some()
-            || metadata_artifact_property(owner, "Name").as_deref() != Some(name)
+            || unica_xml_format::read::child_text(properties, "Name", Some(MD_CLASSES_NS)) != name
         {
             return Err(unreadable());
         }
-        let synonym = owner
+        let synonym = properties
             .children()
-            .find(|n| n.has_tag_name((MD_CLASSES_NS, "Properties")))
-            .and_then(|props| {
-                props
-                    .children()
-                    .find(|n| n.has_tag_name((MD_CLASSES_NS, "Synonym")))
-            })
+            .find(|n| n.has_tag_name((MD_CLASSES_NS, "Synonym")))
             .map(unica_xml_format::read::multilang_text)
             .filter(|s| !s.is_empty());
         Ok(Subsystem {
