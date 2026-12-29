@@ -2383,6 +2383,95 @@ fn text_search_enumerates_wide_and_aggregate_corpora_without_an_entry_quota() {
 
 /// rule: INV.APP.LITERAL-SEARCH
 #[test]
+fn literal_search_case_retry_requires_a_complete_empty_first_page() {
+    let root = tempfile::tempdir().unwrap();
+    body_workspace(root.path(), b"// Needle\n// Needle\n");
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+
+    let explicit = mcp.completed_tool_call(call_tool(
+        2,
+        "unica.search",
+        json!({"query": "needle", "ignoreCase": false}),
+    ));
+    assert_eq!(explicit["ok"], true, "{explicit:#}");
+    assert_eq!(explicit["data"]["totals"]["matches"], 0);
+    assert_eq!(explicit["next"][0]["tool"], "unica.search");
+    assert_eq!(
+        explicit["next"][0]["args"],
+        json!({"query": "needle", "ignoreCase": true})
+    );
+
+    for (index, arguments) in [
+        json!({"query": "123456789"}),
+        json!({"query": "needle", "regex": true}),
+        json!({"query": "AbsentNeedle", "ignoreCase": true}),
+        json!({"query": "AbsentNeedle", "corpus": "names", "match": "nameContains"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let empty = mcp.completed_tool_call(call_tool(3 + index as u64, "unica.search", arguments));
+        assert_eq!(empty["ok"], true, "{empty:#}");
+        assert_eq!(empty["data"]["matches"], json!([]));
+        assert!(empty.get("next").is_none(), "{empty:#}");
+    }
+
+    let first = mcp.completed_tool_call(call_tool(
+        7,
+        "unica.search",
+        json!({"query": "Needle", "limit": 1}),
+    ));
+    assert_eq!(first["ok"], true, "{first:#}");
+    assert!(first.get("next").is_none(), "{first:#}");
+    let cursor = first["cursor"].as_str().expect("second match remains");
+    let module = root.path().join("CommonModules/Main/Ext/Module.bsl");
+    std::fs::write(&module, b"// Needle\n").unwrap();
+    let tail = mcp.completed_tool_call(call_tool(
+        8,
+        "unica.search",
+        json!({"query": "Needle", "limit": 1, "cursor": cursor}),
+    ));
+    assert_eq!(tail["ok"], true, "{tail:#}");
+    assert_eq!(tail["data"]["matches"], json!([]));
+    assert_eq!(tail["page"]["stoppedBy"], "complete");
+    assert!(tail.get("next").is_none(), "{tail:#}");
+
+    std::fs::write(module, b"// \xff Unreadable\n").unwrap();
+    let incomplete =
+        mcp.completed_tool_call(call_tool(9, "unica.search", json!({"query": "Unreadable"})));
+    assert_eq!(incomplete["ok"], true, "{incomplete:#}");
+    assert_eq!(incomplete["data"]["totals"]["matches"], 0);
+    assert_eq!(incomplete["data"]["fileCoverage"]["complete"], false);
+    assert_eq!(incomplete["page"]["stoppedBy"], "complete");
+    assert!(incomplete.get("next").is_none(), "{incomplete:#}");
+    mcp.finish();
+}
+
+/// rule: INV.APP.LITERAL-SEARCH
+#[test]
+fn literal_search_preserves_empty_result_when_case_retry_exceeds_pattern_budget() {
+    let root = tempfile::tempdir().unwrap();
+    body_workspace(root.path(), b"// Short module\n");
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+
+    let mut arguments = json!({"query": "Я".repeat(10_000)});
+    let empty = mcp.completed_tool_call(call_tool(2, "unica.search", arguments.clone()));
+    assert_eq!(empty["ok"], true, "{empty:#}");
+    assert_eq!(empty["data"]["totals"]["matches"], 0);
+    assert_eq!(empty["data"]["fileCoverage"]["complete"], true);
+    assert!(empty.get("next").is_none(), "{empty:#}");
+
+    arguments["ignoreCase"] = json!(true);
+    let refused = mcp.completed_tool_call(call_tool(3, "unica.search", arguments));
+    assert_eq!(refused["ok"], false, "{refused:#}");
+    assert_eq!(refused["diagnostics"][0]["code"], "bad_value");
+    mcp.finish();
+}
+
+/// rule: INV.APP.LITERAL-SEARCH
+#[test]
 fn text_search_keeps_nested_module_order_across_pages() {
     let root = tempfile::tempdir().unwrap();
     body_workspace(root.path(), b"// OrderedNeedle\n");
