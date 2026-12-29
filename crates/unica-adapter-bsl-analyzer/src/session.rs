@@ -286,7 +286,8 @@ mod tests {
 
     #[test]
     fn replacing_external_root_rejects_old_launch_and_uses_a_new_cache() {
-        let temp = tempfile::tempdir().unwrap();
+        let parent = normalize_path_identity(&std::env::temp_dir()).unwrap();
+        let temp = tempfile::tempdir_in(parent).unwrap();
         let workspace = temp.path();
         let context = WorkspaceContext {
             workspace_root: workspace.into(),
