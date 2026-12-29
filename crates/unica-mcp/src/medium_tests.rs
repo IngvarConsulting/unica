@@ -336,6 +336,7 @@ fn surface_release_structurally_gates_v12_legacy_dispatch_from_v13_daemon_dispat
     let result = execute_surface_tool(
         &v12.router,
         SurfaceToolCall {
+            from_task: None,
             name: "unica.check",
             arguments: &Map::new(),
             host: &unica_bootstrap::HostRequest::default(),
@@ -366,6 +367,7 @@ fn surface_release_structurally_gates_v12_legacy_dispatch_from_v13_daemon_dispat
     let result = execute_surface_tool(
         &v13.router,
         SurfaceToolCall {
+            from_task: None,
             name: "unica.check",
             arguments: &Map::new(),
             host: &unica_bootstrap::HostRequest::default(),
@@ -1139,6 +1141,7 @@ fn compatibility_immediate_task_deadline_case(
     let outcome = execute_surface_tool(
         &router,
         SurfaceToolCall {
+            from_task: None,
             name: tool_name,
             arguments: &arguments,
             host: &unica_bootstrap::HostRequest::default(),
@@ -3786,9 +3789,10 @@ fn compatibility_retained_result_is_only_read_after_a_result_not_found() {
 /// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
 #[test]
 fn compatibility_final_projection_obeys_cutoff_and_same_result_remains_recoverable() {
-    let result = CompatibilityTaskResult::Snapshot(canonical_result(
-        "saved terminal; password=private-observation-marker",
-    ));
+    let result = CompatibilityTaskResult::Snapshot(
+        unica_execution_contract::invocation::TaskId::new(),
+        canonical_result("saved terminal; password=private-observation-marker"),
+    );
     let received = Instant::now();
     let timing = TaskObservationTimer::since(received, received + Duration::from_millis(225));
     let budget = unica_bootstrap::ResponseBudget::default();

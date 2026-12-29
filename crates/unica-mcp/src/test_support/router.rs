@@ -35,7 +35,7 @@ pub fn call(
 pub fn direct_result(outcome: Result<CanonicalCallOutcome, ErrorData>) -> CallToolResult {
     match outcome {
         Ok(CanonicalCallOutcome::Direct(result)) => result,
-        Ok(CanonicalCallOutcome::Task(snapshot)) => {
+        Ok(CanonicalCallOutcome::Task(snapshot) | CanonicalCallOutcome::ReservedTask(snapshot)) => {
             panic!("unexpected Task handoff: {snapshot:?}")
         }
         Ok(CanonicalCallOutcome::Choice { choice, .. }) => {
@@ -48,7 +48,8 @@ pub fn direct_result(outcome: Result<CanonicalCallOutcome, ErrorData>) -> CallTo
 /// A lost submit answers with the queued Task reserved for the call.
 pub fn lost_task(outcome: Result<CanonicalCallOutcome, ErrorData>) -> V5DaemonTaskSnapshot {
     let task = match outcome {
-        Ok(CanonicalCallOutcome::Task(task)) => task,
+        Ok(CanonicalCallOutcome::ReservedTask(task)) => task,
+        Ok(CanonicalCallOutcome::Task(task)) => panic!("unexpected confirmed task: {task:?}"),
         Ok(CanonicalCallOutcome::Direct(result)) => panic!("unexpected direct: {result:?}"),
         Ok(CanonicalCallOutcome::Choice { choice, .. }) => panic!("unexpected choice: {choice:?}"),
         Err(error) => panic!("unexpected refusal: {error}"),
