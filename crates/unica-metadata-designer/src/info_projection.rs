@@ -1401,13 +1401,31 @@ pub fn project_optional_collection_item_properties(
     let mut observed = Vec::new();
     for child in properties.children().filter(roxmltree::Node::is_element) {
         let name = child.tag_name().name();
+        let accounting_flag_enum: Option<&[&str]> = match (tag, name) {
+            ("AccountingFlag", "ChoiceFoldersAndItems") => {
+                Some(&["Items", "Folders", "FoldersAndItems"])
+            }
+            ("AccountingFlag", "CreateOnInput") => Some(&["Auto", "Use", "DontUse"]),
+            ("AccountingFlag", "DataHistory") => Some(&["Use", "DontUse"]),
+            _ => None,
+        };
+        let accounting_flag_fill =
+            tag == "AccountingFlag" && matches!(name, "FillFromFillingValue" | "FillValue");
         if child.tag_name().namespace() != Some(MD_CLASSES_NAMESPACE)
-            || !allowed.contains(&name)
+            || !(allowed.contains(&name) || accounting_flag_fill || accounting_flag_enum.is_some())
             || !seen.insert(name)
         {
             return Err(ProjectionError::unsupported(
                 format!("{field}.properties.{name}"),
                 "metadata collection item contains an unknown or duplicate property",
+            ));
+        }
+        if accounting_flag_enum
+            .is_some_and(|values| !values.contains(&direct_text_content(child).trim()))
+        {
+            return Err(ProjectionError::malformed(
+                format!("{field}.properties.{name}"),
+                "accounting flag property contains an invalid enumeration value",
             ));
         }
         match name {
