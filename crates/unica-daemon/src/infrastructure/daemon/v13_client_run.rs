@@ -959,7 +959,33 @@ fn parse_runner_output(
             .unwrap_or("provider_failed");
         // Runner errors may contain its command line and private capture paths.
         // The typed code supplies the continuation; raw provider text is private.
-        let message = "v8-runner refused the launch".to_string();
+        let message = if matches!(code, "workspace_busy" | "infobase_busy") {
+            // До старта раннер возвращает общий отказ с сообщением. Если
+            // есть квитанция клиента, совет повторить запуск опасен.
+            let refusal = match &envelope["data"] {
+                Value::Null => true,
+                Value::Object(data) => data.iter().all(|(key, value)| match key.as_str() {
+                    "message" => value.is_string(),
+                    "provider_dispatched" => value == false,
+                    _ => false,
+                }),
+                _ => false,
+            };
+            if output.status_success || envelope["ok"] != false || !refusal {
+                return Err(reject(
+                    RefusalCode::InvalidResult,
+                    "inconsistent launch refusal. Check whether the client started before trying again",
+                ));
+            }
+            let resource = if code == "workspace_busy" {
+                "workspace"
+            } else {
+                "infobase"
+            };
+            format!("{code}: another command is using the {resource}. Retry the same launch after that command finishes")
+        } else {
+            "v8-runner refused the launch".to_string()
+        };
         return Err(runner_envelope_refusal(
             runner_rejection(
                 Some(OPERATION.to_string()),
@@ -1161,10 +1187,53 @@ mod medium_tests {
     #[test]
     fn launch_reports_busy_without_exposing_runner_text() {
         let root = workspace();
-        let prepared = prepared(root.path(), json!({"clientMode":"thin"}), false);
-        let result=parse_runner_output(process(json!({"command":"launch","ok":false,"error":{"code":"infobase_busy","message":"r_private"}}),false),&prepared).err().unwrap();
-        assert_eq!(result.diagnostics[0]["code"], "concurrent_change");
-        assert!(!format!("{result:?}").contains("r_private"));
+        let request = prepared(root.path(), json!({"clientMode":"thin"}), false);
+        for code in ["infobase_busy", "workspace_busy"] {
+            let runner = SequenceRunner::new(vec![process(
+                json!({
+                    "command":"launch", "ok":false,
+                    "data":{"message":"r_private"},
+                    "error":{"code":code, "kind":"workspace", "message":"r_private"}
+                }),
+                false,
+            )]);
+            let result = execute_with_resolved_runner(
+                &request,
+                &runner,
+                CancellationToken::new(),
+                &tool(root.path()),
+            );
+            assert_eq!(runner.calls.lock().unwrap().len(), 1);
+            let diagnostic = &result.diagnostics[0];
+            assert_eq!(diagnostic["code"], "concurrent_change");
+            assert_eq!(diagnostic["outcome"], "retry");
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(
+                message.contains(code) && message.contains("after"),
+                "{result:?}"
+            );
+            assert!(!format!("{result:?}").contains("r_private"));
+        }
+    }
+
+    // rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
+    #[test]
+    fn contradictory_busy_receipt_does_not_invite_a_second_launch() {
+        let root = workspace();
+        let request = prepared(root.path(), json!({"clientMode":"thin"}), false);
+        for data in [
+            json!({"provider_dispatched":true}),
+            json!({"pid":42}),
+            json!({"client_wait":{}}),
+        ] {
+            let output = process(
+                json!({"command":"launch", "ok":false, "data":data, "error":{"code":"workspace_busy"}}),
+                false,
+            );
+            let result = parse_runner_output(output, &request).err().unwrap();
+            assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+            assert_ne!(result.diagnostics[0]["outcome"], "retry");
+        }
     }
 
     // rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE

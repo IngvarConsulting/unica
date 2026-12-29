@@ -449,6 +449,8 @@ struct PlannedStep {
     /// `push` без `--no-apply` — `true`; у пропущенного `true` значит, что раннер
     /// применил загрузку, которую прежний `push` оставил непринятой.
     applied: bool,
+    /// Условное намерение в превью, пока поколение базы ещё не сверено.
+    would_apply_earlier_load: bool,
     /// Набор внешних обработок или отчётов: его шаг пропущен всегда, раннер
     /// только готовит артефакты к упаковке.
     external: bool,
@@ -467,7 +469,11 @@ impl PlannedStep {
     }
 }
 
-fn planned_steps(envelope: &Value, external: &[String]) -> Result<Vec<PlannedStep>, DomainResult> {
+fn planned_steps(
+    envelope: &Value,
+    external: &[String],
+    preview: bool,
+) -> Result<Vec<PlannedStep>, DomainResult> {
     let steps = envelope["data"]["steps"]
         .as_array()
         .filter(|steps| !steps.is_empty() && steps.len() <= STEPS_MAX)
@@ -521,8 +527,18 @@ fn planned_steps(envelope: &Value, external: &[String]) -> Result<Vec<PlannedSte
                 format!("v8-runner push reported a step without a boolean applied flag for `{source_set}`"),
             )
         })?;
+        if preview && applied {
+            return Err(reject(
+                RefusalCode::InvalidResult,
+                "v8-runner reported an applied step during push preview",
+            ));
+        }
         let external = external.contains(&source_set);
         planned.push(PlannedStep {
+            would_apply_earlier_load: preview
+                && !external
+                && mode == StepMode::Skipped
+                && plans_earlier_load(&step["message"]),
             source_set,
             mode,
             applied,
@@ -587,10 +603,15 @@ fn execute_with_resolved_runner(
         );
     }
 
-    let nothing_planned = plan.iter().all(|step| step.mode == StepMode::Skipped);
-    let summary = if nothing_planned {
+    let pending: Vec<_> = plan
+        .iter()
+        .filter(|step| step.would_apply_earlier_load)
+        .map(|step| step.source_set.as_str())
+        .collect();
+    let no_new_load = plan.iter().all(|step| step.mode == StepMode::Skipped);
+    let mut summary = if no_new_load {
         format!(
-            "push planned no load for {}: the runner found no changes against its memory of earlier exchanges; executing loads nothing and does not verify the infobase state; it compares the infobase generation only to apply a load that an earlier push of this working copy left unapplied, and only then changes the infobase",
+            "push planned no load for {}. No source changes were detected. The preview did not check the infobase",
             subject_summary(&plan)
         )
     } else if prepared.arguments.force {
@@ -614,8 +635,14 @@ fn execute_with_resolved_runner(
         }
         summary
     };
+    if !pending.is_empty() {
+        summary.push_str(&format!(
+            ". For {} the runner plans to apply an earlier load if the infobase generation still matches its record",
+            pending.join(", ")
+        ));
+    }
     let mut result = DomainResult::success(summary);
-    result.warnings.extend(skipped_warning(&plan));
+    result.warnings.extend(skipped_warning(&plan, true));
     result.warnings.extend(overwrite_warning(prepared, &plan));
     result.data = Some(json!({
         "op": OPERATION,
@@ -632,8 +659,10 @@ fn execute_with_resolved_runner(
             "args": public_arguments(prepared),
             "dryRun": false,
         },
-        "reason": if nothing_planned {
-            "execute with the current arguments; it loads nothing and does not verify the infobase state, but applies a load that an earlier push of this working copy left unapplied"
+        "reason": if !pending.is_empty() {
+            "execute this push to check the infobase generation before applying the earlier load"
+        } else if no_new_load {
+            "execute this push even with no new files. A skipped step can still apply an earlier load if the generation matches"
         } else {
             "execute with the current arguments"
         }
@@ -641,7 +670,7 @@ fn execute_with_resolved_runner(
     // Исполнение пустого плана ничего не загрузит. Полная загрузка нужна,
     // только если базу могли изменить вне этой рабочей копии, поэтому она
     // идёт второй и с условием.
-    if nothing_planned {
+    if no_new_load {
         result.next.push(full_preview_hint(prepared));
     }
     // Выход к своей базе идёт после исполнения: первый `next` превью —
@@ -668,7 +697,7 @@ fn apply(
         Ok(envelope) => envelope,
         Err(result) => return result,
     };
-    let performed = match planned_steps(&applied, &inputs.external) {
+    let performed = match planned_steps(&applied, &inputs.external, false) {
         Ok(steps) => steps,
         Err(result) => return result,
     };
@@ -818,7 +847,7 @@ fn apply(
             .filter(|step| step.changed_infobase())
             .map(changed_entry),
     );
-    if let Some(warning) = skipped_warning(&performed) {
+    if let Some(warning) = skipped_warning(&performed, false) {
         result.warnings.push(warning);
     }
     result
@@ -852,7 +881,7 @@ const SKIPPED_WARNING_CODE: &str = "infobase_state_unverified";
 /// загрузке. Память лежит в рабочем каталоге раннера, а не в базе: другой
 /// worktree, другой инструмент или отказ на полпути могли изменить базу,
 /// не тронув её. Пропуск поэтому не свидетельствует о состоянии базы.
-fn skipped_warning(plan: &[PlannedStep]) -> Option<Value> {
+fn skipped_warning(plan: &[PlannedStep], preview: bool) -> Option<Value> {
     let skipped: Vec<&str> = plan
         .iter()
         .filter(|step| !step.changed_infobase() && !step.external)
@@ -862,7 +891,11 @@ fn skipped_warning(plan: &[PlannedStep]) -> Option<Value> {
         json!({
             "code": SKIPPED_WARNING_CODE,
             "sourceSets": skipped,
-            "message": "these source sets were neither loaded nor applied: the runner found no changes against its memory of earlier exchanges with this infobase. It compares the infobase generation only before loading a set, so for these sets it did not check the infobase, and the infobase state was not verified. If the infobase may have been changed outside this working copy (another worktree, the Designer, a manual load), a full push loads the sources and, before loading, is refused with non_fast_forward if the infobase moved ahead of this working copy's record; if only this working copy loads it, nothing needs to be done",
+            "message": if preview {
+                "These sets have no new files to load. The preview did not check the infobase. Execute push to handle any earlier load awaiting application. Preview a full push if the infobase may have been changed outside this working copy."
+            } else {
+                "these source sets were neither loaded nor applied: the runner found no changes against its memory of earlier exchanges with this infobase. It compares the infobase generation only before loading a set, so for these sets it did not check the infobase, and the infobase state was not verified. If the infobase may have been changed outside this working copy (another worktree, the Designer, a manual load), a full push loads the sources and, before loading, is refused with non_fast_forward if the infobase moved ahead of this working copy's record; if only this working copy loads it, nothing needs to be done"
+            },
         })
     })
 }
@@ -930,7 +963,7 @@ fn nothing_loaded(
         "steps": public_steps(plan),
         "targetStateKnownAfterApply": false,
     }));
-    result.warnings.extend(skipped_warning(plan));
+    result.warnings.extend(skipped_warning(plan, false));
     if dispatched {
         result
             .warnings
@@ -995,6 +1028,17 @@ fn public_steps(plan: &[PlannedStep]) -> Vec<Value> {
         .collect()
 }
 
+/// В превью раннера 0.19.14 намерение применить прежнюю загрузку
+/// есть только в сообщении шага. Незнакомый ответ не исключает применения.
+fn plans_earlier_load(message: &Value) -> bool {
+    matches!(
+        message.as_str()
+            .and_then(|s| s.strip_prefix("no changes; would apply the configuration loaded earlier without apply via "))
+            .and_then(|s| s.strip_suffix(", if the infobase generation still matches the record; planned, nothing dispatched")),
+        Some("ibcmd" | "designer" | "agent")
+    )
+}
+
 fn validate_preview(
     prepared: &PreparedSourceImport,
     inputs: &StableInputs,
@@ -1006,7 +1050,7 @@ fn validate_preview(
             "v8-runner preview did not prove that Designer was not dispatched",
         ));
     }
-    let plan = planned_steps(envelope, &inputs.external)?;
+    let plan = planned_steps(envelope, &inputs.external, true)?;
     check_plan(prepared, inputs, &plan)?;
     Ok(plan)
 }
@@ -1629,7 +1673,7 @@ pub(super) mod tests {
         .unwrap();
         let request = prepared(root.path(), None, true, true);
         let inputs = capture_inputs(&request).unwrap();
-        let preview = envelope(
+        let mut preview = envelope(
             &[
                 ("main", full()),
                 ("ext-sales", full()),
@@ -1637,11 +1681,14 @@ pub(super) mod tests {
             ],
             false,
         );
+        preview["data"]["steps"][2]["message"] =
+            captured("push-unapplied-preview.json")["data"]["steps"][0]["message"].clone();
         let plan = validate_preview(&request, &inputs, &preview).unwrap();
+        assert!(!plan[2].would_apply_earlier_load);
         assert!(plan
             .iter()
             .any(|step| step.source_set == "tools" && step.external));
-        assert_eq!(skipped_warning(&plan), None);
+        assert_eq!(skipped_warning(&plan, true), None);
 
         // Набор конфигурации, пропущенный при полной загрузке, — по-прежнему
         // негодный план.
@@ -3181,6 +3228,47 @@ pub(super) mod tests {
         assert_eq!(result.changed[0]["mode"], "partial");
     }
 
+    // rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
+    #[test]
+    fn only_a_confirmed_preview_identifies_the_set_with_a_pending_load() {
+        let root = workspace();
+        let pending =
+            captured("push-unapplied-preview.json")["data"]["steps"][0]["message"].clone();
+        for (message, planned) in [
+            (pending.clone(), true),
+            (json!("no changes"), false),
+            (
+                json!(format!("private: {}", pending.as_str().unwrap())),
+                false,
+            ),
+        ] {
+            let mut receipt = skipped_envelope(&["main", "ext-sales"]);
+            receipt["data"]["steps"][1]["message"] = message;
+            let runner = SequenceRunner::new(vec![process(receipt, true)]);
+            let result = run(
+                root.path(),
+                &prepared(root.path(), None, false, true),
+                &runner,
+            );
+            assert!(result.ok, "{result:?}");
+            assert_eq!(
+                result.summary.contains("plans to apply"),
+                planned,
+                "{result:?}"
+            );
+            if planned {
+                assert!(
+                    result
+                        .summary
+                        .contains("For ext-sales the runner plans to apply"),
+                    "{result:?}"
+                );
+                assert!(!result.summary.contains("main"), "{result:?}");
+            }
+            assert!(!format!("{result:?}").contains("private:"));
+        }
+    }
+
     /// Живые конверты раннера 0.15.1 (`tests/fixtures/v8_runner_015`): `push
     /// --no-apply`, затем `push` без изменений применяет эту загрузку. После
     /// второй загрузки без применения база ушла от записи (`push --force` другой
@@ -3199,12 +3287,27 @@ pub(super) mod tests {
             &runner,
         );
         assert!(preview.ok, "{preview:?}");
-        assert!(
-            preview
-                .summary
-                .contains("apply a load that an earlier push"),
-            "{preview:?}"
+        assert!(preview.summary.contains("plans to apply"), "{preview:?}");
+        assert!(preview.next[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("generation"));
+        assert!(!preview.warnings[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing needs to be done"));
+        assert_eq!(preview.next[0]["args"]["dryRun"], false);
+        assert!(preview.changed.is_empty());
+
+        let mut impossible = captured("push-unapplied-preview.json");
+        impossible["data"]["steps"][0]["applied"] = json!(true);
+        let runner = SequenceRunner::new(vec![process(impossible, true)]);
+        let rejected = run(
+            root.path(),
+            &prepared(root.path(), Some("main"), false, true),
+            &runner,
         );
+        assert_eq!(rejected.diagnostics[0]["code"], "invalid_result");
 
         let runner =
             SequenceRunner::new(vec![process(captured("push-unapplied-applied.json"), true)]);
