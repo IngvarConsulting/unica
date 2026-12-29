@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::rc::Rc;
@@ -1262,6 +1262,18 @@ fn project_configuration_state(
     })
 }
 
+/// Name search needs only the subsystem roots, once per source. Reuse the
+/// streaming parser without sorting every metadata registration on disk.
+pub(super) fn read_subsystem_roots(
+    file: impl Read + Seek,
+    checkpoint: &dyn Fn() -> Result<(), ViewError>,
+) -> Result<HashSet<String>, ViewError> {
+    let state = parse_configuration_owner(file, checkpoint, RootCapture::Subsystems)?;
+    Ok(state
+        .subsystem_roots
+        .expect("requested subsystem registrations"))
+}
+
 pub(crate) fn read_configuration_registration_index(
     file: impl Read + Seek,
     checkpoint: &dyn Fn() -> Result<(), ViewError>,
@@ -1369,6 +1381,7 @@ impl<R: Read> Read for RootHeaderRead<R> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RootCapture {
+    Subsystems,
     Registrations,
     References,
     Properties,
@@ -1389,6 +1402,9 @@ fn parse_configuration_owner(
     };
     let mut parser = configuration_parser_config().create_reader(BufReader::new(checked));
     let mut state = RootState::new();
+    if capture == RootCapture::Subsystems {
+        state.subsystem_roots = Some(HashSet::new());
+    }
     // Retain the structured configuration properties, using the same
     // namespace-aware codec as the ordinary root. The rest remains streamed.
     let mut purpose_xml = xml::writer::EmitterConfig::new()
@@ -1573,6 +1589,7 @@ struct RootState {
     purpose: unica_metadata::configuration::CfPurposeProperties,
     total_objects: usize,
     registrations: RegistrationSorter,
+    subsystem_roots: Option<HashSet<String>>,
 }
 
 impl RootState {
@@ -1900,7 +1917,13 @@ impl RootState {
                     .map(str::to_string)
                     .or(fallback_name);
                 if let Some(name) = name {
-                    self.registrations.push(kind, name, checkpoint)?;
+                    if let Some(roots) = &mut self.subsystem_roots {
+                        if kind == NodeKind::Subsystem.as_str() {
+                            roots.insert(name);
+                        }
+                    } else {
+                        self.registrations.push(kind, name, checkpoint)?;
+                    }
                 }
             }
             _ => {}

@@ -298,6 +298,7 @@ impl Default for WorkspaceFindDirectoryBuilder {
 }
 
 mod live_names;
+mod subsystems;
 use live_names::LiveNames;
 
 struct DirectoryBuild {
@@ -1868,6 +1869,7 @@ impl WorkspaceFindDirectoryBuilder {
                 *kind_directories.entry(layout.tag).or_default() += 1;
             }
         }
+        let mut subsystems = subsystems::SubsystemWalk::new(self, source, deadline, cancellation);
         let mut repeated_kinds = HashMap::<&str, HashSet<String>>::new();
         for entry in collections {
             find_checkpoint(deadline, cancellation)?;
@@ -1995,6 +1997,15 @@ impl WorkspaceFindDirectoryBuilder {
                                         .children()
                                         .find(|n| n.has_tag_name((MD_CLASSES_NS, layout.tag)))
                                     {
+                                        if layout.tag == NodeKind::Subsystem.as_str() {
+                                            subsystems.offer_tree(
+                                                build,
+                                                &collection,
+                                                &relative,
+                                                stem,
+                                                owner,
+                                            )?;
+                                        }
                                         self.offer_nested_fields(
                                             build, source, &owner_at, owner, &relative, true,
                                         )?;
@@ -4983,6 +4994,62 @@ mod tests {
             )
             .expect_err("a linked required owner cannot place the form");
         assert_eq!(refusal.code(), RefusalCode::InvalidSource);
+    }
+
+    /// rule: INV.SOURCE.SUBSYSTEM-REGISTRATION
+    #[test]
+    fn nested_subsystem_names_refuse_a_linked_child_collection() {
+        use unica_workspace::test_support::{
+            create_directory_link_fixture_for_test, FileLinkFixtureOutcome,
+        };
+
+        let fixture = Fixture::new();
+        let physical = fixture.source.join("outside");
+        write(
+            &physical.join("Hidden.xml"),
+            &owner("Hidden", "Subsystem", "", ""),
+        );
+        write(
+            &fixture.source.join("Configuration.xml"),
+            &owner("Demo", "Configuration", "", "<Subsystem>Root</Subsystem>"),
+        );
+        write(
+            &fixture.source.join("Subsystems/Root.xml"),
+            &owner("Root", "Subsystem", "", "<Subsystem>Hidden</Subsystem>"),
+        );
+        let parent = fixture.source.join("Subsystems/Root");
+        fs::create_dir_all(&parent).unwrap();
+        match create_directory_link_fixture_for_test(&physical, &parent.join("Subsystems")).unwrap()
+        {
+            FileLinkFixtureOutcome::Created => {}
+            FileLinkFixtureOutcome::Unsupported
+            | FileLinkFixtureOutcome::WindowsPrivilegeUnavailable => {
+                unica_process::test_support::skip_without_host_capability(
+                    unica_process::test_support::HostCapability::Symlink,
+                    "creating a link fixture needs the symlink privilege",
+                );
+                return;
+            }
+        }
+        let root = unica_workspace::read::open_source_directory(&fixture.source).unwrap();
+        let result = WorkspaceFindDirectoryBuilder::default().live_name_page(
+            &[LayoutFindSource::new(
+                "main",
+                SourceSetKind::Configuration,
+                &root,
+            )],
+            FindRequest::new("Hidden").unwrap(),
+            "Hidden",
+            None,
+            1,
+            Vec::new(),
+            ProviderDeadline::from_budget(Duration::from_secs(7)),
+            &CancellationToken::new(),
+        );
+        assert_eq!(
+            result.err().expect("linked collection").code(),
+            RefusalCode::InvalidSource
+        );
     }
 
     /// rule: INV.SEARCH.NAMES-PARTIAL-RESULTS
