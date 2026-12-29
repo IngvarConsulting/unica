@@ -184,6 +184,61 @@ fn panels_and_home_page_publish_the_platform_bytes_and_read_back() {
     assert_platform_bytes(root.path(), "one");
 }
 
+fn workspace_with_display(display: &str) -> tempfile::TempDir {
+    let root = workspace();
+    let xml = format!(
+        r#"<HomePageWorkArea xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20">
+    <WorkingAreaTemplate>OneColumn</WorkingAreaTemplate>
+    <Column/>
+    <MACommandInterfaceDisplays>{display}</MACommandInterfaceDisplays>
+</HomePageWorkArea>"#
+    );
+    std::fs::write(root.path().join("src/cf").join(HOME_PAGE), xml).unwrap();
+    root
+}
+
+#[test]
+fn home_page_display_reads_and_preserves_text_split_by_a_comment() {
+    let root = workspace_with_display("Bo<!--x-->ttom");
+    let runtime = runtime();
+    let page = || root_props(&runtime, root.path())["homePage"].clone();
+    assert_eq!(page()["mainSectionCommandInterface"], "Bottom");
+    let effects = apply(
+        &runtime,
+        root.path(),
+        "main:Configuration",
+        json!([{"op":"homePage.set","args":{"values":{"template":"TwoColumnsEqualWidth"}}}]),
+    );
+    assert_ne!(effects, 0);
+    let updated = page();
+    assert_eq!(updated["template"], "TwoColumnsEqualWidth");
+    assert_eq!(updated["mainSectionCommandInterface"], "Bottom");
+}
+
+// rule: INV.SOURCE.OPTIONAL-HOME-PAGE
+#[test]
+fn home_page_display_rejects_a_bad_suffix_or_nested_element_without_writing() {
+    for display in ["Top<!--x-->Bad", "Top<extra/>"] {
+        let root = workspace_with_display(display);
+        let runtime = runtime();
+        let view = call(
+            &runtime,
+            root.path(),
+            ToolIdentity::View,
+            json!({"at":"main:Configuration"}),
+        );
+        assert!(!view.ok, "{display}: {view:?}");
+        assert_eq!(view.diagnostics[0]["code"], "provider_unavailable");
+        let result = refused(
+            &runtime,
+            root.path(),
+            "main:Configuration",
+            json!([{"op":"homePage.set","args":{"values":{"template":"TwoColumnsEqualWidth"}}}]),
+        );
+        assert_eq!(result.diagnostics[0]["code"], "invalid_source", "{display}");
+    }
+}
+
 #[test]
 fn home_page_display_keeps_commands_and_survives_layout_replacement() {
     let root = workspace();

@@ -881,11 +881,20 @@ fn cf_home_page_layout(root: roxmltree::Node<'_, '_>) -> Result<CfHomePageLayout
         .filter(|node| node.has_tag_name((CF_HP_NS, "MACommandInterfaceDisplays")));
     let main_section_command_interface = match displays.next() {
         None => MainSectionCommandInterface::DontUse,
-        Some(node) => match node.text().map(str::trim) {
-            Some("Top") => MainSectionCommandInterface::Top,
-            Some("Bottom") => MainSectionCommandInterface::Bottom,
-            _ => return Err("Invalid MACommandInterfaceDisplays in HomePageWorkArea.xml".into()),
-        },
+        Some(node) => {
+            if node.children().any(|child| child.is_element()) {
+                return Err(
+                    "Nested element in MACommandInterfaceDisplays in HomePageWorkArea.xml".into(),
+                );
+            }
+            match unica_xml_format::read::direct_text(node).trim() {
+                "Top" => MainSectionCommandInterface::Top,
+                "Bottom" => MainSectionCommandInterface::Bottom,
+                _ => {
+                    return Err("Invalid MACommandInterfaceDisplays in HomePageWorkArea.xml".into())
+                }
+            }
+        }
     };
     if displays.next().is_some() {
         return Err("Duplicate MACommandInterfaceDisplays in HomePageWorkArea.xml".into());
