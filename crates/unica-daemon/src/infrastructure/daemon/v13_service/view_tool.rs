@@ -1,6 +1,9 @@
 //! `unica.view`: узел, его ветви и граф вызовов.
 
 use super::*;
+use crate::infrastructure::daemon::server::ActorReadSourceCapability;
+use crate::infrastructure::v13_read::LogicalViewReadAuthority;
+use unica_code_intelligence::model::CallGraphDirection;
 
 impl CanonicalV13ReadService {
     pub(super) fn execute_view(
@@ -377,16 +380,15 @@ impl CanonicalV13ReadService {
                     return *refusal;
                 }
             }
-            return match self.call_graph_summary(
-                invocation,
-                &owner,
-                CALL_GRAPH_PAGE_LIMIT,
-                cancellation,
-            ) {
+            let identity = match Self::graph_identity(&source, &owner, cancellation) {
+                Ok(identity) => identity,
+                Err(refusal) => return *refusal,
+            };
+            let fetch =
+                |limit| self.call_graph_summary(invocation, &owner, &identity, limit, cancellation);
+            return match fetch(CALL_GRAPH_PAGE_LIMIT) {
                 Ok(initial) => {
-                    let (summary, directory) = match complete_branch(initial, direction, |limit| {
-                        self.call_graph_summary(invocation, &owner, limit, cancellation)
-                    }) {
+                    let summary = match complete_branch(initial, direction, fetch) {
                         Ok(answer) => answer,
                         Err(CompleteBranchError::CountTooLarge(message)) => {
                             return error_result(
@@ -432,36 +434,13 @@ impl CanonicalV13ReadService {
                             at,
                         );
                     }
-                    // Сосед, которого анализатор называет файлом, получает адрес
-                    // через раскладку: файл модуля → дескриптор → узел → роль
-                    // модуля. Раскладка строится один раз и только когда такой
-                    // сосед есть; кого раскладка не размещает, тот остаётся в
-                    // `limits`.
-                    let directory = match directory {
-                        Some(directory) => Some(directory),
-                        None if summary.names_a_peer_by_file(direction) => {
-                            match self.layout_directory(
-                                invocation,
-                                Some(owner.to_string()),
-                                owner.source_set(),
-                                cancellation,
-                            ) {
-                                Ok(directory) => Some(directory),
-                                Err(refusal) => return *refusal,
-                            }
-                        }
-                        None => None,
-                    };
-                    let source_set = owner.source_set();
+                    let modules =
+                        match self.graph_peer_modules(&source, &summary, direction, cancellation) {
+                            Ok(modules) => modules,
+                            Err(error) => return view_error_result(Some(at.to_string()), error),
+                        };
                     let data = branch_collection(&address, direction, &summary, |path| {
-                        let directory = directory.as_ref()?;
-                        let (placed, role) = placed_for_module_file(path)?;
-                        let entry = directory.locate_path(&placed)?;
-                        let entry = entry.owner;
-                        if entry.at().split(':').next() != Some(source_set) {
-                            return None;
-                        }
-                        QualifiedAddress::parse(&format!("{}.Module.{role}", entry.at())).ok()
+                        modules.get(path).cloned().flatten()
                     });
                     let mut answer = service.view_preloaded_collection(
                         request,
@@ -781,49 +760,26 @@ impl CanonicalV13ReadService {
         enforce_view_result_limit(result, at)
     }
 
-    /// Сводка графа вызовов для одного метода.
-    ///
-    /// Личность узла строится из адреса; модуль формы или команды анализатор
-    /// называет файлом, и путь к нему даёт раскладка — та же, которой живёт
-    /// `resolve`. Раскладка строится только для таких адресов и возвращается
-    /// вызывающему, чтобы соседей, названных файлом, не переводить второй
-    /// сборкой.
-    pub(super) fn call_graph_summary(
-        &self,
-        invocation: &ActorBoundExecution,
+    /// Владелец уже прочитан через view. Его модуль проверяем в том же
+    /// наборе один раз, даже если за полным графом придётся обратиться повторно.
+    fn graph_identity(
+        source: &ActorReadSourceCapability,
         method_at: &QualifiedAddress,
-        limit: usize,
         cancellation: &CancellationToken,
-    ) -> Result<(CallGraphSummary, Option<FindIndex>), Box<DomainResult>> {
-        let mut directory = None;
+    ) -> Result<CallGraphIdentity, Box<DomainResult>> {
         let identity = match CallGraphIdentity::from_address(method_at, None) {
             Err(CallGraphIdentityError::PathRequired) => {
-                let built = self.layout_directory(
-                    invocation,
-                    Some(method_at.to_string()),
-                    method_at.source_set(),
-                    cancellation,
-                )?;
-                let owner = owning_metadata_address(method_at);
-                let path = built
-                    .locate_address(&owner)
-                    .and_then(|entry| module_file_for_placed(entry.kind(), entry.placed_path()?))
-                    .ok_or_else(|| {
-                        Box::new(error_result(
-                            Some(method_at.to_string()),
-                            RefusalCode::NotFound,
-                            format!(
-                                "the source layout does not place the module file of `{owner}`"
-                            ),
-                        ))
+                let module = method_at.prefix(method_at.segments().len() - 1);
+                let path = graph_reader(source, cancellation)
+                    .and_then(|reader| reader.registered_module_path(&module, None))
+                    .map_err(|error| {
+                        Box::new(view_error_result(Some(method_at.to_string()), error))
                     })?;
-                let identity = CallGraphIdentity::from_address(method_at, Some(&path));
-                directory = Some(built);
-                identity
+                CallGraphIdentity::from_address(method_at, Some(&path))
             }
             other => other,
         };
-        let identity = identity.map_err(|error| {
+        identity.map_err(|error| {
             Box::new(error_result(
                 Some(method_at.to_string()),
                 RefusalCode::BadValue,
@@ -841,7 +797,123 @@ impl CanonicalV13ReadService {
                     CallGraphIdentityError::Malformed(detail) => detail,
                 },
             ))
-        })?;
+        })
+    }
+
+    /// Разрешить каждый файл запрошенной ветви один раз до сохранения
+    /// первой страницы. В курсор попадают готовые адреса всего снимка.
+    fn graph_peer_modules(
+        &self,
+        source: &ActorReadSourceCapability,
+        summary: &CallGraphSummary,
+        direction: CallGraphDirection,
+        cancellation: &CancellationToken,
+    ) -> Result<BTreeMap<String, Option<QualifiedAddress>>, ViewError> {
+        let mut modules = BTreeMap::new();
+        let mut files = summary.peer_files(direction).peekable();
+        if files.peek().is_none() {
+            return Ok(modules);
+        }
+        let reader = graph_reader(source, cancellation)?;
+        let root = source.retained_root();
+        let layout = LayoutFindSource::new(source.source_set_name(), source.source_kind(), &root);
+        for path in files {
+            if let std::collections::btree_map::Entry::Vacant(slot) = modules.entry(path) {
+                let address = match self.graph_peer_module(
+                    &reader,
+                    &layout,
+                    source.deadline(),
+                    cancellation,
+                    slot.key(),
+                ) {
+                    Ok(address) => address,
+                    // Дефект одного соседа остаётся в limits. Смена источника,
+                    // отмена, срок и общие ограничения прерывают всю ветвь.
+                    Err(error)
+                        if matches!(
+                            error.code(),
+                            RefusalCode::BadValue
+                                | RefusalCode::NotFound
+                                | RefusalCode::InvalidSource
+                        ) || error.detail() == Some(RefusalDetail::SourceUnreadable) =>
+                    {
+                        root.validate_named_identity().map_err(|_| {
+                            ViewError::new(
+                                RefusalCode::ConcurrentChange,
+                                "source root changed during call graph lookup",
+                            )
+                        })?;
+                        None
+                    }
+                    Err(error) => return Err(error),
+                };
+                slot.insert(address);
+            }
+        }
+        Ok(modules)
+    }
+
+    fn graph_peer_module(
+        &self,
+        reader: &LogicalViewReadAuthority<'_>,
+        layout: &LayoutFindSource<'_>,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+        path: &str,
+    ) -> Result<Option<QualifiedAddress>, ViewError> {
+        let Some((placed, role)) = placed_for_module_file(path) else {
+            return Ok(None);
+        };
+        let Some(entry) = self
+            .find_builder
+            .locate_path(
+                std::slice::from_ref(layout),
+                &placed,
+                deadline,
+                cancellation,
+            )
+            .map_err(|error| match error.detail() {
+                Some(detail) => ViewError::detailed(detail, error.to_string()),
+                None => ViewError::new(error.code(), error.to_string()),
+            })?
+        else {
+            return Ok(None);
+        };
+        // Точечный поиск возвращает декларацию формы (.Metadata),
+        // а у команды — саму команду. Её регистрацию доказывает читатель.
+        let Ok(at) = QualifiedAddress::parse(entry.at()) else {
+            return Ok(None);
+        };
+        let owner = match role {
+            "Form" => at.form_metadata_owner(),
+            "Command" if entry.kind() == "Command" => Some(at),
+            _ => None,
+        };
+        let Some(owner) = owner else { return Ok(None) };
+        // Ищем с нормализацией, но подтверждаем именно путь от анализатора.
+        if entry
+            .placed_path()
+            .and_then(|placed| module_file_for_placed(role, placed))
+            .as_deref()
+            != Some(path)
+        {
+            return Ok(None);
+        }
+        let Ok(module) = QualifiedAddress::parse(&format!("{owner}.Module.{role}")) else {
+            return Ok(None);
+        };
+        reader.registered_module_path(&module, Some(path))?;
+        Ok(Some(module))
+    }
+
+    fn call_graph_summary(
+        &self,
+        invocation: &ActorBoundExecution,
+        method_at: &QualifiedAddress,
+        identity: &CallGraphIdentity,
+        limit: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<CallGraphSummary, Box<DomainResult>> {
         let workspace = invocation.workspace_context();
         let operational = crate::infrastructure::operational_config::load_operational_config(
             &workspace.workspace_root,
@@ -853,11 +925,11 @@ impl CanonicalV13ReadService {
                 format!("operational config is unreadable: {diagnostic}"),
             ))
         })?;
-        let summary = fetch_summary(
+        fetch_summary(
             self.ports.as_ref(),
             workspace,
             method_at.source_set(),
-            &identity,
+            identity,
             // Первая попытка берёт не более 50 соседей. Ветвь с большим
             // счётом повторяет запрос для полного снимка до публикации курсора.
             limit,
@@ -875,8 +947,7 @@ impl CanonicalV13ReadService {
                 ),
             };
             Box::new(error_result(Some(method_at.to_string()), code, message))
-        })?;
-        Ok((summary, directory))
+        })
     }
 
     pub(super) fn resolve_borrowed_parent(
@@ -980,6 +1051,15 @@ impl CanonicalV13ReadService {
             .build(&layout, source.deadline(), cancellation)
             .map_err(|error| Box::new(find_build_error_result(at, error)))
     }
+}
+
+fn graph_reader<'a>(
+    source: &ActorReadSourceCapability,
+    cancellation: &'a CancellationToken,
+) -> Result<LogicalViewReadAuthority<'a>, ViewError> {
+    source
+        .logical_view_read_authority(cancellation)
+        .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error))
 }
 
 fn declared_source_root_view(

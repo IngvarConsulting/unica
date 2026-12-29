@@ -472,8 +472,8 @@ impl WorkspaceFindDirectoryBuilder {
         })
     }
 
-    /// A name search lists a collection whole; the layout directory that
-    /// address resolution and call-graph neighbours hold keeps its limit.
+    /// A name search lists a collection whole; the layout directory used
+    /// for address resolution keeps its limit.
     fn collection_limit(&self, build: &DirectoryBuild) -> Option<usize> {
         (build.ranker.is_none() && build.live.is_none()).then_some(self.max_collection_entries)
     }

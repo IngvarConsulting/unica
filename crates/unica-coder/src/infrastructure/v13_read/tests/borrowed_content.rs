@@ -136,6 +136,24 @@ fn borrowed_objects_without_companion_files_read_their_content_as_inherited() {
     assert!(error.to_string().contains("Form.xml"));
 }
 
+/// rule: INV.SOURCE.BORROWED-OBJECT-INHERITED-CONTENT
+#[test]
+fn inherited_form_with_a_leftover_bsl_file_has_no_local_module_path() {
+    let fixture = RealReaderFixture::new();
+    install_inherited_objects(&fixture);
+    let path = "CommonForms/ОбщаяФорма/Ext/Form/Module.bsl";
+    write(
+        &fixture.source.join(path),
+        "Procedure Ping()\nEndProcedure\n",
+    );
+    let module = QualifiedAddress::parse("main:CommonForm.ОбщаяФорма.Module.Form").unwrap();
+    let error = fixture
+        .extension_read_authority()
+        .registered_module_path(&module, Some(path))
+        .unwrap_err();
+    assert_eq!(error.code(), RefusalCode::NotFound);
+}
+
 /// Послабление касается только заимствованного объекта расширения.
 /// В конфигурации, у собственного объекта расширения и у заимствованного
 /// объекта со своим файлом отсутствие файла остаётся ошибкой источника, а
