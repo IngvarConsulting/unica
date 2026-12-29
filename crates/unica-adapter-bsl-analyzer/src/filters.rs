@@ -11,6 +11,23 @@ use unica_diagnostics::model::DiagnosticProviderOutcome;
 use unica_diagnostics::model::DiagnosticProviderStatus;
 use unica_diagnostics::model::BSL_ANALYZER_PROVIDER;
 
+const CONFIG_NAMES: [&str; 3] = [
+    "bsl-analyzer.toml",
+    ".bsl-analyzer.json",
+    ".bsl-language-server.json",
+];
+
+/// A custom config may exclude sources directly or through TOML inheritance.
+/// A disk probe cannot identify analyzer inputs when that config is present.
+pub fn cli_source_uses_default_scope(source: &Path) -> bool {
+    source.ancestors().all(|directory| {
+        CONFIG_NAMES.iter().all(|name| {
+            std::fs::symlink_metadata(directory.join(name))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        })
+    })
+}
+
 #[derive(Default, Deserialize)]
 struct TomlConfig {
     #[serde(default)]
@@ -53,14 +70,10 @@ pub(crate) fn cli_filter_errors_with_scope(
     composed: bool,
 ) -> Vec<DiagnosticError> {
     let config_at = |directory: &Path| {
-        [
-            "bsl-analyzer.toml",
-            ".bsl-analyzer.json",
-            ".bsl-language-server.json",
-        ]
-        .into_iter()
-        .map(|name| directory.join(name))
-        .find(|path| path.exists())
+        CONFIG_NAMES
+            .into_iter()
+            .map(|name| directory.join(name))
+            .find(|path| path.exists())
     };
     let read = || -> Result<(bool, bool), ()> {
         let path = explicit_config.map(Path::to_path_buf).or_else(|| {

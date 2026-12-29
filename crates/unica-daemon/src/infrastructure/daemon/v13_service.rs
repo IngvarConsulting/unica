@@ -1339,7 +1339,7 @@ fn run_bsl_diagnostics(
 ) -> Result<Option<CheckStepVerdict>, Box<DomainResult>> {
     use crate::application::ports::ApplicationPorts;
     use unica_address::source_target::TargetKind;
-    use unica_diagnostics::coordinator::DiagnosticCoordinator;
+    use unica_diagnostics::coordinator::{DiagnosticCoordinator, PROVIDER_EXITED_CAUSE};
     use unica_diagnostics::model::DiagnosticAction;
     use unica_diagnostics::model::DiagnosticFilter;
     use unica_diagnostics::model::DiagnosticRequest;
@@ -1477,6 +1477,33 @@ fn run_bsl_diagnostics(
                             cancellation,
                         ) {
                             return Err(Box::new(refusal));
+                        }
+                    }
+                    if analyzer_engine
+                        && result.providers.iter().any(|section| {
+                            section.id == BSL_ANALYZER_ENGINE
+                                && section
+                                    .error
+                                    .as_ref()
+                                    .is_some_and(|error| error.code == "provider_exited")
+                        })
+                    {
+                        let scope = mapping
+                            .module_scope()
+                            .expect("a BSL check has a module scope");
+                        if let Some(neighbor) = authority
+                            .unreadable_diagnostic_neighbor(address, &scope)
+                            .map_err(|error| {
+                                Box::new(view_error_result(Some(address.to_string()), error))
+                            })?
+                        {
+                            return Err(Box::new(error_result_detailed(
+                                Some(address.to_string()),
+                                RefusalDetail::SourceUnreadable,
+                                format!(
+                                    "{BSL_INCOMPLETE_MESSAGE}: {BSL_ANALYZER_ENGINE}: {PROVIDER_EXITED_CAUSE} In the selected source set, BSL module `{neighbor}` is not UTF-8. Save it as UTF-8 and repeat the check."
+                                ),
+                            )));
                         }
                     }
                     // Прогон, который начался и не завершился, отвечает

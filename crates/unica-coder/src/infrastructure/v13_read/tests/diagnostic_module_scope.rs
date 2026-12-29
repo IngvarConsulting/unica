@@ -76,6 +76,71 @@ fn diagnostic_module_scope_distinguishes_absent_empty_and_unreadable_sources() {
 }
 
 #[test]
+fn medium_unreadable_diagnostic_neighbor_requires_registered_source_within_probe_limits() {
+    use super::super::diagnostic_scope::{
+        DIAGNOSTIC_NEIGHBOR_BYTE_LIMIT, DIAGNOSTIC_NEIGHBOR_ENTRY_LIMIT,
+    };
+
+    let fixture = RealReaderFixture::new();
+    let checked = QualifiedAddress::parse("main:CommonModule.РеактивныйСервер").unwrap();
+    let descriptor =
+        fs::read_to_string(fixture.source.join("CommonModules/РеактивныйСервер.xml")).unwrap();
+    write(
+        &fixture.source.join("CommonModules/Другой.xml"),
+        &descriptor.replace("РеактивныйСервер", "Другой"),
+    );
+    let neighbor = fixture.source.join("CommonModules/Другой/Ext/Module.bsl");
+    fs::create_dir_all(neighbor.parent().unwrap()).unwrap();
+    fs::write(&neighbor, [0xff]).unwrap();
+
+    let find_neighbor = || {
+        let authority = fixture.read_authority();
+        let mapping = authority
+            .diagnostic_mapping(&checked, &fixture.context)
+            .unwrap();
+        authority
+            .unreadable_diagnostic_neighbor(&checked, &mapping.module_scope().unwrap())
+            .unwrap()
+    };
+    assert_eq!(find_neighbor(), None);
+
+    let configuration = fixture.source.join("Configuration.xml");
+    let registered = fs::read_to_string(&configuration).unwrap().replace(
+        "<CommonModule>РеактивныйСервер</CommonModule>",
+        "<CommonModule>РеактивныйСервер</CommonModule><CommonModule>Другой</CommonModule>",
+    );
+    fs::write(configuration, registered).unwrap();
+    assert_eq!(
+        find_neighbor(),
+        Some(QualifiedAddress::parse("main:CommonModule.Другой").unwrap())
+    );
+
+    let analyzer_config = fixture.root.path().join("bsl-analyzer.toml");
+    fs::write(
+        &analyzer_config,
+        "[source]\nexclude = [\"src/CommonModules/Другой\"]\n",
+    )
+    .unwrap();
+    assert_eq!(find_neighbor(), None);
+    assert_eq!(fs::read(&neighbor).unwrap(), [0xff]);
+    fs::remove_file(analyzer_config).unwrap();
+
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&neighbor)
+        .unwrap()
+        .set_len(DIAGNOSTIC_NEIGHBOR_BYTE_LIMIT as u64 + 1)
+        .unwrap();
+    assert_eq!(find_neighbor(), None);
+    fs::write(&neighbor, [0xff]).unwrap();
+
+    for index in 0..=DIAGNOSTIC_NEIGHBOR_ENTRY_LIMIT {
+        fs::write(fixture.source.join(format!("noise-{index}.txt")), b"").unwrap();
+    }
+    assert_eq!(find_neighbor(), None);
+}
+
+#[test]
 fn diagnostic_module_scope_refuses_foreign_source_object_and_unregistered_module() {
     let fixture = RealReaderFixture::new();
     write(

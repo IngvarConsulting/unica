@@ -1,0 +1,111 @@
+{
+  "id": "S-3799-unreadable-neighbor",
+  "issue": 3799,
+  "area": "Код BSL",
+  "task": "Узнать, какой исходник мешает проверить исправный общий модуль",
+  "workspace": "tests/fixtures/acceptance/workspace-unreadable-bsl",
+  "profile": "delivery",
+  "driver": "bsl-analyzer-unreadable-source",
+  "wire": [
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:CommonModule.Исправный"
+      },
+      "expect": [
+        "provider"
+      ],
+      "assertions": [
+        {
+          "pointer": "/ok",
+          "eq": false
+        },
+        {
+          "pointer": "/at",
+          "eq": "main:CommonModule.Исправный"
+        },
+        {
+          "pointer": "/summary",
+          "eq": "BSL analysis did not complete, so the module is unproven: bsl-analyzer: analysis engine exited with an error before producing a result. In the selected source set, BSL module `main:CommonModule.Другой` is not UTF-8. Save it as UTF-8 and repeat the check."
+        },
+        {
+          "pointer": "/diagnostics",
+          "eq": [
+            {
+              "code": "provider_unavailable",
+              "outcome": "fixSource",
+              "detailCode": "source_unreadable",
+              "message": "BSL analysis did not complete, so the module is unproven: bsl-analyzer: analysis engine exited with an error before producing a result. In the selected source set, BSL module `main:CommonModule.Другой` is not UTF-8. Save it as UTF-8 and repeat the check."
+            }
+          ]
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/cf/CommonModules/Исправный/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "ec7a452f17a513481c9ac1909b6d9ba08a9724723d7cb71129271999544e2faa"
+        },
+        {
+          "path": "src/cf/CommonModules/Другой/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "31df8958f0c41c336a874fc8923e0219bcf4af4d09d653fe63866503067d789e"
+        }
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {
+        "at": "main:CommonModule.Другой"
+      },
+      "expect": [
+        "provider"
+      ],
+      "assertions": [
+        {
+          "pointer": "/ok",
+          "eq": false
+        },
+        {
+          "pointer": "/at",
+          "eq": "main:CommonModule.Другой"
+        },
+        {
+          "pointer": "/summary",
+          "eq": "BSL module is not UTF-8"
+        },
+        {
+          "pointer": "/diagnostics",
+          "eq": [
+            {
+              "code": "provider_unavailable",
+              "outcome": "fixSource",
+              "detailCode": "source_unreadable",
+              "message": "BSL module is not UTF-8"
+            }
+          ]
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/cf/CommonModules/Исправный/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "ec7a452f17a513481c9ac1909b6d9ba08a9724723d7cb71129271999544e2faa"
+        },
+        {
+          "path": "src/cf/CommonModules/Другой/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "31df8958f0c41c336a874fc8923e0219bcf4af4d09d653fe63866503067d789e"
+        }
+      ]
+    }
+  ]
+}
