@@ -27,15 +27,21 @@ fn apply(
     operation: MetaEditOperation,
 ) -> Result<String, (MetaDiagnosticCode, Option<String>)> {
     let mut text = xml.to_string();
-    apply_typed_operations_to_image_with_seed(&mut text, &[operation], "", b"copy-seed")
-        .map(|()| text)
-        .map_err(|failure| {
-            let diagnostic = failure.diagnostics.into_iter().next().unwrap();
-            let field = diagnostic
-                .field
-                .map(|field| field.trim_start_matches("operations[0].").to_string());
-            (diagnostic.code, field)
-        })
+    apply_typed_operations_to_image_with_seed(
+        &mut text,
+        &[operation],
+        unica_source_contract::SourceSetKind::Configuration,
+        "",
+        b"copy-seed",
+    )
+    .map(|()| text)
+    .map_err(|failure| {
+        let diagnostic = failure.diagnostics.into_iter().next().unwrap();
+        let field = diagnostic
+            .field
+            .map(|field| field.trim_start_matches("operations[0].").to_string());
+        (diagnostic.code, field)
+    })
 }
 
 /// The element text of the tabular attribute `name`.
@@ -198,6 +204,7 @@ fn assert_refused_without_changes(input: &str) {
     let failure = apply_typed_operations_to_image_with_seed(
         &mut actual,
         &[copy("ПараметрыПрописи", "Копия")],
+        unica_source_contract::SourceSetKind::Configuration,
         "",
         b"copy-seed",
     )

@@ -1,0 +1,588 @@
+{
+  "id": "S-3806-catalog-member-names",
+  "issue": 3806,
+  "area": "Метаданные",
+  "task": "Отказать занятому имени прямого члена справочника без публикации пакета и сохранить допустимые имена реквизитов и колонок.",
+  "workspace": "tests/fixtures/acceptance/workspace-tabular-attribute-copy",
+  "journey": {
+    "client": "agent",
+    "first": 9,
+    "last": 13,
+    "request": "В справочнике «Валюты» добавьте реквизит LineNumber и колонку «Наименование» в табличной части «Представления».",
+    "outcome": "Реквизит LineNumber появился в шапке справочника, существующая «Наценка» сохранилась. Колонка «Наименование» добавлена в табличную часть."
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Валюты"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "catalog": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Валюты.xml"
+        },
+        "configuration": {
+          "kind": "sha256",
+          "file": "src/Configuration.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {
+            "op": "attribute.add",
+            "args": {
+              "items": [
+                {
+                  "name": "наценка",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "boolean"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: Attribute 'наценка' already exists",
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Валюты.xml",
+          "eq": "$capture.catalog"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {
+            "op": "attribute.add",
+            "args": {
+              "items": [
+                {
+                  "name": "пРедставления",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "boolean"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: TabularSection 'пРедставления' already exists",
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Валюты.xml",
+          "eq": "$capture.catalog"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {
+            "op": "attribute.add",
+            "args": {
+              "items": [
+                {
+                  "name": "наИменование",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "boolean"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: Catalog standard attribute 'Description' already exists and reserves the name 'наИменование'",
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Валюты.xml",
+          "eq": "$capture.catalog"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {
+            "op": "attribute.add",
+            "args": {
+              "items": [
+                {
+                  "name": "dEsCrIpTiOn",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "boolean"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: Catalog standard attribute 'Description' already exists and reserves the name 'dEsCrIpTiOn'",
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Валюты.xml",
+          "eq": "$capture.catalog"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {
+            "op": "attribute.add",
+            "args": {
+              "items": [
+                {
+                  "name": "PredefinedDataName",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "boolean"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: Catalog standard attribute 'PredefinedDataName' already exists and reserves the name 'PredefinedDataName'",
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Валюты.xml",
+          "eq": "$capture.catalog"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {
+            "op": "tabularSection.add",
+            "args": {
+              "items": [
+                {
+                  "name": "СвежиеСтроки"
+                }
+              ]
+            }
+          },
+          {
+            "op": "attribute.add",
+            "args": {
+              "items": [
+                {
+                  "name": "свежиестроки",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "boolean"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: TabularSection 'свежиестроки' already exists",
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Валюты.xml",
+          "eq": "$capture.catalog"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Валюты",
+        "ops": [
+          {
+            "op": "attribute.add",
+            "args": {
+              "items": [
+                {
+                  "name": "НовоеПоле",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "boolean"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "op": "tabularSection.add",
+            "args": {
+              "items": [
+                {
+                  "name": "новоеполе"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: Attribute 'новоеполе' already exists",
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Валюты.xml",
+          "eq": "$capture.catalog"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Валюты"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Catalog.Валюты.Attribute"
+        }
+      ],
+      "captures": {
+        "owner": {
+          "pointer": "/data/at"
+        },
+        "attributes": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.owner",
+        "ops": [
+          {
+            "op": "attribute.add",
+            "args": {
+              "items": [
+                {
+                  "name": "LineNumber",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "boolean"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "Predefined",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "boolean"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "Предопределенный",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "boolean"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "ИмяПредопределенныхДанных",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "boolean"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "op": "attribute.add",
+            "args": {
+              "items": [
+                {
+                  "name": "Наименование",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "boolean"
+                      }
+                    ]
+                  }
+                }
+              ],
+              "at": "main:Catalog.Валюты.TabularSection.Представления"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Валюты.xml",
+          "eq": "$capture.catalog"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.diff",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/chunks/0/path",
+          "eq": "Catalogs/Валюты.xml"
+        },
+        {
+          "pointer": "/data/truncated",
+          "eq": false
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Валюты.xml",
+          "eq": "$capture.catalog"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Валюты.xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Attribute/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "contains": "LineNumber"
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Валюты.xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}TabularSection/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Attribute/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "contains": "Наименование"
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Валюты.xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Attribute/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "contains": "Predefined"
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Валюты.xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Attribute/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "contains": "Предопределенный"
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Валюты.xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Attribute/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Name",
+          "contains": "ИмяПредопределенныхДанных"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.attributes"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/7/at",
+          "eq": "main:Catalog.Валюты.Attribute.LineNumber"
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:Catalog.Валюты.Attribute.Наценка"
+        },
+        {
+          "pointer": "/data/items/7/title",
+          "eq": "Line number"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Валюты.TabularSection.Представления.Attribute.Наименование"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Валюты.TabularSection.Представления.Attribute.Наименование"
+        },
+        {
+          "pointer": "/data/props/type/variants/0/kind",
+          "eq": "boolean"
+        }
+      ]
+    }
+  ]
+}

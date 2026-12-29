@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use unica_address::source_target::MetadataAddress;
 use unica_metadata::*;
+use unica_source_contract::SourceSetKind;
 use unica_xml_format::text::{resolve_observed_line_ending, LineEnding, SourceTextSnapshot};
 
 use super::format_contract::*;
@@ -908,6 +909,7 @@ pub const TYPED_COMMAND_MODULE_PATH: &str = "Ext/CommandModule.bsl";
 pub fn apply_typed_operations_with_uuid<F>(
     xml_text: &mut String,
     operations: &[MetaEditOperation],
+    source_kind: SourceSetKind,
     lang: &str,
     next_uuid: &mut F,
 ) -> Result<MetaEditCounts, unica_metadata::request::MetaFailure>
@@ -953,7 +955,7 @@ where
             other => other,
         };
         if let Err(diagnostic) =
-            apply_typed_operation(&mut working, operation, &mut counts, lang, next_uuid)
+            apply_typed_operation(&mut working, operation, &mut counts, source_kind, lang, next_uuid)
         {
             let mut diagnostic = diagnostic.with_operation_index(operation_index);
             if let Some(field) = diagnostic.field.as_mut() {
@@ -1488,6 +1490,7 @@ pub fn apply_typed_operation<F>(
     xml_text: &mut String,
     operation: &MetaEditOperation,
     counts: &mut MetaEditCounts,
+    source_kind: SourceSetKind,
     lang: &str,
     next_uuid: &mut F,
 ) -> Result<(), MetaDiagnostic>
@@ -1546,6 +1549,7 @@ where
                     xml_text,
                     owner_kind.as_str(),
                     &object_name,
+                    source_kind,
                     *collection,
                     scope.as_ref().map(|scope| scope.tabular_section.as_str()),
                     element,
@@ -2147,6 +2151,7 @@ pub fn add_typed_element<F>(
     xml_text: &mut String,
     object_kind: &str,
     object_name: &str,
+    source_kind: SourceSetKind,
     collection: MetaCollection,
     scope: Option<&str>,
     element: &MetaElementDefinition,
@@ -2165,6 +2170,30 @@ where
     }
     let tag = collection_tag(collection);
     ensure_typed_name_free(xml_text, tag, scope, &element.name)?;
+    if source_kind == SourceSetKind::Configuration && object_kind == "Catalog" && scope.is_none() {
+        match collection {
+            MetaCollection::Attributes => {
+                ensure_typed_name_free(xml_text, "TabularSection", None, &element.name)?;
+                if let Some(standard) =
+                    crate::object_member_names::catalog_reserved_standard_attribute_named(&element.name)
+                {
+                    return Err(typed_diagnostic(
+                        MetaDiagnosticCode::AlreadyExists,
+                        format!(
+                            "Catalog standard attribute '{standard}' already exists and reserves the name '{}'",
+                            element.name
+                        ),
+                        Some("name"),
+                    ));
+                }
+            }
+            MetaCollection::TabularSections => {
+                ensure_typed_name_free(xml_text, "Attribute", None, &element.name)?;
+            }
+            _ => {}
+        }
+    }
+
     let position = typed_insert_position(element.position.as_ref());
     let mut lines = render_typed_element(
         object_kind,
@@ -3930,6 +3959,7 @@ pub fn typed_template_primary_path(
 pub fn apply_typed_operations_to_image_with_seed(
     xml_text: &mut String,
     operations: &[unica_metadata::MetaEditOperation],
+    source_kind: SourceSetKind,
     lang: &str,
     seed: &[u8],
 ) -> Result<(), unica_metadata::request::MetaFailure> {
@@ -3949,7 +3979,8 @@ pub fn apply_typed_operations_to_image_with_seed(
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
         uuid::Uuid::from_bytes(bytes).to_string()
     };
-    apply_typed_operations_with_uuid(xml_text, operations, lang, &mut next_uuid).map(|_| ())
+    apply_typed_operations_with_uuid(xml_text, operations, source_kind, lang, &mut next_uuid)
+        .map(|_| ())
 }
 
 pub fn typed_child_storage_profile(collection: MetaCollection) -> Option<TypedChildStorageProfile> {
@@ -4958,6 +4989,7 @@ mod export_format_tests {
             &mut xml,
             "Enum",
             "СпособыУстановкиКурсаВалюты",
+            super::SourceSetKind::Configuration,
             MetaCollection::EnumValues,
             None,
             &element,
@@ -5120,6 +5152,7 @@ mod export_format_tests {
                 &mut xml,
                 "Catalog",
                 "Валюты",
+                super::SourceSetKind::Configuration,
                 MetaCollection::Forms,
                 None,
                 &element,

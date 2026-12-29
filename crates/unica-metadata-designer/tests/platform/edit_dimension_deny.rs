@@ -39,12 +39,18 @@ fn apply(
     operation: MetaEditOperation,
 ) -> Result<String, (MetaDiagnosticCode, Option<String>)> {
     let mut text = xml.trim_start_matches('\u{feff}').to_string();
-    apply_typed_operations_to_image_with_seed(&mut text, &[operation], "", b"deny")
-        .map(|()| text)
-        .map_err(|failure| {
-            let diagnostic = failure.diagnostics.into_iter().next().unwrap();
-            (diagnostic.code, diagnostic.field)
-        })
+    apply_typed_operations_to_image_with_seed(
+        &mut text,
+        &[operation],
+        unica_source_contract::SourceSetKind::Configuration,
+        "",
+        b"deny",
+    )
+    .map(|()| text)
+    .map_err(|failure| {
+        let diagnostic = failure.diagnostics.into_iter().next().unwrap();
+        (diagnostic.code, diagnostic.field)
+    })
 }
 
 #[test]

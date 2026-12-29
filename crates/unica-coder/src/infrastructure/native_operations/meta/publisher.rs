@@ -549,6 +549,7 @@ pub(crate) fn prepare_meta_add(
     } = unica_metadata_designer::image_plan::build_typed_operation_post_image(
         TypedOperationDependencyScope::new(
             &request.source_set,
+            source.source_set_kind(),
             &source.source_root,
             &source.owner_path,
             &source.owner_preimage,

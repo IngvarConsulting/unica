@@ -30,9 +30,13 @@ fn apply(
     xml: &mut String,
     operations: &[MetaEditOperation],
 ) -> Result<crate::edit::MetaEditCounts, unica_metadata::request::MetaFailure> {
-    crate::edit::apply_typed_operations_with_uuid(xml, operations, "ru", &mut || {
-        "11111111-1111-4111-8111-111111111111".into()
-    })
+    crate::edit::apply_typed_operations_with_uuid(
+        xml,
+        operations,
+        unica_source_contract::SourceSetKind::Configuration,
+        "ru",
+        &mut || "11111111-1111-4111-8111-111111111111".into(),
+    )
 }
 #[test]
 fn reduction_roundtrip_preserves_bytes_and_records_actual_semantic_effects() {
