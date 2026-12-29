@@ -107,6 +107,7 @@ class TempLedger:
 class AllureResult(unittest.TextTestResult):
     """Пишет запись в момент завершения теста; текстовый вывод не трогает."""
 
+    _method_events: list[tuple[unittest.TestCase, str, str | None, str | None]] | None = None
     out: Path | None = None
     runner_name = "local"
     profile = "all"
@@ -115,6 +116,7 @@ class AllureResult(unittest.TextTestResult):
     temp: TempLedger | None = None
 
     def startTest(self, test):
+        self._method_events = []
         super().startTest(test)
         self._started = (test, allure_results.now_ms())
         self._temp_before = self.temp.entries() if self.temp is not None else set()
@@ -126,8 +128,30 @@ class AllureResult(unittest.TextTestResult):
             if left:
                 self.stream.writeln(f"\nоставил во временном каталоге: {test.id()}: {', '.join(left)}")
 
+        # Даже после отказа метода очистка может пропустить подтест.
+        # Все причины относятся к одному методу плана, повторы скроют их в Allure.
+        events, self._method_events = self._method_events, None
+        if not any(case is not test and status == "skipped" for case, status, _, _ in events):
+            for event in events:
+                self._emit(*event)
+            return
+
+        skips = [msg for _, status, msg, _ in events if status == "skipped"]
+        failures = [(status, msg, trace) for _, status, msg, trace in events if status in ("failed", "broken")]
+        if not failures:
+            self._emit(test, "skipped", "\n".join(skips))
+            return
+        status = "broken" if any(kind == "broken" for kind, _, _ in failures) else "failed"
+        messages = [msg for _, msg, _ in failures]
+        messages.extend(f"skipped: {reason}" for reason in skips)
+        traces = [trace for _, _, trace in failures if trace]
+        self._emit(test, status, "\n".join(messages), "\n".join(traces))
+
     def _emit(self, test, status, message=None, trace=None, *, scope_skip=False):
         if self.out is None:
+            return
+        if self._method_events is not None:
+            self._method_events.append((test, status, message, trace))
             return
         cls = test.__class__
         method_name = getattr(test, "_testMethodName", None)
