@@ -1100,7 +1100,7 @@ fn exchange_refusal(
         )
     } else {
         format!(
-            "{outcome}: this working copy has no memory of the infobase for {subject} — the runner does not carry over what it remembered before an upgrade, or this copy has never exchanged with this infobase — so nothing proves that the sources derive from its state. Next: pull the infobase into the source set in full once (preview it first; uncommitted work in the set is asked about), then push as usual. Only if the sources, not the infobase, hold the right state: overwrite the infobase with push force:true"
+            "{outcome}: this working copy has no record of the infobase generation for {subject}. Review local changes and preview a full pull before replacing local sources. To keep the local sources and overwrite the infobase instead, preview push with force:true and review all affected sets before confirming."
         )
     };
     let mut rejection =
