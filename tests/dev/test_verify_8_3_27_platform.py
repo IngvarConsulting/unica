@@ -4809,7 +4809,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertEqual(json.loads(report_path.read_text(encoding="utf-8")), report)
 
     def test_version_mismatch_retains_the_completed_version_command_evidence(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             _verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(
                 root, fake_mode="wrong-version"
@@ -4822,7 +4822,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -4835,8 +4835,9 @@ class GateAndReportTests(unittest.TestCase):
             version = report["provenance"]["versionCheck"]
             self.assertEqual(version["argv"], ["$IBCMD", "--version"])
             self.assertEqual(version["exitCode"], 0)
-            self.assertEqual(version["stdout"], "8.3.28.1\n")
-            self.assertEqual(version["stdoutSha256"], sha256(b"8.3.28.1\n"))
+            expected_stdout = "8.3.28.1" + os.linesep
+            self.assertEqual(version["stdout"], expected_stdout)
+            self.assertEqual(version["stdoutSha256"], sha256(expected_stdout.encode("utf-8")))
             self.assertEqual(report["summary"]["versionCommandCount"], 1)
             self.assertEqual(report["provenance"]["ibcmdSha256"], sha256(ibcmd.read_bytes()))
             self.assertEqual(report["coverage"]["processedCaseIds"], [])
