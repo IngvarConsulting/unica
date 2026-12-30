@@ -6,11 +6,14 @@ import shutil
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 import warnings
 import zipfile
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from textwrap import dedent
 from unittest import mock
 
 if __package__:
@@ -133,6 +136,44 @@ def basic_schemas():
     dcs = schema(DCS_NS, '<xs:complexType name="DataCompositionSchema"><xs:sequence><xs:element name="name" type="xs:string"/></xs:sequence></xs:complexType>')
     roles = schema(ROLE_NS, '<xs:complexType name="Rights"><xs:sequence><xs:element name="setForNewObjects" type="xs:boolean"/></xs:sequence><xs:attribute name="version" type="xs:string" use="required"/></xs:complexType>')
     return [(DCS_NS, dcs), (ROLE_NS, roles)]
+
+
+@contextmanager
+def isolated_corpus_root():
+    # The system temp directory can itself be inside the user's profile.
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp).resolve()
+        home = base / "home"
+        home.mkdir()
+        corpus = base / "corpus"
+        corpus.mkdir()
+        with ExitStack() as cleanup:
+            previous = {key: os.environ.get(key) for key in ("HOME", "USERPROFILE")}
+            if os.name == "nt" and "" in previous.values():
+                # The Windows CRT treats an empty assignment as deletion. Keep its
+                # original empty entry intact, including across nested overrides.
+                import ctypes
+
+                native = ctypes.WinDLL("kernel32", use_last_error=True).SetEnvironmentVariableW
+                native.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p)
+                native.restype = ctypes.c_int
+                putenv = os.putenv
+
+                def write(key, value):
+                    if previous.get(key) != "":
+                        putenv(key, value)
+                    elif not native(key, value):
+                        raise ctypes.WinError(ctypes.get_last_error())
+
+                cleanup.enter_context(mock.patch.object(os, "putenv", write))
+
+            for key, value in previous.items():
+                if value is None:
+                    cleanup.callback(os.environ.pop, key, None)
+                else:
+                    cleanup.callback(os.environ.__setitem__, key, value)
+                os.environ[key] = str(home)
+            yield corpus
 
 
 def write_corpus(root, files):
@@ -1151,6 +1192,49 @@ class VerifierContractTests(unittest.TestCase):
             self.assertTrue(attacked)
             self.assertEqual(target.read_bytes(), invalid_payload)
 
+    def test_isolated_corpus_root_preserves_empty_git_setting(self):
+        # Windows can lose an empty value for child processes while os.environ still has it.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="demo.empty", GIT_CONFIG_VALUE_0="", HOME="")
+        probe = dedent("""
+            import os
+            import subprocess
+            import sys
+            import unittest
+            from test_verify_8_3_27_xml import isolated_corpus_root
+
+            with isolated_corpus_root():
+                pass
+            subprocess.run(["git", "config", "--get", "demo.empty"], check=True)
+            with unittest.TestCase().assertRaisesRegex(RuntimeError, "synthetic failure"):
+                with isolated_corpus_root():
+                    raise RuntimeError("synthetic failure")
+            subprocess.run(["git", "config", "--get", "demo.empty"], check=True)
+            read = [sys.executable, "-c", "import os; print(repr(os.getenv('HOME')))"]
+            subprocess.run(read, check=True)
+            del os.environ["HOME"]
+            subprocess.run(read, check=True)
+        """)
+        output = subprocess.check_output(
+            [sys.executable, "-B", "-c", probe], cwd=Path(__file__).parent, env=env
+        )
+        self.assertEqual(output.splitlines(), [b"", b"", b"''", b"None"])
+
+    def test_canonical_corpus_rejects_protected_roots(self):
+        platform = load_verifier()._canonical_corpus_verifier()
+        with isolated_corpus_root() as root:
+            manifest = root / "corpus-manifest.json"
+            manifest.write_text("{}", encoding="utf-8")
+            for label, repo, home in (
+                ("under home", ROOT, root.parent),
+                ("repository", root, Path.home()),
+                ("contains home", ROOT, root / "profile"),
+            ):
+                with self.subTest(root=label), self.assertRaisesRegex(
+                    platform.CorpusError, "corpus root overlaps"
+                ):
+                    platform.load_corpus(manifest, repo_root=repo, home_root=home)
+
     def test_fixed_profile_uses_the_canonical_platform_corpus_schema(self):
         verifier = load_verifier()
         from tests.dev.test_verify_8_3_27_platform import (
@@ -1159,8 +1243,7 @@ class VerifierContractTests(unittest.TestCase):
             write_platform_case,
         )
 
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with isolated_corpus_root() as root:
             case_ids = sorted(load_platform_verifier().MANDATORY_CASE_IDS)
             cases = [write_platform_case(root, case_id) for case_id in case_ids]
             manifest_path = write_manifest(root, cases)
@@ -1319,8 +1402,7 @@ class VerifierContractTests(unittest.TestCase):
     def test_boolean_corpus_schema_version_is_a_deterministic_source_error(self):
         verifier = load_verifier()
         schema_value = json.loads(REPORT_SCHEMA.read_text())
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with isolated_corpus_root() as root:
             corpus = root / "corpus-manifest.json"
             corpus.write_text(json.dumps({
                 "schemaVersion": True,
@@ -1330,7 +1412,7 @@ class VerifierContractTests(unittest.TestCase):
             }))
             reports = []
             for index in range(2):
-                report_path = root / f"report-{index}.json"
+                report_path = root.parent / f"report-{index}.json"
                 runtime = verifier.RuntimeEvidence({"source": {}, "compilationMatrix": [], "wrappers": {}})
                 with mock.patch.object(verifier, "verified_runtime", return_value=runtime), mock.patch.object(
                     verifier, "verified_edt", return_value={"provided": True}
