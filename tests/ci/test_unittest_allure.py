@@ -1,4 +1,4 @@
-"""Allure preserves unittest fixture failures without interrupting later tests."""
+"""Allure preserves unittest failures without interrupting later tests."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ def load_runner():
 class UnittestAllureTests(unittest.TestCase):
     def setUp(self):
         self.runner = load_runner()
+        self.runner.AllureResult.public_report = False
         self.directory = tempfile.TemporaryDirectory(prefix="unittest-allure-")
         self.addCleanup(self.directory.cleanup)
         self.out = Path(self.directory.name) / "results"
@@ -182,6 +183,156 @@ class UnittestAllureTests(unittest.TestCase):
                 "size": "medium" if method == "test_passed" else "small",
                 "host": "fixture-runner", "tag": "queue",
             })
+
+    def test_subtest_failures_match_the_plan_and_do_not_stop_the_run(self):
+        root = Path(self.directory.name) / "suite"
+        root.mkdir()
+        (root / "test_allure_subtests.py").write_text(
+            "import unittest\n"
+            "class Demo(unittest.TestCase):\n"
+            "    def test_bad_value(self):\n"
+            "        with self.subTest(case='alpha'):\n"
+            "            self.assertEqual(1, 2)\n"
+            "    def test_exception(self):\n"
+            "        with self.subTest(case='beta'):\n"
+            "            raise ValueError('boom')\n"
+            "    def test_ok(self):\n"
+            "        with self.subTest(case='gamma'):\n"
+            "            self.assertTrue(True)\n",
+            encoding="utf-8",
+        )
+        args = ["-s", str(root), "--results", str(self.out)]
+        output = io.StringIO()
+        with mock.patch.object(sys, "path", list(sys.path)), mock.patch.dict(sys.modules), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(output):
+            self.assertEqual(self.runner.main([*args, "--plan-only"]), 0)
+            self.assertEqual(self.runner.main(args), 1)
+        self.assertIn("Ran 3 tests", output.getvalue())
+        self.assertIn("failures=1, errors=1", output.getvalue())
+        plan = json.loads((self.out / "plan.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(list(self.out.glob("*-result.json"))), 3)
+        records = self.records()
+        self.assertCountEqual(records, [case["id"] for case in plan])
+        prefix = "test_allure_subtests.Demo."
+        for method, status, case, reason in (
+            ("test_bad_value", "failed", "alpha", "1 != 2"),
+            ("test_exception", "broken", "beta", "ValueError: boom"),
+        ):
+            entry = records[prefix + method]
+            self.assertEqual(entry["status"], status)
+            self.assertEqual(entry["name"], method)
+            self.assertIn({"name": "subSuite", "value": "Demo"}, entry["labels"])
+            self.assertIn(case, entry["statusDetails"]["message"])
+            self.assertIn(reason, entry["statusDetails"]["message"])
+            self.assertIn("in " + method, entry["statusDetails"]["trace"])
+        self.assertEqual(records[prefix + "test_ok"]["status"], "passed")
+
+    def test_actions_reports_only_the_planned_method_and_outcome(self):
+        class Demo(unittest.TestCase):
+            def skipped(self):
+                with self.subTest(case="private-skip"):
+                    self.skipTest("private-reason")
+
+            def test_skipped(self):
+                self.skipped()
+
+            def test_before(self):
+                self.skipped()
+                with self.subTest(case="private-comparison"):
+                    self.fail("private-value")
+
+            def test_after(self):
+                with self.subTest(case="private-exception"):
+                    raise ValueError("private-value")
+                self.skipped()
+
+            def test_mixed(self):
+                self.addCleanup(self.skipped)
+                with self.subTest(case="private-mixed"):
+                    self.fail("private-value")
+                raise ValueError("private-cleanup")
+
+            def test_ok(self):
+                with self.subTest(case="private-success"):
+                    pass
+
+        result_class = self.runner.AllureResult
+        result_class.public_report = True
+        for destination in (None, self.out):
+            result_class.out = destination
+            output = io.StringIO()
+            result = unittest.TextTestRunner(stream=output, resultclass=result_class).run(
+                unittest.defaultTestLoader.loadTestsFromTestCase(Demo)
+            )
+            self.assertFalse(result.wasSuccessful())
+            self.assertEqual((result.testsRun, len(result.failures), len(result.errors)), (5, 2, 2))
+            self.assertEqual(len(result.skipped), 4)
+            self.assertNotIn("private-", output.getvalue())
+            self.assertNotIn("Traceback", output.getvalue())
+        records = self.records()
+        self.assertEqual(len(list(self.out.glob("*-result.json"))), 5)
+        for method, status in (
+            ("test_skipped", "skipped"),
+            ("test_before", "failed"), ("test_after", "broken"),
+            ("test_mixed", "broken"), ("test_ok", "passed"),
+        ):
+            entry = records[f"{Demo.__module__}.{Demo.__qualname__}.{method}"]
+            self.assertEqual(entry["status"], status)
+            self.assertEqual(entry["statusDetails"], {})
+        self.assertNotIn("private-", json.dumps(records))
+
+    def test_multiple_problems_keep_one_result_and_all_causes_per_method(self):
+        class Mixed(unittest.TestCase):
+            failureException = RuntimeError
+
+            def test_custom_failure(self):
+                with self.subTest(case="custom"):
+                    self.fail("custom failure")
+
+            def test_multiple(self):
+                with self.subTest(case="first"):
+                    raise ValueError("first error")
+                with self.subTest(case="second"):
+                    self.fail("second failure")
+
+            def cleanup(self):
+                with self.subTest(case="cleanup"):
+                    raise ValueError("cleanup error")
+
+            def test_late_error(self):
+                self.addCleanup(self.cleanup)
+                self.fail("method failure")
+
+            def test_skip_before_error(self):
+                self.addCleanup(self.cleanup)
+                self.skipTest("early skip")
+
+            def test_skip_after_failure(self):
+                with self.subTest(case="body"):
+                    self.fail("body failure")
+                self.skipTest("late skip")
+
+        result = unittest.TextTestRunner(
+            stream=io.StringIO(), resultclass=self.runner.AllureResult,
+        ).run(unittest.TestLoader().loadTestsFromTestCase(Mixed))
+        self.assertEqual((len(result.failures), len(result.errors), len(result.skipped)), (4, 3, 2))
+        self.assertEqual(len(list(self.out.glob("*-result.json"))), 5)
+        records = self.records()
+        prefix = f"{Mixed.__module__}.{Mixed.__qualname__}."
+        self.assertEqual(records[prefix + "test_custom_failure"]["status"], "failed")
+        for method, status, causes, skip in (
+            ("test_multiple", "broken", ("first error", "second failure"), None),
+            ("test_late_error", "broken", ("method failure", "cleanup error"), None),
+            ("test_skip_before_error", "broken", ("cleanup error",), "early skip"),
+            ("test_skip_after_failure", "failed", ("body failure",), "late skip"),
+        ):
+            entry = records[prefix + method]
+            self.assertEqual(entry["status"], status)
+            if skip:
+                self.assertIn(skip, entry["statusDetails"]["message"])
+            for reason in causes:
+                self.assertIn(reason, entry["statusDetails"]["message"])
+                self.assertIn(reason, entry["statusDetails"]["trace"])
 
     def test_main_returns_nonzero_and_records_later_module_after_setup_error(self):
         root = Path(self.directory.name) / "suite"

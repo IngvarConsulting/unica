@@ -10,6 +10,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .symlink_fixture import symlink_or_skip
+else:
+    from symlink_fixture import symlink_or_skip
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "ci" / "package-unica-runtime.py"
@@ -311,7 +316,7 @@ class PackageUnicaRuntimeTests(unittest.TestCase):
             bundle = make_bundle(root)
             binary = bundle / "bin" / "linux-x64" / "unica"
             binary.unlink()
-            binary.symlink_to(bundle / "bin" / "linux-x64" / "bsl-analyzer")
+            symlink_or_skip(binary, binary.with_name("bsl-analyzer"))
 
             with self.assertRaisesRegex(SystemExit, "symlink"):
                 module.package_runtime(bundle, root / "out")

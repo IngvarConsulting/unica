@@ -5,10 +5,14 @@ import json
 import os
 import subprocess
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+if __package__:
+    from .platform_fixtures import symlink_or_skip
+else:
+    from platform_fixtures import symlink_or_skip
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,6 +46,32 @@ def load_verifier():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def windows_file_dacl(fd):
+    """Read the access rules on the actual output handle, before its first write."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+    descriptor = wintypes.LPVOID()
+    # SE_FILE_OBJECT, DACL_SECURITY_INFORMATION
+    error = advapi.GetSecurityInfo(handle, 1, 4, None, None, None, None, ctypes.byref(descriptor))
+    if error:
+        raise ctypes.WinError(error)
+    text = wintypes.LPWSTR()
+    try:
+        if not advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, 1, 4, ctypes.byref(text), None
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return text.value
+    finally:
+        kernel.LocalFree(text)
+        kernel.LocalFree(descriptor)
 
 
 def sha256(payload: bytes) -> str:
@@ -489,19 +519,84 @@ class Issue76RoundTripTests(unittest.TestCase):
 
         self.assertEqual(payload, b"binary-payload")
 
+    def test_tree_snapshot_and_state_distinguish_regular_files(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data").mkdir()
+            (root / "one").write_bytes(b"first")
+            (root / "data/two").write_bytes(b"other")
+            before = verifier._stat_tree_digest(root)
+            self.assertEqual(
+                verifier._snapshot_tree(root)["files"],
+                {"one": sha256(b"first"), "data/two": sha256(b"other")},
+            )
+            self.assertEqual(verifier._stat_tree_digest(root), before)
+
+    def test_tree_operations_reject_an_external_hardlink(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "input"
+            root.mkdir()
+            outside = root.parent / "outside"
+            outside.write_bytes(b"original")
+            os.link(outside, root / "linked")
+            with self.assertRaisesRegex(verifier.SourceError, "hardlink"):
+                verifier._stat_tree_digest(root)
+            with self.assertRaisesRegex(verifier.SourceError, "hardlink"):
+                verifier._snapshot_tree(root)
+            with self.assertRaisesRegex(verifier.SourceError, "hardlink"):
+                verifier._copy_regular_tree(root, root.parent / "copy")
+
+    def test_snapshot_and_copy_reject_replacement_after_inspection(self):
+        verifier = load_verifier()
+        for operation in ("snapshot", "copy"):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "input"
+                root.mkdir()
+                target = root / "file"
+                target.write_bytes(b"first")
+                other = root.parent / "other"
+                other.write_bytes(b"other")
+                before = target.stat()
+                os.utime(other, ns=(before.st_atime_ns, before.st_mtime_ns))
+                original_lstat = Path.lstat
+
+                def replace_after_stat(path):
+                    metadata = original_lstat(path)
+                    if path == target and other.exists():
+                        other.replace(target)
+                    return metadata
+
+                with mock.patch.object(Path, "lstat", replace_after_stat):
+                    with self.assertRaisesRegex(verifier.SourceError, "changed"):
+                        if operation == "snapshot":
+                            verifier._snapshot_tree(root)
+                        else:
+                            verifier._copy_regular_tree(root, root.parent / "copy")
+                self.assertEqual(target.read_bytes(), b"other")
+
     def test_input_state_digest_includes_root_directory_metadata(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "input.bin").write_bytes(b"payload")
-            original_mode = root.stat().st_mode & 0o777
+            original = root.stat()
             before = verifier._stat_tree_digest(root)
-            changed_mode = 0o750 if original_mode != 0o750 else 0o700
-            root.chmod(changed_mode)
-            try:
+            if os.name == "nt":
+                # chmod does not change directory permission bits on Windows.
+                os.utime(root, ns=(original.st_atime_ns, original.st_mtime_ns - 5_000_000_000))
+                self.assertNotEqual(root.stat().st_mtime_ns, original.st_mtime_ns)
                 after = verifier._stat_tree_digest(root)
-            finally:
-                root.chmod(original_mode)
+            else:
+                original_mode = original.st_mode & 0o777
+                changed_mode = 0o750 if original_mode != 0o750 else 0o700
+                root.chmod(changed_mode)
+                try:
+                    self.assertEqual(root.stat().st_mode & 0o777, changed_mode)
+                    after = verifier._stat_tree_digest(root)
+                finally:
+                    root.chmod(original_mode)
 
         self.assertNotEqual(before, after)
 
@@ -510,19 +605,65 @@ class Issue76RoundTripTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             payload = root / "input.bin"
-            payload.write_bytes(b"AAAA")
+            prefix = b"\r\n\x1a\x00" + b"x" * (1024 * 1024)
+            payload.write_bytes(prefix + b"AAAA")
             metadata = payload.stat()
             before = verifier._stat_tree_digest(root)
-            time.sleep(0.01)
 
-            payload.write_bytes(b"BBBB")
-            os.utime(
-                payload,
-                ns=(metadata.st_atime_ns, metadata.st_mtime_ns),
-            )
+            payload.write_bytes(prefix + b"BBBB")
+            os.utime(payload, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+            current = payload.stat()
+            self.assertEqual(current.st_size, metadata.st_size)
+            self.assertEqual(current.st_mtime_ns, metadata.st_mtime_ns)
             after = verifier._stat_tree_digest(root)
 
         self.assertNotEqual(before, after)
+
+    def test_input_state_digest_is_stable_for_unchanged_files(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = root / "input.bin"
+            payload.write_bytes(b"\x00\x1a\r\n")
+            before = verifier._stat_tree_digest(root)
+            self.assertEqual(verifier._stat_tree_digest(root), before)
+            # Vary only the bytes read, keeping even POSIX ctime unchanged.
+            with mock.patch.object(os, "read", side_effect=[b"\x00\x1a\rX", b""]):
+                self.assertNotEqual(verifier._stat_tree_digest(root), before)
+            self.assertEqual(payload.read_bytes(), b"\x00\x1a\r\n")
+
+    def test_input_state_digest_rejects_a_replaced_file_before_reading(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "input"
+            root.mkdir()
+            payload = root / "file.bin"
+            payload.write_bytes(b"first")
+            other = root.parent / "other.bin"
+            other.write_bytes(b"other")
+            metadata = payload.stat()
+            os.utime(other, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+            original_open = os.open
+
+            def replace_before_open(path, flags):
+                other.replace(payload)
+                return original_open(path, flags)
+
+            with mock.patch.object(os, "open", side_effect=replace_before_open), mock.patch.object(
+                os, "read", side_effect=AssertionError("replacement must not be read")
+            ):
+                with self.assertRaisesRegex(verifier.SourceError, "changed"):
+                    verifier._stat_tree_digest(root)
+            self.assertEqual(payload.read_bytes(), b"other")
+
+    def test_input_state_digest_rejects_incomplete_reads(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "input.bin").write_bytes(b"payload")
+            with mock.patch.object(os, "read", side_effect=[b"pay", b""]):
+                with self.assertRaisesRegex(verifier.SourceError, "changed"):
+                    verifier._stat_tree_digest(root)
 
     @unittest.skipUnless(os.name == "posix", "the IBCMD isolation wrapper is POSIX-only")
     def test_ibcmd_builds_use_private_data_then_full_dump_restores_trusted_platform(self):
@@ -927,7 +1068,6 @@ class Issue76RoundTripTests(unittest.TestCase):
             self.assertEqual(captured_environment[name], private_work)
             self.assertNotEqual(captured_environment[name], hostile_path)
 
-    @unittest.skipUnless(hasattr(os, "symlink"), "symlink support is required")
     def test_private_preimage_restore_rejects_a_symlinked_ancestor(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
@@ -939,7 +1079,7 @@ class Issue76RoundTripTests(unittest.TestCase):
             outside_target = outside / "Item.xml"
             outside_before = b"outside sentinel"
             outside_target.write_bytes(outside_before)
-            (source / "Catalogs").symlink_to(outside, target_is_directory=True)
+            symlink_or_skip(source / "Catalogs", outside, target_is_directory=True)
 
             with self.assertRaises(verifier.SourceError):
                 verifier._restore_private_preimage(
@@ -1174,13 +1314,83 @@ class Issue76RoundTripTests(unittest.TestCase):
         self.assertEqual(report["status"], "source-error")
         self.assertIn("sha256", report["sourceError"]["message"].casefold())
 
+    def test_private_outputs_are_protected_before_writing(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.write_bytes(b"private\r\n")
+            real_write = os.write
+
+            def check_access(fd, data):
+                if os.name == "nt":
+                    dacl = windows_file_dacl(fd)
+                    self.assertTrue(dacl.startswith("D:P("), dacl)
+                    self.assertCountEqual(
+                        dacl[4:-1].split(")("),
+                        ["A;;FA;;;OW", "A;;FA;;;SY", "A;;FA;;;BA"],
+                    )
+                else:
+                    self.assertEqual(os.fstat(fd).st_mode & 0o7777, expected_mode)
+                return real_write(fd, data)
+
+            for expected_mode in (0o600, 0o700):
+                source.chmod(expected_mode)
+                copy = root / f"copy-{expected_mode}"
+                project = root / f"project-{expected_mode}"
+                with mock.patch.object(os, "write", side_effect=check_access) as write:
+                    verifier._copy_regular_file(source, copy)
+                    verifier._write_new_file(project, b"project", mode=expected_mode)
+                self.assertGreaterEqual(write.call_count, 2)
+                self.assertEqual(copy.read_bytes(), source.read_bytes())
+                self.assertEqual(project.read_bytes(), b"project")
+
+    def test_private_outputs_refuse_unverified_access_before_writing(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.write_bytes(b"private")
+            target = root / "output"
+            guard = (
+                (verifier, "_require_windows_acl_support")
+                if os.name == "nt" else (os, "fchmod")
+            )
+            for operation in ("copy", "project"):
+                with (
+                    self.subTest(operation=operation),
+                    mock.patch.object(*guard, side_effect=OSError("cannot protect file")),
+                    mock.patch.object(os, "write") as write,
+                ):
+                    with self.assertRaisesRegex(verifier.SourceError, "cannot protect file"):
+                        if operation == "copy":
+                            verifier._copy_regular_file(source, target)
+                        else:
+                            verifier._write_new_file(target, b"project", mode=0o600)
+                    write.assert_not_called()
+                    self.assertFalse(target.exists())
+                    self.assertEqual(source.read_bytes(), b"private")
+
+    def test_private_outputs_never_replace_existing_files(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            source.write_bytes(b"private")
+            target = Path(tmp) / "existing"
+            target.write_bytes(b"keep")
+            with self.assertRaises(verifier.SourceError):
+                verifier._copy_regular_file(source, target)
+            with self.assertRaises(verifier.SourceError):
+                verifier._write_new_file(target, b"project", mode=0o600)
+            self.assertEqual(target.read_bytes(), b"keep")
+
     def test_parent_configuration_is_injected_only_into_private_source_copy(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source_copy = write_workspace(root) / "src"
             parent_configuration = root / "1cv8.cf"
-            parent_bytes = b"exact vendor configuration payload"
+            parent_bytes = b"head\r\nline\nend\x1atail"
             parent_configuration.write_bytes(parent_bytes)
 
             receipt = verifier._install_parent_configuration(

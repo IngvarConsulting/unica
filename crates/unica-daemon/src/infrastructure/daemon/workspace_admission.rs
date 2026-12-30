@@ -49,6 +49,18 @@ impl AdmittedActor {
     pub(in crate::infrastructure::daemon) fn declaration_revision(&self) -> Option<[u8; 32]> {
         self.source_admission.map().declaration_revision
     }
+
+    fn connect_history(&self, profile: Option<&str>) {
+        // A view can omit an unavailable parent. Its source map must never
+        // represent the entire project for push under the same profile.
+        if self.bindings.len() == self.source_admission.map().source_sets.len() {
+            super::super::super::live_project::connect(
+                &self.actor,
+                self.declaration_revision(),
+                profile,
+            );
+        }
+    }
 }
 
 /// Допустить рабочую область, найденную от `hint`.
@@ -212,14 +224,40 @@ pub(in crate::infrastructure::daemon) fn admit_editor_folder(
     actors: &WorkspaceActorRegistry,
     deadline: Instant,
 ) -> Option<AdmittedActor> {
-    admit_workspace_actor(
+    let admitted = admit_workspace_actor(
         folder,
         actors,
         &mut |_| Instant::now() >= deadline,
         |_, _| false,
         |_| {},
     )
-    .ok()
+    .ok()?;
+    // Only an open editor owns observation between calls. Logical reads share
+    // its actor but must not enumerate the tree to read an individual object.
+    admitted.connect_history(None);
+    Some(admitted)
+}
+
+pub(in crate::infrastructure::daemon) fn admit_history(
+    root: &Path,
+    actors: &WorkspaceActorRegistry,
+    inputs: &super::super::super::infobase::inputs::StableInputs,
+) -> unica_workspace::project_history::Cut {
+    if let Ok(space) = admit_workspace_actor(root, actors, &mut |_| false, |_, _| false, |_| {}) {
+        if space.bindings.len() == space.source_admission.map().source_sets.len()
+            && space
+                .declaration_revision()
+                .is_some_and(|rev| inputs.declaration_matches(rev))
+        {
+            let profile = inputs.profile();
+            space.connect_history(Some(&profile));
+            return space
+                .actor
+                .project_history_for(Some(&profile))
+                .unavailable();
+        }
+    }
+    Default::default()
 }
 
 #[cfg(test)]

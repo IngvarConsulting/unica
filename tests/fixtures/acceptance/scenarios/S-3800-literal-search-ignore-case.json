@@ -1,0 +1,153 @@
+{
+  "id": "S-3800-literal-search-ignore-case",
+  "issue": 3800,
+  "area": "Поиск",
+  "task": "Найти объявление функции по имени в другом регистре.",
+  "journey": {
+    "client": "agent",
+    "request": "Найди объявление функции «обработатьпример» в общем модуле «Пример».",
+    "outcome": "В общем модуле «Пример» найдено объявление функции «ОбработатьПример» на строке 3.",
+    "last": 3
+  },
+  "workspace": "tests/fixtures/acceptance/workspace-code",
+  "wire": [
+    {
+      "tool": "unica.search",
+      "args": {
+        "query": "обработатьпример",
+        "corpus": "text",
+        "scope": "main:CommonModule.Пример",
+        "regex": false,
+        "limit": 1
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/totals/matches",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/matches",
+          "eq": []
+        },
+        {
+          "pointer": "/data/fileCoverage/complete",
+          "eq": true
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        },
+        {
+          "pointer": "/next/0/tool",
+          "eq": "unica.search"
+        },
+        {
+          "pointer": "/next/0/args",
+          "eq": {
+            "query": "обработатьпример",
+            "corpus": "text",
+            "scope": "main:CommonModule.Пример",
+            "regex": false,
+            "limit": 1,
+            "ignoreCase": true
+          }
+        },
+        {
+          "pointer": "/next/0/reason",
+          "notEq": ""
+        }
+      ],
+      "captures": {
+        "query": {
+          "pointer": "/next/0/args/query"
+        },
+        "corpus": {
+          "pointer": "/next/0/args/corpus"
+        },
+        "scope": {
+          "pointer": "/next/0/args/scope"
+        },
+        "regex": {
+          "pointer": "/next/0/args/regex"
+        },
+        "limit": {
+          "pointer": "/next/0/args/limit"
+        },
+        "ignoreCase": {
+          "pointer": "/next/0/args/ignoreCase"
+        }
+      }
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "query": "$capture.query",
+        "corpus": "$capture.corpus",
+        "scope": "$capture.scope",
+        "regex": "$capture.regex",
+        "limit": "$capture.limit",
+        "ignoreCase": "$capture.ignoreCase"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/totals/matches",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/matches/0/at",
+          "eq": "main:CommonModule.Пример.Method.ОбработатьПример.Body#L3"
+        },
+        {
+          "pointer": "/data/matches/0/snippet",
+          "contains": "Функция ОбработатьПример()"
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/next",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "hit": {
+          "pointer": "/data/matches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.hit"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/lines",
+          "eq": {
+            "state": "range",
+            "from": 3,
+            "to": 3
+          }
+        },
+        {
+          "pointer": "/sourceText",
+          "contains": "Функция ОбработатьПример() Экспорт"
+        }
+      ]
+    }
+  ]
+}

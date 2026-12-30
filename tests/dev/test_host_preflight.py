@@ -288,7 +288,7 @@ class HostPreflightTests(unittest.TestCase):
         with redirect_stdout(stream):
             PREFLIGHT.main([], host=host, repo=REPO)
         stream.flush()
-        self.assertIn(b"\u0141ukasz", raw.getvalue())
+        self.assertIn(rb"\u0141ukasz", raw.getvalue())
 
     def test_missing_nextest_hint_uses_ci_pin(self) -> None:
         host = FakeHost("Linux")

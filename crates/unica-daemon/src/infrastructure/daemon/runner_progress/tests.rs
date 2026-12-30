@@ -25,7 +25,11 @@ impl ProcessRunner for Script {
         self.calls.lock().unwrap().push(command.args.clone());
         for frame in &self.frames {
             match consumer.on_line(&serde_json::to_vec(frame).unwrap()) {
-                ProcessLineReply::Reply(bytes) => self.replies.lock().unwrap().push(bytes),
+                ProcessLineReply::Stream(line) => {
+                    let mut bytes = Vec::new();
+                    line.write_to(&mut bytes).unwrap();
+                    self.replies.lock().unwrap().push(bytes);
+                }
                 ProcessLineReply::Continue => (),
                 other => panic!("unexpected reply {other:?}"),
             }
@@ -68,7 +72,31 @@ fn command(observe: bool) -> ProcessCommand {
     }
 }
 
-fn script(frames: Vec<Value>) -> Script {
+fn run_source_with(
+    runner: &dyn ProcessRunner,
+    cmd: ProcessCommand,
+    live: bool,
+) -> Result<ProcessOutput, ProcessStreamFailure> {
+    run_source(runner, cmd, live, || {
+        Cut::unavailable(
+            ["main", "ext", "Tests", "Тесты"]
+                .into_iter()
+                .map(String::from)
+                .chain(std::iter::once("я".repeat(5000)))
+                .map(|name| (name.clone(), format!("C:/example/{name}"), "Push")),
+        )
+    })
+}
+
+fn script(mut frames: Vec<Value>) -> Script {
+    let mut analyses = Vec::new();
+    for frame in &mut frames {
+        if frame["phase"] == "request" {
+            analyses.push(json!({"binding":frame["binding"],"source_set":frame["source_set"],"mode":"scan","checked":null,"stored":null,"hashed":2,"reused":0}));
+        } else if frame["phase"] == "terminal" && frame["analyses"] == json!([]) {
+            frame["analyses"] = json!(analyses);
+        }
+    }
     Script {
         frames,
         replies: Mutex::default(),
@@ -78,12 +106,12 @@ fn script(frames: Vec<Value>) -> Script {
 }
 
 fn request(nonce: &str, set: &str) -> Value {
-    json!({"version":1,"phase":"request","nonce":nonce,"binding":format!("private-{set}"),
-           "source_set":set,"position":null})
+    json!({"version":2,"phase":"request","nonce":nonce,"binding":format!("private-{set}"),
+           "source_set":set,"root":format!("C:/example/{set}"),"scope":"Push","position":null})
 }
 
 fn terminal() -> Value {
-    json!({"version":1,"phase":"terminal","analyses":[],
+    json!({"version":2,"phase":"terminal","analyses":[],
            "result":{"command":"push","ok":true,"data":{"provider_dispatched":false}}})
 }
 
@@ -102,7 +130,7 @@ fn project_history_exchanges_requests_before_terminal_with_or_without_progress()
                    "command":"push","at":"2026-12-15T09:00:01Z"}),
             terminal(),
         ]);
-        let output = run_source_with(&runner, command(observe), true, true).unwrap();
+        let output = run_source_with(&runner, command(observe), true).unwrap();
         assert!(!output.stdout_truncated);
         assert_eq!(
             serde_json::from_str::<Value>(&output.stdout).unwrap(),
@@ -110,7 +138,11 @@ fn project_history_exchanges_requests_before_terminal_with_or_without_progress()
         );
         let calls = runner.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
-        assert!(calls[0].ends_with(&["push".into(), PROJECT.into(), "main".into()]));
+        assert!(calls[0].ends_with(&[
+            "push".into(),
+            "--source-history-stdio".into(),
+            "main".into()
+        ]));
         assert!(calls[0].windows(2).any(|w| w == ["--events", "-"]));
         let replies = runner.replies.lock().unwrap();
         assert_eq!(replies.len(), 2);
@@ -119,10 +151,10 @@ fn project_history_exchanges_requests_before_terminal_with_or_without_progress()
             let data: Value = serde_json::from_slice(reply).unwrap();
             assert_eq!(data["nonce"], nonce);
             assert_eq!(data["binding"], format!("private-{set}"));
-            assert_eq!(data["complete"], false);
-            assert_eq!(data["events"], json!([]));
-            assert_eq!(data["from"], data["to"]);
-            assert_ne!(data["epoch"], "previous");
+            assert_eq!(
+                data,
+                json!({"version":2,"nonce":data["nonce"],"binding":format!("private-{set}"),"phase":"unavailable"})
+            );
         }
     }
 }
@@ -144,7 +176,7 @@ fn progress_retry_and_cancellation_do_not_replace_the_runner_answer() {
             "command":"push","reason":"cancelled"}),
         terminal(),
     ]);
-    let output = run_source_with(&runner, cmd, true, true).unwrap();
+    let output = run_source_with(&runner, cmd, true).unwrap();
     assert_eq!(token.task_progress().unwrap().1["retryOfStepIndex"], 1);
     assert_eq!(
         serde_json::from_str::<Value>(&output.stdout).unwrap(),
@@ -181,7 +213,7 @@ fn lost_or_conflicting_answers_do_not_repeat_the_operation() {
         ],
     ] {
         let runner = script(frames);
-        let output = run_source_with(&runner, command(false), true, true).unwrap();
+        let output = run_source_with(&runner, command(false), true).unwrap();
         assert!(
             output.stdout_truncated && output.stdout.is_empty(),
             "{output:?}"
@@ -191,99 +223,46 @@ fn lost_or_conflicting_answers_do_not_repeat_the_operation() {
     }
     let mut runner = script(vec![terminal()]);
     runner.success = false;
-    let output = run_source_with(&runner, command(false), true, true).unwrap();
+    let output = run_source_with(&runner, command(false), true).unwrap();
     assert!(output.stdout_truncated && output.stdout.is_empty());
     assert_eq!(runner.calls.lock().unwrap().len(), 1);
 }
 
 #[test]
-fn reply_limit_counts_encoded_bytes_and_never_clips_the_binding() {
-    let exchange = |suffix: &str| {
-        let runner = script(vec![request("n", suffix), terminal()]);
-        let output = run_source_with(&runner, command(false), false, true).unwrap();
-        let replies = runner.replies.into_inner().unwrap();
-        (output, replies)
-    };
-    let overhead = exchange("я").1[0].len() - "я".len();
-    let remaining = STREAM_REPLY_LIMIT - overhead;
-    let set = "я".repeat(remaining / 2) + &"x".repeat(remaining % 2);
-    let (output, replies) = exchange(&set);
+fn project_history_streams_large_identifiers_and_u64_without_clipping() {
+    let set = "я".repeat(5000);
+    let mut ask = request("n", &set);
+    ask["position"] = json!({"epoch":"old","number":u64::MAX});
+    let runner = script(vec![ask, terminal()]);
+    let output = run_source_with(&runner, command(false), false).unwrap();
     assert!(!output.stdout_truncated);
-    assert_eq!(replies[0].len(), STREAM_REPLY_LIMIT);
-    assert_eq!(replies[0].last(), Some(&b'\n'));
-    let (output, replies) = exchange(&format!("{set}x"));
-    assert!(!output.stdout_truncated);
+    let replies = runner.replies.lock().unwrap();
     let reply: Value = serde_json::from_slice(&replies[0]).unwrap();
-    assert_eq!(reply["binding"], format!("private-{set}x"));
-    assert_eq!(reply["complete"], false);
-    assert!(replies[0].len() <= STREAM_REPLY_LIMIT);
-    let (output, replies) = exchange(&format!("{set}xxxxxxxxxx"));
-    assert!(output.stdout_truncated && replies.is_empty());
+    assert_eq!(reply["binding"], format!("private-{set}"));
+    assert_eq!(replies[0].last(), Some(&b'\n'));
 }
 
 #[test]
-fn yaxunit_keeps_one_preparation_and_the_report_on_a_failed_test() {
-    use unica_coder::infrastructure::daemon_adapters::runtime::{yaxunit_argv, YaxunitScope};
-    let mut cmd = command(true);
-    cmd.args = yaxunit_argv(
-        "v8project.yaml".as_ref(),
-        "qa",
-        "Tests",
-        &YaxunitScope::All,
-        None,
-    )
-    .unwrap();
-    let mut end = terminal();
-    end["result"] = json!({"command":"test","ok":false,"data":{"error_kind":"test_failures",
-        "report":{"summary":{"failed":1}}}});
-    let mut runner = script(vec![
-        request("a", "main"),
-        request("b", "Tests"),
-        end.clone(),
-    ]);
-    runner.success = false;
-    let result = run_source_with(&runner, cmd, true, true).unwrap();
-    assert!(!result.status_success && !result.stdout_truncated);
-    assert_eq!(
-        serde_json::from_str::<Value>(&result.stdout).unwrap(),
-        end["result"]
-    );
-    assert_eq!(runner.replies.lock().unwrap().len(), 2);
-    let calls = runner.calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert!(calls[0].ends_with(
-        &[
-            "--infobase",
-            "qa",
-            "--json-message",
-            "test",
-            PROJECT,
-            "yaxunit",
-            "--full",
-            "--source-set",
-            "Tests",
-            "all"
-        ]
-        .map(String::from)
-    ));
-}
-
-#[test]
-fn old_bundle_and_test_without_preparation_keep_their_original_protocol() {
+fn test_events_keep_the_report_without_any_source_request() {
     struct Plain;
     impl ProcessRunner for Plain {
         fn run(&self, cmd: &ProcessCommand) -> Result<ProcessOutput, String> {
-            assert!(!cmd.args.iter().any(|item| item == PROJECT));
+            assert!(!cmd
+                .args
+                .iter()
+                .any(|item| item == PROJECT || item == "push"));
+            assert!(cmd.args.ends_with(
+                &["test", "yaxunit", "--full", "--source-set", "Tests", "all"].map(String::from)
+            ));
             let mut stdout = String::new();
             if cmd.args.iter().any(|item| item == "--events") {
-                stdout.push_str(
-                    "{\"version\":1,\"event\":\"step\",\"step_index\":1,\"phase\":\"load\"}\n",
-                );
+                stdout.push_str(&json!({"version":2,"event":"step","phase":"test","command":"test","step_index":1,"step_count":1}).to_string());
+                stdout.push('\n');
             }
-            stdout.push_str(&terminal()["result"].to_string());
+            stdout.push_str(&json!({"command":"test","ok":false,"data":{"error_kind":"test_failures","report":{"summary":{"failed":1}}}}).to_string());
             Ok(ProcessOutput {
-                status_success: true,
-                status: "0".into(),
+                status_success: false,
+                status: "3".into(),
                 stdout,
                 stderr: String::new(),
                 timed_out: false,
@@ -296,22 +275,135 @@ fn old_bundle_and_test_without_preparation_keep_their_original_protocol() {
         }
     }
     for observe in [false, true] {
-        let cmd = command(observe);
-        let token = cmd.cancellation.clone();
-        let output = run_source_with(&Plain, cmd, true, false).unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&output.stdout).unwrap(),
-            terminal()["result"]
-        );
-        assert_eq!(token.task_progress().is_some(), observe);
         let mut cmd = command(observe);
-        cmd.args = ["--json-message", "test", "--no-push", "yaxunit", "all"]
-            .map(String::from)
-            .to_vec();
-        assert!(
-            run_source_with(&Plain, cmd, true, true)
-                .unwrap()
-                .status_success
+        cmd.args = unica_coder::infrastructure::daemon_adapters::runtime::yaxunit_argv(
+            "v8project.yaml".as_ref(),
+            "qa",
+            "Tests",
+            &unica_coder::infrastructure::daemon_adapters::runtime::YaxunitScope::All,
+            None,
+        )
+        .unwrap();
+        let result = run(&Plain, cmd, true).unwrap();
+        assert!(!result.status_success && !result.stdout_truncated);
+        assert_eq!(
+            serde_json::from_str::<Value>(&result.stdout).unwrap()["data"]["report"]["summary"]
+                ["failed"],
+            1
         );
+    }
+}
+
+#[test]
+fn project_history_rejects_a_downgrade_and_duplicate_request_without_retry() {
+    let mut legacy = request("a", "main");
+    legacy["version"] = json!(1);
+    for frames in [
+        vec![legacy, terminal()],
+        vec![request("a", "main"), request("a", "ext"), terminal()],
+        vec![request("a", "main"), request("b", "main"), terminal()],
+    ] {
+        let runner = script(frames);
+        let output = run_source_with(&runner, command(false), true).unwrap();
+        assert!(output.stdout_truncated);
+        assert_eq!(runner.calls.lock().unwrap().len(), 1);
+        assert!(runner.replies.lock().unwrap().len() <= 1);
+    }
+}
+
+#[test]
+fn project_history_validates_the_request_position_before_replying() {
+    let mut ask = request("a", "main");
+    let epoch = "я".repeat(128);
+    ask["position"] = json!({"epoch":epoch,"number":u64::MAX});
+    let runner = script(vec![ask.clone(), terminal()]);
+    assert!(
+        !run_source_with(&runner, command(false), true)
+            .unwrap()
+            .stdout_truncated
+    );
+    let duplicate = ask.to_string().replacen('{', r#"{"nonce":"duplicate","#, 1);
+    assert!(serde_json::from_str::<HistoryFrame>(&duplicate).is_err());
+    for bad in [
+        Some(json!({"epoch":format!("{epoch}x"),"number":0})),
+        Some(json!({"epoch":" ","number":0})),
+        Some(json!({"epoch":"ok","number":-1})),
+        Some(json!({"epoch":"ok","number":1.5})),
+        None,
+    ] {
+        let mut frame = ask.clone();
+        if let Some(value) = bad {
+            frame["position"] = value;
+        } else {
+            frame.as_object_mut().unwrap().remove("position");
+        }
+        let runner = script(vec![frame, terminal()]);
+        assert!(
+            run_source_with(&runner, command(false), true)
+                .unwrap()
+                .stdout_truncated
+        );
+        assert_eq!(runner.calls.lock().unwrap().len(), 1);
+        assert!(runner.replies.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn project_history_checks_the_terminal_against_each_request_once() {
+    let frames = script(vec![request("a", "main"), request("b", "ext"), terminal()]).frames;
+    for (key, value) in [
+        ("binding", json!("private-ext")),
+        ("binding", json!("unknown")),
+        ("source_set", json!("ext")),
+        ("checked", json!({"epoch":"p","number":1})),
+        ("stored", json!({"epoch":"p","number":-1})),
+        ("hashed", json!(-1)),
+        ("reused", json!(1.5)),
+        ("mode", json!("project")),
+        ("unknown", Value::Null),
+    ] {
+        let mut invalid = frames.clone();
+        invalid[2]["analyses"][0][key] = value;
+        let runner = script(invalid);
+        let output = run_source_with(&runner, command(false), true).unwrap();
+        assert!(output.stdout_truncated && output.stdout.is_empty(), "{key}");
+        assert_eq!(runner.calls.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn project_history_cancelled_before_lf_does_not_commit_the_reply() {
+    let token = CancellationToken::new();
+    let protected = token.protect_process_on_spawn();
+    let line =
+        ProcessLineReply::stream(move |out| send_project(out, &protected, "n", "b", None, None));
+    token.cancel();
+    let ProcessLineReply::Stream(line) = line else {
+        unreachable!()
+    };
+    let mut bytes = Vec::new();
+    assert_eq!(
+        line.write_to(&mut bytes).unwrap_err().kind(),
+        std::io::ErrorKind::Interrupted
+    );
+    assert!(!bytes.contains(&b'\n'));
+}
+
+#[test]
+fn project_history_rejects_repeated_keys_in_terminal_objects() {
+    let frames = script(vec![request("a", "main"), terminal()]).frames;
+    let valid = frames[1].to_string();
+    assert!(serde_json::from_str::<Unique>(&valid).is_ok());
+    for (old, duplicate) in [
+        (r#""hashed":2"#, r#""hashed":7,"hashed":2"#),
+        (r#""ok":true"#, r#""ok":false,"ok":true"#),
+        (
+            r#""provider_dispatched":false"#,
+            r#""provider_dispatched":true,"provider_dispatched":false"#,
+        ),
+    ] {
+        let invalid = valid.replacen(old, duplicate, 1);
+        assert_ne!(invalid, valid);
+        assert!(serde_json::from_str::<Unique>(&invalid).is_err(), "{old}");
     }
 }
