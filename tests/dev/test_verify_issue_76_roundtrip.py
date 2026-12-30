@@ -1348,8 +1348,7 @@ class Issue76RoundTripTests(unittest.TestCase):
 
     def test_session_factory_failure_does_not_claim_private_binary_execution(self):
         verifier = load_verifier()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with isolated_evidence_inputs() as root:
             inputs = write_gate_inputs(root)
             evidence = root / "evidence"
             evidence.mkdir()
@@ -1370,6 +1369,7 @@ class Issue76RoundTripTests(unittest.TestCase):
 
         self.assertEqual(exit_code, 2, report)
         self.assertEqual(report["status"], "source-error")
+        self.assertIn("synthetic process launch failure", report["sourceError"]["message"])
         self.assertIs(
             report["provenance"]["executedPrivateBinaryCopy"],
             False,
