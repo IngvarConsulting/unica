@@ -825,7 +825,10 @@ fn v13_tool_definition(name: &str, description: Option<&str>, schema: Value) -> 
         tool.description = None;
     }
     tool.annotations = Some(match name {
-        "view" | "resolve" | "search" | "check" | "diff" | "task.get" => {
+        "view" | "search" => rmcp::model::ToolAnnotations::new()
+            .read_only(true)
+            .open_world(true),
+        "resolve" | "check" | "diff" | "task.get" => {
             rmcp::model::ToolAnnotations::new()
                 .read_only(true)
                 .open_world(false)
