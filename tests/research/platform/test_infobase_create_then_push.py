@@ -175,44 +175,72 @@ def main_step(result: dict[str, Any]) -> dict[str, Any]:
     os.environ.get(BIN_ENV) and os.environ.get(BUILD_ENV),
     f"нужна установленная платформа 1С: задайте {BIN_ENV} и {BUILD_ENV}",
 )
-class InfobaseCreateThenPush(unittest.TestCase):
+class InfobaseProject(unittest.TestCase):
+    source_path = "src"
+
     def setUp(self) -> None:
         self.binary = Path(os.environ[BIN_ENV]).resolve()
         self.assertTrue(self.binary.is_file(), f"{BIN_ENV}={self.binary}: нет файла")
+        (runner,) = self.binary.parent.glob(f"v8-runner-*/v8-runner{self.binary.suffix}")
         # Реальный путь: демон не открывает состояние через символические ссылки.
         self.root = Path(tempfile.mkdtemp(prefix="unica-create-push-")).resolve()
         self.state = self.root / "state"
         self.addCleanup(self.remove_workspace)
         self.workspace = self.root / "ws"
-        shutil.copytree(FIXTURE, self.workspace / "src")
+        self.source = self.workspace / self.source_path
+        shutil.copytree(FIXTURE, self.source)
         (self.workspace / "v8project.yaml").write_text(
             "workPath: .work\n"
             "format: DESIGNER\n"
             "tools:\n"
             "  platform:\n"
             f"    version: '{os.environ[BUILD_ENV]}'\n"
-            "  designer_agent:\n"
-            "    live: false\n"
             "source-set:\n"
             "  - name: main\n"
             "    type: CONFIGURATION\n"
-            "    path: src\n",
+            f"    path: '{self.source_path}'\n",
             encoding="utf-8",
         )
+        if self.source_path:
+            self.database = self.root / "ib"
+            connection = f'/F "{self.database}"'
+        else:
+            self.database = self.workspace / "build" / "ib"
+            self.database.parent.mkdir()
+            connection = "File=build/ib"
         (self.workspace / "v8project.local.yaml").write_text(
             "infobases:\n"
             "  origin:\n"
-            f"""    connection: '/F "{self.root / 'ib'}"'\n""",
+            f"    connection: '{connection}'\n",
             encoding="utf-8",
         )
         self.state.mkdir()
+        # Пока демон жив, отложенный agent hold может заново поднять агента.
+        # addCleanup выполняется в обратном порядке даже при ошибке в setUp.
+        self.addCleanup(self.stop_project_agent, runner)
+        self.addCleanup(self.wait_for_daemon)
         self.client = self.open_client()
+
+    def wait_for_daemon(self) -> None:
+        deadline = time.monotonic() + DAEMON_SHUTDOWN_SECONDS
+        while any(self.state.glob("daemon-p5-*/endpoint.json")):
+            self.assertLess(time.monotonic(), deadline, "the isolated daemon did not stop")
+            time.sleep(0.05)
+
+    def stop_project_agent(self, runner: Path) -> None:
+        subprocess.run(
+            [str(runner), "--config", str(self.workspace / "v8project.yaml"), "agent", "stop"],
+            cwd=self.workspace,
+            check=True,
+            timeout=CALL_TIMEOUT_SECONDS,
+            stdout=subprocess.DEVNULL,
+        )
 
     def remove_workspace(self) -> None:
         deadline = time.monotonic() + DAEMON_SHUTDOWN_SECONDS
         while True:
-            if any(self.state.glob("daemon-p5-*/endpoint.json")):
-                self.assertLess(time.monotonic(), deadline, "the isolated daemon did not stop")
+            if any((self.workspace / ".work/agent/live").glob("*/workdir")):
+                self.assertLess(time.monotonic(), deadline, "the project agent did not release its directory")
             else:
                 try:
                     shutil.rmtree(self.root)
@@ -234,6 +262,28 @@ class InfobaseCreateThenPush(unittest.TestCase):
             result.get("isError"), True, f"{step}: {outcome(result)}\nstderr: {self.client.stderr_tail()}"
         )
 
+    def edit_configuration_comment(self) -> None:
+        configuration = self.source / "Configuration.xml"
+        text = configuration.read_text(encoding="utf-8-sig")
+        self.assertEqual(text.count("<Comment/>"), 1)
+        configuration.write_text(
+            text.replace("<Comment/>", "<Comment>create then push</Comment>"), encoding="utf-8-sig"
+        )
+
+    def assert_edit_applied(self) -> None:
+        self.edit_configuration_comment()
+        loaded = self.client.run("push", {"sourceSet": "main"})
+        self.assert_ok("push after an edit", loaded)
+        self.assertIn(main_step(loaded)["mode"], ("partial", "full"), outcome(loaded))
+        content = loaded["structuredContent"]
+        self.assertIs(content["data"]["appliesDatabaseConfiguration"], True, outcome(loaded))
+        self.assertTrue(
+            any(entry.get("infobase") and entry.get("sourceSet") == "main" for entry in content["changed"]),
+            outcome(loaded),
+        )
+
+
+class InfobaseCreateThenPush(InfobaseProject):
     def test_check_reads_the_selected_origin_without_changing_workspace_files(self) -> None:
         def workspace_files() -> dict[Path, str]:
             return {
@@ -273,14 +323,6 @@ class InfobaseCreateThenPush(unittest.TestCase):
             self.assertEqual(rejected["data"]["runnerCode"], "credentials_rejected")
             self.assertEqual(workspace_files(), bound)
 
-    def edit_configuration_comment(self) -> None:
-        configuration = self.workspace / "src" / "Configuration.xml"
-        text = configuration.read_text(encoding="utf-8-sig")
-        self.assertEqual(text.count("<Comment/>"), 1)
-        configuration.write_text(
-            text.replace("<Comment/>", "<Comment>create then push</Comment>"), encoding="utf-8-sig"
-        )
-
     def test_a_created_infobase_takes_a_push_without_force(self) -> None:
         created = self.client.run("infobase.create", {})
         self.assert_ok("infobase.create", created)
@@ -292,16 +334,7 @@ class InfobaseCreateThenPush(unittest.TestCase):
         self.assert_ok("push after create", unchanged)
         self.assertEqual(main_step(unchanged).get("mode"), "skipped", outcome(unchanged))
 
-        self.edit_configuration_comment()
-
-        loaded = self.client.run("push", {"sourceSet": "main"})
-        self.assert_ok("push after an edit", loaded)
-        self.assertNotEqual(main_step(loaded).get("mode"), "skipped", outcome(loaded))
-        changed = loaded["structuredContent"].get("changed") or []
-        self.assertTrue(
-            any(entry.get("infobase") and entry.get("sourceSet") == "main" for entry in changed),
-            outcome(loaded),
-        )
+        self.assert_edit_applied()
 
     def test_reconnected_client_reads_the_same_push_result(self) -> None:
         # rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
