@@ -2596,13 +2596,14 @@ class CommandBuilderTests(unittest.TestCase):
         commands = verifier.build_checkpoint_round_commands(
             ibcmd, "configuration", round_root, source, export
         )
+        ib = round_root / "ib"
         options = [
-            "--db-path=/evidence/case/round1/ib/db",
-            "--data=/evidence/case/round1/ib/data",
-            "--temp=/evidence/case/round1/ib/temp",
-            "--users-data=/evidence/case/round1/ib/users",
-            "--session-data=/evidence/case/round1/ib/session",
-            "--log-data=/evidence/case/round1/ib/log",
+            f"--db-path={ib / 'db'}",
+            f"--data={ib / 'data'}",
+            f"--temp={ib / 'temp'}",
+            f"--users-data={ib / 'users'}",
+            f"--session-data={ib / 'session'}",
+            f"--log-data={ib / 'log'}",
         ]
         self.assertEqual(
             commands,
@@ -2614,7 +2615,7 @@ class CommandBuilderTests(unittest.TestCase):
                         "infobase",
                         "create",
                         *options,
-                        "--import=/corpus/case/src",
+                        f"--import={source}",
                         "--apply",
                         "--force",
                     ],
@@ -2649,7 +2650,7 @@ class CommandBuilderTests(unittest.TestCase):
             "extension-apply",
             "extension-export",
         ])
-        self.assertEqual(commands[0]["argv"][-3:], ["--import=/corpus/base", "--apply", "--force"])
+        self.assertEqual(commands[0]["argv"][-3:], [f"--import={base}", "--apply", "--force"])
         self.assertEqual(
             commands[1]["argv"][-4:],
             [
@@ -2661,7 +2662,7 @@ class CommandBuilderTests(unittest.TestCase):
         )
         self.assertEqual(
             commands[2]["argv"][-3:],
-            ["import", "--extension=CorpusExtension", "/corpus/ext"],
+            ["import", "--extension=CorpusExtension", str(source)],
         )
         self.assertEqual(commands[3]["argv"][-3:], ["check", "--extension=CorpusExtension", "--force"])
         self.assertEqual(commands[4]["argv"][-3:], ["apply", "--extension=CorpusExtension", "--force"])
@@ -2675,8 +2676,10 @@ class CommandBuilderTests(unittest.TestCase):
         for kind in ("epf", "erf"):
             with self.subTest(kind=kind):
                 root = Path(f"/evidence/{kind}/round1")
+                source = Path(f"/corpus/{kind}")
+                output = root / "export"
                 commands = verifier.build_checkpoint_round_commands(
-                    Path("/ibcmd"), kind, root, Path(f"/corpus/{kind}"), root / "export"
+                    Path("/ibcmd"), kind, root, source, output
                 )
                 artifact = root / f"artifact.{kind}"
                 self.assertEqual(
@@ -2686,11 +2689,11 @@ class CommandBuilderTests(unittest.TestCase):
                 self.assertEqual(commands[0]["argv"][1:3], ["infobase", "create"])
                 self.assertEqual(
                     commands[1]["argv"][-3:],
-                    ["import", f"--out={artifact}", f"/corpus/{kind}"],
+                    ["import", f"--out={artifact}", str(source)],
                 )
                 self.assertEqual(
                     commands[2]["argv"][-3:],
-                    ["export", f"--file={artifact}", f"{root}/export"],
+                    ["export", f"--file={artifact}", str(output)],
                 )
                 self.assertFalse(
                     any("password" in argument.lower() for command in commands for argument in command["argv"])
