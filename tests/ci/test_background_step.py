@@ -20,9 +20,21 @@ class BackgroundStepTests(unittest.TestCase):
         self.state = Path(temporary.name) / "state"
         self.cwd = Path(temporary.name)
 
-    def run_and_wait(self, name, script):
-        with redirect_stdout(io.StringIO()):
+    def start_tracked(self, name, script):
+        popen = background.subprocess.Popen
+
+        def launch(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            # После публикации .exit Bash ещё может держать каталог. Очистки
+            # идут в обратном порядке, поэтому сначала дожидаемся оболочки.
+            self.addCleanup(process.wait, timeout=30)
+            return process
+
+        with redirect_stdout(io.StringIO()), patch.object(background.subprocess, "Popen", launch):
             background.start(name, ["bash", "-c", script], state=self.state, cwd=self.cwd)
+
+    def run_and_wait(self, name, script):
+        self.start_tracked(name, script)
         stdout = io.StringIO()
         with redirect_stdout(stdout):
             code = background.wait(name, state=self.state, timeout=30, interval=0.05)
@@ -35,8 +47,7 @@ class BackgroundStepTests(unittest.TestCase):
         self.assertIn("warning", output)
 
     def test_start_returns_before_the_command_finishes(self):
-        with redirect_stdout(io.StringIO()):
-            background.start("slow", ["bash", "-c", "sleep 2; exit 3"], state=self.state, cwd=self.cwd)
+        self.start_tracked("slow", "sleep 2; exit 3")
         self.assertFalse(background.paths("slow", self.state)[2].exists())
         with redirect_stdout(io.StringIO()):
             self.assertEqual(background.wait("slow", state=self.state, timeout=30, interval=0.05), 3)
