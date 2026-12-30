@@ -1302,35 +1302,49 @@ class Issue76RoundTripTests(unittest.TestCase):
         )
 
     def test_automatic_evidence_cleanup_reports_parent_configuration_absent(self):
-        verifier = load_verifier()
         with isolated_evidence_inputs() as root:
-            inputs = write_gate_inputs(root)
-            expected_parent = Path(tempfile.gettempdir())
-            evidence_roots = []
+            self.check_automatic_evidence_cleanup(root)
 
-            def session_factory(_command, _environment, _timeout, *, cwd):
-                evidence_roots.append(Path(cwd).parent)
-                return ScriptedSession(cwd)
+    def test_automatic_evidence_cleanup_detects_a_directory_left_after_reported_success(self):
+        with isolated_evidence_inputs() as root:
+            temporary = mock.Mock()
+            temporary.name = tempfile.mkdtemp()
+            with mock.patch.object(tempfile, "TemporaryDirectory", return_value=temporary):
+                with self.assertRaisesRegex(self.failureException, "evidence directory still exists"):
+                    self.check_automatic_evidence_cleanup(root)
 
-            exit_code, report = verifier._execute_gate_legacy_for_test(
-                **inputs,
-                evidence_dir=None,
-                session_factory=session_factory,
-            )
-            persisted = json.loads(
-                inputs["report_path"].read_text(encoding="utf-8")
-            )
+            temporary.cleanup.assert_called_once_with()
+            workspace = Path(temporary.name) / "workspace"
+            self.assertTrue((workspace / PARENT_CONFIGURATION_RELATIVE_PATH).is_file())
 
+    def check_automatic_evidence_cleanup(self, root):
+        verifier = load_verifier()
+        inputs = write_gate_inputs(root)
+        expected_parent = Path(tempfile.gettempdir())
+        evidence_roots = []
+
+        def session_factory(_command, _environment, _timeout, *, cwd):
+            evidence_roots.append(Path(cwd).parent)
+            return ScriptedSession(cwd)
+
+        exit_code, report = verifier._execute_gate_legacy_for_test(
+            **inputs,
+            evidence_dir=None,
+            session_factory=session_factory,
+        )
         self.assertEqual(exit_code, 0, report)
         self.assertEqual(len(evidence_roots), 1)
         self.assertEqual(evidence_roots[0].parent, expected_parent)
-        self.assertFalse(evidence_roots[0].exists())
+        persisted = json.loads(inputs["report_path"].read_text(encoding="utf-8"))
         self.assertIs(persisted["evidence"]["retained"], False)
         self.assertIs(persisted["evidence"]["cleanupSucceeded"], True)
         self.assertIs(
             persisted["evidence"]["containsProprietaryParentConfiguration"],
             False,
         )
+        self.assertTrue(expected_parent.is_dir())
+        with self.assertRaises(FileNotFoundError, msg="evidence directory still exists"):
+            evidence_roots[0].lstat()
 
     def test_session_factory_failure_does_not_claim_private_binary_execution(self):
         verifier = load_verifier()
