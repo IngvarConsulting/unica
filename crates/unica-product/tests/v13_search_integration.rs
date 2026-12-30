@@ -1976,6 +1976,102 @@ fn names_search_pages_all_ranked_matches_and_rejects_changed_answers() {
     mcp.finish();
 }
 
+/// Guesses at a mistyped name whose addresses do not fit one page together:
+/// the page keeps whole ones, the count of all and no continuation. The dot in
+/// the name of the source set does not put a column before its namesake catalog.
+/// rule: INV.WIRE.READ-PAGE-BUDGET
+/// rule: INV.WIRE.SEARCH-CORPUS
+#[test]
+fn nearest_names_on_long_addresses_stay_on_one_page() {
+    const PAGE_BYTES: usize = 64 * 1024;
+    let root = tempfile::tempdir().expect("long names workspace");
+    let workspace = root.path();
+    std::fs::create_dir_all(workspace.join("Catalogs")).expect("catalog collection");
+    std::fs::write(
+        workspace.join("v8project.yaml"),
+        "format: DESIGNER\nsource-set:\n  - name: a.b\n    type: CONFIGURATION\n    path: .\n",
+    )
+    .expect("workspace manifest");
+    std::fs::write(
+        workspace.join("Configuration.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration><Properties><Name>Root</Name></Properties><ChildObjects><Catalog>Goods</Catalog><Catalog>Items</Catalog></ChildObjects></Configuration></MetaDataObject>"#,
+    )
+    .expect("configuration descriptor");
+    let sections = (0..12)
+        .map(|index| format!("Section{index:02}{}", "x".repeat(9_000)))
+        .collect::<Vec<_>>();
+    let children = sections
+        .iter()
+        .map(|name| format!("<TabularSection><Properties><Name>{name}</Name></Properties><ChildObjects><Attribute><Properties><Name>Items</Name></Properties></Attribute></ChildObjects></TabularSection>"))
+        .collect::<String>();
+    for (name, children) in [("Goods", children.as_str()), ("Items", "")] {
+        std::fs::write(
+            workspace.join(format!("Catalogs/{name}.xml")),
+            format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog><Properties><Name>{name}</Name></Properties><ChildObjects>{children}</ChildObjects></Catalog></MetaDataObject>"#),
+        )
+        .expect("catalog descriptor");
+    }
+    let ranked = std::iter::once("a.b:Catalog.Items".to_owned())
+        .chain(
+            sections
+                .iter()
+                .map(|name| format!("a.b:Catalog.Goods.TabularSection.{name}.Attribute.Items")),
+        )
+        .collect::<Vec<_>>();
+
+    let mut mcp = McpProcess::start(workspace);
+    let initialized = mcp.exchange(json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                   "clientInfo": {"name": "v13-long-names", "version": "1"}}
+    }));
+    assert_eq!(initialized["result"]["serverInfo"]["name"], "unica");
+    mcp.notify(json!({
+        "jsonrpc": "2.0", "method": "notifications/initialized", "params": {}
+    }));
+    let mut search = |id: u64, query: &str, limit: usize| {
+        let page = mcp.completed_tool_call(call_tool(
+            id,
+            "unica.search",
+            json!({"query": query, "corpus": "names", "limit": limit}),
+        ));
+        assert_eq!(page["ok"], true, "{:#}", page["diagnostics"]);
+        assert!(serde_json::to_vec(&page).unwrap().len() <= PAGE_BYTES);
+        let shown = page["data"]["matches"]
+            .as_array()
+            .expect("name matches")
+            .iter()
+            .map(|item| item["at"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        (page, shown)
+    };
+
+    for (id, limit) in [(2, 17), (3, 3)] {
+        let (page, shown) = search(id, "Itmes", limit);
+        assert_eq!(page["data"]["approximate"], true);
+        assert!(shown == ranked[..shown.len()], "{} shown", shown.len());
+        if limit == 3 {
+            assert_eq!(shown.len(), 3);
+        } else {
+            // The page is full: the next name would not fit.
+            let next = ranked[shown.len()].len();
+            assert!(serde_json::to_vec(&page).unwrap().len() + next > PAGE_BYTES);
+            assert!(shown.len() < 10, "{} shown", shown.len());
+        }
+        assert_eq!(page["data"]["totals"]["matches"], ranked.len());
+        assert_eq!(page["page"]["stoppedBy"], "complete");
+        assert!(page["cursor"].is_null());
+    }
+
+    // The same names found exactly still have the next page.
+    let (page, shown) = search(4, "Items", 17);
+    assert_eq!(page["data"]["approximate"], false);
+    assert!(shown.len() < ranked.len());
+    assert_eq!(page["page"]["stoppedBy"], "bytes");
+    assert!(page["cursor"].is_string());
+    mcp.finish();
+}
+
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).expect("create fixture copy directory");
     for entry in std::fs::read_dir(from).expect("list fixture directory") {

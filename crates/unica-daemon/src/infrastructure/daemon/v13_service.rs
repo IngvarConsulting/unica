@@ -1168,7 +1168,7 @@ fn search_page_probe_bytes(
         summary,
         extra_data,
         revision,
-        &SearchCursorStore::token_probe(),
+        Some(&SearchCursorStore::token_probe()),
     )
 }
 
@@ -1178,14 +1178,14 @@ fn search_page_probe_bytes_with(
     summary: &str,
     extra_data: &Map<String, Value>,
     revision: Option<&str>,
-    cursor_probe: &str,
+    cursor_probe: Option<&str>,
 ) -> usize {
     let mut probe = DomainResult::success(summary.to_owned());
     probe.data = Some(search_page_data(mode, matches, extra_data));
     // "complete" is the longest terminal reason; a cursor also reserves
     // space even when this turns out to be the final page.
     probe.page = Some(json!({"stoppedBy": "complete"}));
-    probe.cursor = Some(cursor_probe.to_owned());
+    probe.cursor = cursor_probe.map(str::to_owned);
     probe.rev = revision.map(str::to_owned);
     serde_json::to_vec(&probe).map_or(usize::MAX, |value| value.len())
 }

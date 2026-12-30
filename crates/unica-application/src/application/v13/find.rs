@@ -240,8 +240,10 @@ impl FindDocument {
     }
 
     /// Whether the address names a part of an object, such as its attribute.
+    /// The name of a source set may have dots of its own.
     fn is_nested(&self) -> bool {
-        self.at.matches('.').count() > 1
+        let path = self.at.split_once(':').map_or(&*self.at, |(_, path)| path);
+        path.matches('.').count() > 1
     }
 
     pub fn set_path_alias(&mut self, path: Option<FindPathAlias>) {
@@ -1161,28 +1163,19 @@ mod tests {
     /// rule: INV.WIRE.SEARCH-CORPUS
     #[test]
     fn nearest_names_stay_within_a_third_of_each_name_and_put_objects_first() {
-        let named = |at: &str| {
-            let name = at.rsplit('.').next().unwrap();
-            let facts = vec![FindFact::new(FindFactKind::Name, name)];
-            FindDocument::new(at, "Catalog", name, facts)
-        };
-        let index = FindIndex::new(
-            [
-                "main:Catalog.Goods",
-                "main:Catalog.Goods.Attribute.Items",
-                "main:Catalog.Goods.Attribute.Prices",
-                "main:Catalog.Items",
-                "main:Catalog.Items.Form.ListForm",
-                "main:Catalog.Kit",
-                "main:Catalog.Price",
-                "main:Catalog.Prices.Form.ListForm",
-                "main:Catalog.Отчет.Form.Main",
-                "main:Document.Items",
-                "main:Report.ReconciliationOfMutualSettlements",
-            ]
-            .map(named)
-            .into(),
-        );
+        const NAMES: [&str; 11] = [
+            "main:Catalog.Goods",
+            "main:Catalog.Goods.Attribute.Items",
+            "main:Catalog.Goods.Attribute.Prices",
+            "main:Catalog.Items",
+            "main:Catalog.Items.Form.ListForm",
+            "main:Catalog.Kit",
+            "main:Catalog.Price",
+            "main:Catalog.Prices.Form.ListForm",
+            "main:Catalog.Отчет.Form.Main",
+            "main:Document.Items",
+            "main:Report.ReconciliationOfMutualSettlements",
+        ];
         const CASES: [(&str, &[&str]); 17] = [
             // Two swapped letters are one edit, the whole budget of five.
             (
@@ -1233,18 +1226,32 @@ mod tests {
                 &["main:Report.ReconciliationOfMutualSettlements"],
             ),
         ];
-        for (query, expected) in CASES {
-            let found = index.find(FindRequest::new(query).unwrap());
-            assert_eq!(
-                found
-                    .candidates()
-                    .iter()
-                    .map(|found| found.at())
-                    .collect::<Vec<_>>(),
-                expected,
-                "{query}"
+        // The answer does not depend on how the source set is named.
+        for (source_set, mistyped) in [("main:", "mian:"), ("a.b:", "ab:")] {
+            let renamed = |text: &str| text.replace("main:", source_set);
+            let index = FindIndex::new(
+                NAMES
+                    .map(|at| {
+                        let name = at.rsplit('.').next().unwrap();
+                        let facts = vec![FindFact::new(FindFactKind::Name, name)];
+                        FindDocument::new(renamed(at), "Catalog", name, facts)
+                    })
+                    .into(),
             );
-            assert_eq!(found.is_nearest(), !expected.is_empty(), "{query}");
+            for (query, expected) in CASES {
+                let query = renamed(query).replace("mian:", mistyped);
+                let found = index.find(FindRequest::new(&query).unwrap());
+                assert_eq!(
+                    found
+                        .candidates()
+                        .iter()
+                        .map(|found| found.at())
+                        .collect::<Vec<_>>(),
+                    expected.iter().map(|at| renamed(at)).collect::<Vec<_>>(),
+                    "{query}"
+                );
+                assert_eq!(found.is_nearest(), !expected.is_empty(), "{query}");
+            }
         }
     }
 }

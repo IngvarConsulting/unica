@@ -592,7 +592,7 @@ impl CanonicalV13ReadService {
         self.search_page_keyed(
             matches,
             None,
-            &SearchCursorStore::token_probe(),
+            Some(&SearchCursorStore::token_probe()),
             cursor,
             binding,
             summary,
@@ -602,13 +602,14 @@ impl CanonicalV13ReadService {
 
     /// One search page. With `keys`, the rank of each match, the next
     /// continuation resumes after the last match shown instead of at an
-    /// offset into an answer held whole.
+    /// offset into an answer held whole. Without `cursor_probe` the answer is
+    /// this page alone: matches it has no room for are left out.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn search_page_keyed(
         &self,
         matches: Vec<Value>,
         keys: Option<&[SearchAfter]>,
-        cursor_probe: &str,
+        cursor_probe: Option<&str>,
         cursor: Option<(&str, StoredSearchCursor)>,
         binding: SearchCursorBinding,
         summary: String,
@@ -666,8 +667,9 @@ impl CanonicalV13ReadService {
             page_matches.push(item.clone());
         }
         let consumed = page_matches.len();
-        let more =
-            matches.len() > consumed || (binding.mode == "names.contains" && consumed == limit);
+        let more = cursor_probe.is_some()
+            && (matches.len() > consumed
+                || (binding.mode == "names.contains" && consumed == limit));
         let stopped_by = if !more {
             "complete"
         } else if byte_stop {
@@ -1152,7 +1154,7 @@ impl CanonicalV13ReadService {
             return self.search_page_keyed(
                 matches,
                 Some(&keys),
-                &probe,
+                Some(&probe),
                 cursor,
                 binding,
                 "name search".into(),
@@ -1246,10 +1248,18 @@ impl CanonicalV13ReadService {
             extra_data.insert("totals".to_owned(), json!({"matches": found.matched}));
         }
         // A name continuation is keyed by the rank of its last item; the
-        // probe reserves a key as long as the longest address.
-        let cursor_probe = SearchCursorStore::keyed_token_probe(found.largest_address_bytes.max(1));
-        let empty_page_bytes =
-            search_page_probe_bytes_with("names", &[], &summary, &extra_data, None, &cursor_probe);
+        // probe reserves a key as long as the longest address. Guesses have
+        // no continuation.
+        let cursor_probe = (!found.nearest)
+            .then(|| SearchCursorStore::keyed_token_probe(found.largest_address_bytes.max(1)));
+        let empty_page_bytes = search_page_probe_bytes_with(
+            "names",
+            &[],
+            &summary,
+            &extra_data,
+            None,
+            cursor_probe.as_deref(),
+        );
         if empty_page_bytes > unica_execution_contract::result_size::MAX_CANONICAL_RESULT_BYTES {
             return error_result(
                 None,
@@ -1308,7 +1318,7 @@ impl CanonicalV13ReadService {
         let result = self.search_page_keyed(
             matches,
             Some(&keys),
-            &cursor_probe,
+            cursor_probe.as_deref(),
             cursor,
             binding,
             summary,
