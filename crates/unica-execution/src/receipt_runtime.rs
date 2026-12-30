@@ -8,6 +8,7 @@ mod joining;
 pub mod ports;
 pub mod response;
 mod retirement_facts;
+mod waiters;
 use crate::invocation::TASK_RECONCILIATION_BUDGET;
 use crate::invocation_store::EpochMillisClock;
 use crate::invocation_store_v5::{
@@ -250,6 +251,7 @@ pub struct V5ReceiptRuntime<H: InvocationHost> {
     /// worker runs: such a Task is ended by its attempt, not
     /// by a cancel that names it (#1399).
     live_attempts: V5LiveAttempts,
+    task_waiters: waiters::TaskWaiters,
 }
 
 /// The Task ids of the attempts this process is running.
@@ -2867,6 +2869,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             receipt_handles: ReceiptHandles::default(),
             submit_fences: SubmitFences::default(),
             live_attempts: V5LiveAttempts::default(),
+            task_waiters: waiters::TaskWaiters::default(),
         };
         if config.reconcile_startup {
             let bound_handoffs =
@@ -3451,6 +3454,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         )?;
         self.hooks
             .terminal_bound_task(&terminal_record, &terminal_link);
+        self.task_waiters.completed(terminal_record.task_id);
         self.hooks.event(
             V5ReceiptRuntimeEventKind::TaskTerminalBoundCommitted,
             epoch_ms,
@@ -3563,12 +3567,18 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
     /// Fail-stop delivers its closed answer and nothing more: every attempt
     /// still running is asked to stop, whichever call latched it.
     pub fn cancel_active_attempts_after_fail_stop(&self) {
+        self.task_waiters.fail_stop();
         self.active_task_cancellations.cancel_all();
+    }
+
+    fn latch_external_fail_stop(&self) {
+        self.external_store_fail_stop.store(true, Ordering::Release);
+        self.task_waiters.fail_stop();
     }
 
     fn project_task_failure(&self, failure: V5TaskProjectionFailure) -> ReceiptLedgerError {
         if failure.fail_stop {
-            self.external_store_fail_stop.store(true, Ordering::Release);
+            self.latch_external_fail_stop();
         }
         failure.error
     }
@@ -3614,6 +3624,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                 .ok_or(ReceiptLedgerError::ReceiptNotFound)?,
             None => self.joins.cancel_holder(task_id, epoch_ms),
         };
+        self.task_waiters.released(task_id);
         if holder_context
             .as_ref()
             .is_some_and(|read| read.leader != task_id)
@@ -3740,6 +3751,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                                 self.active_task_cancellations.cancel(reserved_task_id);
                                 self.hooks.receipt_backed_terminal(&committed)?;
                                 self.hooks.release_pre_actor_pauses();
+                                self.task_waiters.completed(reserved_task_id);
                                 self.hooks.event(
                                     V5ReceiptRuntimeEventKind::ReceiptTerminalCommitted,
                                     epoch_ms,
@@ -3981,7 +3993,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     }
                 })
                 .map_err(|_| {
-                    self.external_store_fail_stop.store(true, Ordering::Release);
+                    self.latch_external_fail_stop();
                     ReceiptLedgerError::StoreUnavailable
                 })?
         };
@@ -4267,7 +4279,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             .receipt_ledger
             .recover(reservation.key().clone(), deadline)
         else {
-            self.external_store_fail_stop.store(true, Ordering::Release);
+            self.latch_external_fail_stop();
             self.hooks.restart_requested();
             return;
         };
@@ -4286,14 +4298,14 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     )
                 });
                 if published.is_err() {
-                    self.external_store_fail_stop.store(true, Ordering::Release);
+                    self.latch_external_fail_stop();
                     self.hooks.restart_requested();
                 }
             }
             ReceiptState::TaskPromisedActorBound(_)
             | ReceiptState::TaskHandoffActorBound(_)
             | ReceiptState::TaskReceiptOwnedActorBound(_) => {
-                self.external_store_fail_stop.store(true, Ordering::Release);
+                self.latch_external_fail_stop();
                 self.hooks.restart_requested();
             }
             _ => {}
@@ -4826,7 +4838,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     runtime.run_inline_worker(actor_bound, slot, cancellation, invocation_id)
                 })
                 .map_err(|_| {
-                    self.external_store_fail_stop.store(true, Ordering::Release);
+                    self.latch_external_fail_stop();
                     ReceiptLedgerError::StoreUnavailable
                 })?
         };
@@ -5122,7 +5134,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             )
             .map(|_| ());
         if publication.is_err() {
-            self.external_store_fail_stop.store(true, Ordering::Release);
+            self.latch_external_fail_stop();
         }
         drop(guard);
     }
@@ -5444,6 +5456,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                 V5ReceiptRuntimeEventKind::TaskStoreTerminalReadback,
                 epoch_ms,
             );
+            self.task_waiters.completed(terminal_record.task_id);
             self.hooks.event(
                 V5ReceiptRuntimeEventKind::TaskTerminalBoundCommitted,
                 epoch_ms,
@@ -5638,14 +5651,12 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     )
                     .map(|_| ());
                 if publication.is_err() {
-                    runtime
-                        .external_store_fail_stop
-                        .store(true, Ordering::Release);
+                    runtime.latch_external_fail_stop();
                 }
                 drop(cancellation_guard);
             })
             .map_err(|_| {
-                self.external_store_fail_stop.store(true, Ordering::Release);
+                self.latch_external_fail_stop();
                 ReceiptLedgerError::StoreUnavailable
             })?;
         let finished = {
@@ -5788,6 +5799,8 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             terminal,
             deadline,
         )?;
+        self.task_waiters
+            .completed(reservation.key().reserved_task_id());
         self.hooks.event(
             V5ReceiptRuntimeEventKind::ReceiptTerminalCommitted,
             epoch_ms,
@@ -5830,6 +5843,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             V5ReceiptRuntimeEventKind::TaskStoreTerminalReadback,
             epoch_ms,
         );
+        self.task_waiters.completed(terminal_record.task_id);
         self.hooks.event(
             V5ReceiptRuntimeEventKind::TaskTerminalBoundCommitted,
             epoch_ms,
@@ -6004,6 +6018,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                 &terminal_link,
             )?;
         }
+        self.task_waiters.completed(terminal_record.task_id);
         self.hooks.event(
             V5ReceiptRuntimeEventKind::TaskTerminalBoundCommitted,
             epoch_ms,
@@ -6032,7 +6047,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         let reply = self.publish_pre_actor_terminal(reservation, epoch_ms, terminal, deadline);
         if fail_stop {
             self.hooks.restart_requested();
-            self.external_store_fail_stop.store(true, Ordering::Release);
+            self.latch_external_fail_stop();
         }
         match (fail_stop, reply) {
             (true, Ok(ReceiptReply::Prepared(frame))) => Ok(ReceiptReply::PreparedFailStop(frame)),
@@ -6103,6 +6118,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     deadline,
                 )?;
                 self.hooks.receipt_backed_terminal(&receipt)?;
+                self.task_waiters.completed(task_id);
                 self.hooks.event(
                     V5ReceiptRuntimeEventKind::ReceiptTerminalCommitted,
                     epoch_ms,
@@ -6144,6 +6160,8 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     intent.terminal().clone(),
                     deadline,
                 )?;
+                self.task_waiters
+                    .completed(intent.reservation().key().reserved_task_id());
                 self.hooks.event(
                     V5ReceiptRuntimeEventKind::ReceiptTerminalCommitted,
                     epoch_ms,
@@ -6719,14 +6737,23 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             .checked_add(Duration::from_millis(wait_ms))
             .unwrap_or(deadline)
             .min(deadline);
-        loop {
-            let snapshot = self.resolve_task(task_id, deadline)?;
-            if task_snapshot_is_terminal(&snapshot) || Instant::now() >= wait_deadline {
-                return Ok(snapshot);
-            }
-            let remaining = wait_deadline.saturating_duration_since(Instant::now());
-            thread::sleep(remaining.min(Duration::from_millis(10)));
-        }
+        self.task_waiters.wait(
+            task_id,
+            wait_deadline,
+            || {
+                self.joins
+                    .capture_reply(task_id)
+                    .read()
+                    .map_or(task_id, |read| read.leader)
+            },
+            || {
+                if self.restart_required() {
+                    return Err(ReceiptLedgerError::StoreUnavailable);
+                }
+                self.resolve_task(task_id, deadline)
+            },
+            task_snapshot_is_terminal,
+        )
     }
 
     /// Cancel one holder's interest. The work itself is cancelled only when
@@ -6757,6 +6784,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         deadline: Instant,
     ) -> Result<response::V5DaemonTaskSnapshot, ReceiptLedgerError> {
         let decision = self.joins.cancel_holder(task_id, self.epoch_ms());
+        self.task_waiters.released(task_id);
         self.cancel_task_with_decision(task_id, decision, deadline)
     }
 
@@ -6909,6 +6937,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                             V5ReceiptRuntimeEventKind::TaskStoreTerminalReadback,
                             self.epoch_ms(),
                         );
+                        self.task_waiters.completed(terminal_record.task_id);
                         self.hooks.event(
                             V5ReceiptRuntimeEventKind::TaskTerminalBoundCommitted,
                             self.epoch_ms(),
@@ -6968,6 +6997,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
             self.active_task_cancellations.cancel(task_id);
             self.hooks.receipt_backed_terminal(&committed)?;
             self.hooks.release_pre_actor_pauses();
+            self.task_waiters.completed(task_id);
             self.hooks.event(
                 V5ReceiptRuntimeEventKind::ReceiptTerminalCommitted,
                 self.epoch_ms(),
@@ -7152,6 +7182,8 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
                     receipt.terminal().clone(),
                     deadline,
                 )?;
+                self.task_waiters
+                    .completed(receipt.key().reserved_task_id());
                 self.hooks
                     .direct_publication(&publication, response_kind, origin, None);
                 Ok(ReceiptReply::Prepared(publication.into_parts().1))

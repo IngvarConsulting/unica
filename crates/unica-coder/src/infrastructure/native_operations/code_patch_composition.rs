@@ -99,6 +99,7 @@ pub(crate) fn plan_code_batch(
     authority: &dyn ApplySourceAuthority,
     operations: &[CodePlanOperation],
     first_index: usize,
+    control: Option<&unica_bsl::change_control::Prepared>,
 ) -> Result<CodeBatchEffects, ApplyPlanError> {
     if !authority.owns_staged_state(staged) {
         return Err(ApplyPlanError::new(
@@ -116,8 +117,8 @@ pub(crate) fn plan_code_batch(
             &mut support_warnings,
             &mut external_module,
             authority,
-            operation,
-            first_index + op_index,
+            (first_index + op_index, operation),
+            control,
         )?;
     }
     let final_changes = staged.planned_changes();
@@ -142,8 +143,8 @@ fn plan_one_code_operation(
     support_warnings: &mut Vec<CodeSupportWarning>,
     external_module: &mut Option<PathBuf>,
     authority: &dyn ApplySourceAuthority,
-    operation: &CodePlanOperation,
-    op_index: usize,
+    (op_index, operation): (usize, &CodePlanOperation),
+    control: Option<&unica_bsl::change_control::Prepared>,
 ) -> Result<(), ApplyPlanError> {
     let at = code_operation_at(operation);
     let module_at = code_projection(at).map_or_else(|| at.clone(), |(module, _)| module);
@@ -290,8 +291,12 @@ fn plan_one_code_operation(
             }
         }
     }
-    let postimage =
-        plan_code_postimage(before.as_deref().unwrap_or_default(), operation, op_index)?;
+    let postimage = plan_code_postimage_with_control(
+        before.as_deref().unwrap_or_default(),
+        operation,
+        op_index,
+        control,
+    )?;
     if let Some(identity) = &configuration_identity {
         stage_borrowed_module_state(staged, effects, authority, identity, &at_path)?;
     }
@@ -562,7 +567,7 @@ pub(crate) fn plan_code_batch_owned_for_test(
     ),
     ApplyPlanError,
 > {
-    let planned = plan_code_batch(&mut staged.proposal(), &authority, operations, 0)?;
+    let planned = plan_code_batch(&mut staged.proposal(), &authority, operations, 0, None)?;
     let mut effects = planned.effects;
     for warning in planned.support_warnings {
         warning.append_if_changed(&staged.planned_changes(), &mut effects);

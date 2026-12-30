@@ -40,7 +40,7 @@ use unica_workspace::read::read_root_relative_regular_file;
 // origin: 8a85591e3 (#693)
 // problem: неизвестно
 // on-reach: Ошибка «<name> must be a bounded regular file»: конфигурация проекта не читается.
-const PROJECT_CONFIG_MAX_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const PROJECT_CONFIG_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 #[cfg(test)]
 pub(super) mod test_control;
@@ -1029,6 +1029,7 @@ fn yaml_infobase_connection(
     root: &serde_yaml::Value,
     source: &str,
 ) -> Result<Option<String>, String> {
+    super::runner::check_agent_settings(root, source)?;
     let Some(mapping) = root.as_mapping() else {
         return Err(format!("{source} document root must be a mapping"));
     };

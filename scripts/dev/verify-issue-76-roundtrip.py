@@ -430,20 +430,51 @@ def _require_unlinked_directory_ancestors(path: Path, label: str) -> None:
             )
 
 
-def _hash_file(path: Path) -> str:
+def _tree_entry_stat(path: Path, label: str) -> os.stat_result:
+    # DirEntry.stat() can omit the file identity and link count on Windows.
+    try:
+        metadata = path.lstat()
+    except OSError as error:
+        raise SourceError(f"cannot inspect {label} {path}: {error}") from error
+    if stat.S_ISLNK(metadata.st_mode):
+        raise SourceError(f"{label} symlink is forbidden: {path}")
+    if stat.S_ISREG(metadata.st_mode) and metadata.st_nlink != 1:
+        raise SourceError(f"{label} hardlink alias is forbidden: {path}")
+    return metadata
+
+
+def _same_regular_file(path: Path, descriptor: int, expected: os.stat_result) -> bool:
+    """Both the open handle and the path must still identify the inspected file."""
+    return all(
+        stat.S_ISREG(current.st_mode)
+        and current.st_nlink == 1
+        and os.path.samestat(expected, current)
+        and expected.st_size == current.st_size
+        and expected.st_mtime_ns == current.st_mtime_ns
+        for current in (os.fstat(descriptor), path.lstat())
+    )
+
+
+def _hash_file(path: Path, *, expected: os.stat_result | None = None) -> str:
     digest = hashlib.sha256()
     try:
         with path.open("rb") as stream:
+            if expected is not None and not _same_regular_file(path, stream.fileno(), expected):
+                raise SourceError(f"source snapshot file changed before hashing: {path}")
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
+            if expected is not None and not _same_regular_file(path, stream.fileno(), expected):
+                raise SourceError(f"source snapshot file changed while hashing: {path}")
     except OSError as error:
         raise SourceError(f"cannot hash regular file {path}: {error}") from error
     return digest.hexdigest()
 
 
-def _copy_regular_file(source: Path, destination: Path) -> tuple[str, int]:
+def _copy_regular_file(
+    source: Path, destination: Path, *, expected: os.stat_result | None = None
+) -> tuple[str, int]:
     try:
-        before = source.lstat()
+        before = expected if expected is not None else source.lstat()
     except OSError as error:
         raise SourceError(f"cannot inspect input file {source}: {error}") from error
     if not stat.S_ISREG(before.st_mode):
@@ -453,22 +484,22 @@ def _copy_regular_file(source: Path, destination: Path) -> tuple[str, int]:
             f"input file has a hardlink alias and cannot be copied safely: {source}"
         )
     source_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    destination_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     mode = 0o700 if before.st_mode & stat.S_IXUSR else 0o600
     digest = hashlib.sha256()
     total = 0
     try:
         source_fd = os.open(source, source_flags)
         try:
-            opened = os.fstat(source_fd)
-            if (
-                not stat.S_ISREG(opened.st_mode)
-                or opened.st_dev != before.st_dev
-                or opened.st_ino != before.st_ino
-            ):
+            if not _same_regular_file(source, source_fd, before):
                 raise SourceError(f"input file changed before it could be copied: {source}")
-            destination_fd = os.open(destination, destination_flags, mode)
+            destination_fd = _open_private_file(destination, mode)
             try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    # Disable CRT newline and Ctrl-Z translation on this copy only.
+                    msvcrt.setmode(source_fd, os.O_BINARY)
+                    msvcrt.setmode(destination_fd, os.O_BINARY)
                 while True:
                     block = os.read(source_fd, 1024 * 1024)
                     if not block:
@@ -479,16 +510,9 @@ def _copy_regular_file(source: Path, destination: Path) -> tuple[str, int]:
                     while view:
                         written = os.write(destination_fd, view)
                         view = view[written:]
-                os.fchmod(destination_fd, mode)
             finally:
                 os.close(destination_fd)
-            after = os.fstat(source_fd)
-            if (
-                after.st_dev != before.st_dev
-                or after.st_ino != before.st_ino
-                or after.st_size != before.st_size
-                or after.st_mtime_ns != before.st_mtime_ns
-            ):
+            if not _same_regular_file(source, source_fd, before):
                 raise SourceError(f"input file changed while it was copied: {source}")
         finally:
             os.close(source_fd)
@@ -529,24 +553,24 @@ def _copy_regular_tree(source: Path, destination: Path) -> dict:
             destination_path = destination_dir / entry.name
             child_relative = relative / entry.name
             try:
-                if entry.is_symlink():
-                    raise SourceError(f"input symlink is forbidden: {source_path}")
-                metadata = entry.stat(follow_symlinks=False)
+                metadata = _tree_entry_stat(source_path, "input")
                 identity = (metadata.st_dev, metadata.st_ino)
                 if identity in identities:
                     raise SourceError(
                         f"input filesystem identity is exposed more than once: {source_path}"
                     )
                 identities.add(identity)
-                if entry.is_dir(follow_symlinks=False):
+                if stat.S_ISDIR(metadata.st_mode):
                     destination_path.mkdir(mode=0o700)
                     directory_count += 1
                     receipt_digest.update(
                         b"D\0" + child_relative.as_posix().encode("utf-8") + b"\0"
                     )
                     visit(source_path, destination_path, child_relative)
-                elif entry.is_file(follow_symlinks=False):
-                    file_sha256, size = _copy_regular_file(source_path, destination_path)
+                elif stat.S_ISREG(metadata.st_mode):
+                    file_sha256, size = _copy_regular_file(
+                        source_path, destination_path, expected=metadata
+                    )
                     file_count += 1
                     total_bytes += size
                     receipt_digest.update(
@@ -628,8 +652,48 @@ def _regular_file_stat_signature(path: Path) -> tuple[int, int, int, int, int, i
     )
 
 
+def _input_file_digest(path: Path, metadata: os.stat_result) -> bytes:
+    """Hash the inspected regular file without following a replacement."""
+
+    def check_file(current: os.stat_result) -> None:
+        if (
+            not stat.S_ISREG(current.st_mode)
+            or not os.path.samestat(expected, current)
+            or current.st_size != metadata.st_size
+            or current.st_mtime_ns != metadata.st_mtime_ns
+        ):
+            raise SourceError(f"input file changed while hashing: {path}")
+        if current.st_nlink != 1:
+            raise SourceError(f"input hardlink alias is forbidden: {path}")
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        # Windows DirEntry.stat() can omit the file identity and link count.
+        expected = metadata if metadata.st_ino else path.lstat()
+        check_file(expected)
+        fd = os.open(path, flags)
+        try:
+            check_file(os.fstat(fd))
+            check_file(path.lstat())
+            digest = hashlib.sha256()
+            total = 0
+            while block := os.read(fd, 1024 * 1024):
+                digest.update(block)
+                total += len(block)
+            check_file(os.fstat(fd))
+            check_file(path.lstat())
+            if total != metadata.st_size:
+                raise SourceError(f"input file changed while hashing: {path}")
+            return digest.digest()
+        finally:
+            os.close(fd)
+    except OSError as error:
+        raise SourceError(f"cannot hash input file {path}: {error}") from error
+
+
 def _stat_tree_digest(root: Path) -> str:
-    """Bind input identities and timestamps without reading all bytes again."""
+    """Bind input paths, identities, metadata and regular file contents."""
 
     digest = hashlib.sha256()
     identities: set[tuple[int, int]] = set()
@@ -664,19 +728,14 @@ def _stat_tree_digest(root: Path) -> str:
             raise SourceError(f"cannot enumerate input state {directory}: {error}") from error
         for entry in entries:
             path = Path(entry.path)
-            if entry.is_symlink():
-                raise SourceError(f"input symlink is forbidden: {path}")
-            try:
-                metadata = entry.stat(follow_symlinks=False)
-            except OSError as error:
-                raise SourceError(f"cannot inspect input state {path}: {error}") from error
+            metadata = _tree_entry_stat(path, "input")
             identity = (metadata.st_dev, metadata.st_ino)
             if identity in identities:
                 raise SourceError(f"input hardlink alias is forbidden: {path}")
             identities.add(identity)
             child = relative / entry.name
-            kind = b"D" if entry.is_dir(follow_symlinks=False) else b"F"
-            if kind == b"F" and not entry.is_file(follow_symlinks=False):
+            kind = b"D" if stat.S_ISDIR(metadata.st_mode) else b"F"
+            if kind == b"F" and not stat.S_ISREG(metadata.st_mode):
                 raise SourceError(f"special input entry is forbidden: {path}")
             record = (
                 kind
@@ -699,21 +758,115 @@ def _stat_tree_digest(root: Path) -> str:
             digest.update(record)
             if kind == b"D":
                 visit(path, child)
+            else:
+                digest.update(_input_file_digest(path, metadata))
 
     visit(root, Path())
     return digest.hexdigest()
 
 
-def _write_new_file(path: Path, payload: bytes, *, mode: int) -> None:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+def _require_windows_acl_support(kernel, handle) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    flags = wintypes.DWORD()
+    if not kernel.GetVolumeInformationByHandleW(
+        handle, None, 0, None, None, ctypes.byref(flags), None, 0
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not flags.value & 0x00000008:  # FILE_PERSISTENT_ACLS
+        raise SourceError("private files require a volume that enforces access control lists")
+
+
+def _open_private_windows_file(path: Path) -> int:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.DWORD),
+            ("descriptor", wintypes.LPVOID),
+            ("inherit", wintypes.BOOL),
+        ]
+
+    # Unlike os.open, open_osfhandle does not apply the CRT default implicitly.
+    mode = ctypes.c_int()
+    if ctypes.CDLL("ucrtbase")._get_fmode(ctypes.byref(mode)):
+        raise SourceError("cannot determine the default file translation mode")
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    descriptor = wintypes.LPVOID()
+    # Protect the new file from inherited grants. Only its owner, SYSTEM and admins
+    # get access, even when the evidence directory is shared.
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)", 1, ctypes.byref(descriptor), None
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
     try:
-        descriptor = os.open(path, flags, mode)
+        security = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+        create = kernel.CreateFileW
+        create.restype = wintypes.HANDLE
+        handle = create(
+            str(path),
+            0x40000000 | 0x00010000,  # GENERIC_WRITE | DELETE
+            0,
+            ctypes.byref(security),
+            1,  # CREATE_NEW
+            0x80,  # FILE_ATTRIBUTE_NORMAL
+            None,
+        )
+        if handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.LocalFree(descriptor)
+
+    native = wintypes.HANDLE(handle)
+    try:
+        _require_windows_acl_support(kernel, native)
+        return msvcrt.open_osfhandle(handle, os.O_NOINHERIT | mode.value)
+    except BaseException:
+        # FileDispositionInfo removes only this newly created file on close.
+        try:
+            delete = ctypes.c_ubyte(1)
+            if not kernel.SetFileInformationByHandle(native, 4, ctypes.byref(delete), 1):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            kernel.CloseHandle(native)
+        raise
+
+
+def _open_private_file(path: Path, mode: int) -> int:
+    if os.name == "nt":
+        try:
+            return _open_private_windows_file(path)
+        except (ImportError, AttributeError) as error:
+            raise SourceError("Windows private file access controls are unavailable") from error
+    if not hasattr(os, "fchmod"):
+        raise SourceError("private files require permissions on an open descriptor")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        os.fchmod(fd, mode)
+        if stat.S_IMODE(os.fstat(fd).st_mode) != mode:
+            raise SourceError("cannot enforce private file permissions")
+        return fd
+    except BaseException:
+        try:
+            if os.path.samestat(os.fstat(fd), path.lstat()):
+                path.unlink()
+        finally:
+            os.close(fd)
+        raise
+
+
+def _write_new_file(path: Path, payload: bytes, *, mode: int) -> None:
+    try:
+        descriptor = _open_private_file(path, mode)
         try:
             view = memoryview(payload)
             while view:
                 written = os.write(descriptor, view)
                 view = view[written:]
-            os.fchmod(descriptor, mode)
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
@@ -1037,20 +1190,15 @@ def _snapshot_tree(root: Path) -> dict:
             empty_directories.append(directory.relative_to(root).as_posix())
         for entry in entries:
             path = Path(entry.path)
-            if entry.is_symlink():
-                raise SourceError(f"source snapshot symlink is forbidden: {path}")
-            try:
-                metadata = entry.stat(follow_symlinks=False)
-            except OSError as error:
-                raise SourceError(f"cannot inspect source snapshot {path}: {error}") from error
+            metadata = _tree_entry_stat(path, "source snapshot")
             identity = (metadata.st_dev, metadata.st_ino)
             if identity in identities:
                 raise SourceError(f"source snapshot hardlink alias is forbidden: {path}")
             identities.add(identity)
-            if entry.is_dir(follow_symlinks=False):
+            if stat.S_ISDIR(metadata.st_mode):
                 visit(path)
-            elif entry.is_file(follow_symlinks=False):
-                files[path.relative_to(root).as_posix()] = _hash_file(path)
+            elif stat.S_ISREG(metadata.st_mode):
+                files[path.relative_to(root).as_posix()] = _hash_file(path, expected=metadata)
             else:
                 raise SourceError(f"source snapshot special entry is forbidden: {path}")
 

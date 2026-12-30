@@ -60,6 +60,22 @@ class GitEventClassificationTests(unittest.TestCase):
         self.git(repo, "commit", "-m", "fixture")
         return self.git(repo, "rev-parse", "HEAD")
 
+    def stage_symlink(self, repo: Path, path: Path, target: str) -> None:
+        path.unlink()
+        try:
+            path.symlink_to(target)
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            # Windows denied symlink creation. Git can check out the target as a plain file
+            # while the classifier still sees a symlink in the committed tree.
+            self.git(repo, "config", "core.symlinks", "false")
+            path.write_bytes(target.encode())
+            blob = self.git(repo, "hash-object", "-w", "--no-filters", "--", path.name)
+            self.git(repo, "update-index", "--cacheinfo", f"120000,{blob},{path.name}")
+        else:
+            self.git(repo, "add", "--", path.name)
+
     def queue(self, repo: Path, base: str, head: str):
         return self.module.classify_event(repo, "merge_group", "refs/heads/gh-readonly-queue/main/pr-1", head,
             {"merge_group": {"base_sha": base, "head_sha": head}})
@@ -180,25 +196,30 @@ class GitEventClassificationTests(unittest.TestCase):
                     readme.rename(repo / "CONTRIBUTING.md")
                 elif kind == "mode":
                     self.git(repo, "update-index", "--chmod=+x", "--", readme.name)
+                elif kind == "symlink":
+                    self.stage_symlink(repo, readme, "Cargo.toml")
                 else:
                     readme.unlink()
-                    if kind == "symlink":
-                        readme.symlink_to("Cargo.toml")
 
                 # Keep the staged mode when it differs from the working tree.
-                incoming = self.commit(repo, stage_all=kind != "mode")
-                if kind == "mode":
+                incoming = self.commit(repo, stage_all=kind not in ("mode", "symlink"))
+                if kind in ("mode", "symlink"):
                     base_entry = self.git(repo, "ls-tree", base, "--", readme.name)
                     head_entry = self.git(repo, "ls-tree", incoming, "--", readme.name)
                     base_mode, _, base_blob = base_entry.partition("\t")[0].split()
                     head_mode, _, head_blob = head_entry.partition("\t")[0].split()
-                    self.assertEqual(("100644", "100755"), (base_mode, head_mode))
-                    self.assertEqual(base_blob, head_blob)
+                    self.assertEqual(base_mode, "100644")
+                    if kind == "mode":
+                        self.assertEqual(head_mode, "100755")
+                        self.assertEqual(base_blob, head_blob)
+                    else:
+                        self.assertEqual(head_mode, "120000")
+                        target = subprocess.check_output(["git", "cat-file", "blob", head_blob], cwd=repo)
+                        self.assertEqual(target, b"Cargo.toml")
 
                 scope = self.queue(repo, base, incoming)
                 self.assert_full(scope)
-                if kind == "mode":
-                    self.assertEqual((base, incoming), (scope.base_sha, scope.head_sha))
+                self.assertEqual((base, incoming), (scope.base_sha, scope.head_sha))
 
                 # The index-only commit can leave the fixture worktree dirty.
                 self.git(repo, "checkout", "--force", "--detach", base)
@@ -207,8 +228,7 @@ class GitEventClassificationTests(unittest.TestCase):
                 event = {"pull_request": {"base": {"sha": base}, "head": {"sha": incoming}, "labels": []}}
                 scope = self.module.classify_event(repo, "pull_request", "refs/pull/1/merge", merged, event)
                 self.assert_full(scope)
-                if kind == "mode":
-                    self.assertEqual((base, merged), (scope.base_sha, scope.head_sha))
+                self.assertEqual((base, merged), (scope.base_sha, scope.head_sha))
 
     def test_bad_or_stale_queue_identity_falls_back_to_all_contours(self) -> None:
         repo, base = self.repository()

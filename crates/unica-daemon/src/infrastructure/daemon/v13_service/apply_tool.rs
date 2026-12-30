@@ -111,6 +111,46 @@ impl CanonicalV13ReadService {
             }
             return refusal;
         }
+        let guarded = request
+            .ops()
+            .iter()
+            .any(|op| op.name() == "code.replace" && op.args().contains_key("control"));
+        let manual = guarded
+            && matches!(request.at().segments(),[..,m,b] if b.kind()==NodeKind::Body && m.kind()!=NodeKind::Method)
+            && unica_address::module_routes::module_route(
+                &request.at().prefix(request.at().segments().len() - 1),
+            )
+            .is_some();
+        if guarded {
+            let op = &request.ops()[0];
+            let args = op.args();
+            let revision = |v: Option<&Value>| {
+                v.and_then(Value::as_str).is_some_and(|s| {
+                    s.len() == 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
+            };
+            let valid=args.get("control").and_then(Value::as_object).is_some_and(|c|{
+                if !revision(c.get("ifControlRev")) || !revision(args.get("ifRev")) {return false}
+                if manual {return c.len()==1;}
+                matches!(op.at().segments(),[..,m,b] if b.kind()==NodeKind::Body && m.kind()==NodeKind::Method && m.name().is_some())
+                    && c.keys().all(|k|matches!(k.as_str(),"from"|"ifBaseRev"|"ifControlRev"|"resolve"))
+                    && c.get("resolve").is_none_or(Value::is_boolean)
+                    && c.get("from").and_then(Value::as_str).is_some_and(|s|QualifiedAddress::parse(s).is_ok())
+                    && revision(c.get("ifBaseRev"))
+            });
+            if request.ops().len() != 1
+                || op.at() != request.at()
+                || !valid
+                || !args.get("text").is_some_and(Value::is_string)
+                || args
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "at" | "ifRev" | "control" | "text"))
+            {
+                return error_result(Some("ops[0].args.control".into()),RefusalCode::BadValue,"control requires one extension Body replacement with its matching revision fields");
+            }
+        }
         let creation = match request.source_creation() {
             Ok(creation) => creation,
             Err(error) => {
@@ -212,6 +252,126 @@ impl CanonicalV13ReadService {
                 )
             }),
         );
+        // Bind the public request above. Only the verified module postimage is
+        // sent through ordinary code planning, including support and ownership.
+        let mut controlled = None;
+        let mut internal = None;
+        if guarded {
+            let args = request.ops()[0].args();
+            let method = request.at().prefix(request.at().segments().len() - 1);
+            let Ok(view) = invocation.control_view(&method, &binding, &admission, cancellation)
+            else {
+                return error_result(
+                    Some(method.to_string()),
+                    RefusalCode::InvalidState,
+                    "control inputs unavailable",
+                );
+            };
+            let (proof, prepared) = if manual {
+                let text = args["text"].as_str().unwrap();
+                if text.starts_with('\u{feff}') || text.replace("\r\n", "").contains('\r') {
+                    return error_result(
+                        Some("ops[0].args.text".into()),
+                        RefusalCode::BadValue,
+                        "send the full Body without BOM and use LF or CRLF",
+                    );
+                }
+                let draft = crate::infrastructure::v13_read::module_relations::Draft {
+                    at: method.clone(),
+                    if_rev: args["ifRev"].as_str().unwrap(),
+                    text,
+                };
+                let doc = match self.control_document(
+                    &view,
+                    cancellation,
+                    &method,
+                    None,
+                    [(method.to_string(), draft)].into(),
+                ) {
+                    Ok(doc) => doc,
+                    Err(error)
+                        if error
+                            .diagnostics
+                            .first()
+                            .is_some_and(|d| d["code"] == "stale_revision") =>
+                    {
+                        return error_result(
+                            Some("ops[0].args.ifRev".into()),
+                            RefusalCode::Conflict,
+                            "the extension text changed",
+                        );
+                    }
+                    Err(error) => return *error,
+                };
+                if doc.rev != args["control"]["ifControlRev"] {
+                    return error_result(
+                        Some("ops[0].args.control.ifControlRev".into()),
+                        RefusalCode::StaleRevision,
+                        "control inputs changed, read module ChangeControl again",
+                    );
+                }
+                if doc.props["complete"] != true {
+                    if let Err(error) = unica_bsl::change_control::validate_module(text) {
+                        return apply_plan_error_result(&error);
+                    }
+                    return error_result(
+                        Some("ops[0].args.text".into()),
+                        RefusalCode::BadValue,
+                        "resolve the control problems before saving",
+                    );
+                }
+                let Some(binding) = doc.binding else {
+                    return error_result(
+                        Some("ops[0].args.control".into()),
+                        RefusalCode::InvalidState,
+                        "missing control binding",
+                    );
+                };
+                (
+                    binding,
+                    unica_bsl::change_control::Prepared {
+                        body: String::new(),
+                        text: String::new(),
+                        module: text.to_owned(),
+                    },
+                )
+            } else {
+                let proof = match self.control_snapshot(&view, cancellation, &method) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => return *error,
+                };
+                let prepared = match proof.prepare(args) {
+                    Ok(value) => value,
+                    Err(error) => return apply_plan_error_result(&error),
+                };
+                (proof.binding, prepared)
+            };
+            // Preserve bytes and line endings outside the method. A genuinely
+            // empty replacement has no BSL statements to send as a Method.Body.
+            let replacement = if prepared.body.is_empty() {
+                planning_arguments.insert("at".into(), json!(format!("{}.Body", proof.module())));
+                &prepared.module
+            } else {
+                &prepared.body
+            };
+            planning_arguments.insert(
+                "ops".into(),
+                json!([{"op":"code.replace","args":{"ifRev":args["ifRev"],"text":replacement}}]),
+            );
+            internal = Some(
+                match parse_apply_request(&planning_arguments, &source_sets) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        return error_result(
+                            Some(error.location().to_string()),
+                            error.code(),
+                            error.to_string(),
+                        )
+                    }
+                },
+            );
+            controlled = Some((proof, prepared));
+        }
         // Each refusal the person answered is lifted in the same plan; the
         // next one asks its own question, and the call keeps every answer.
         use crate::infrastructure::native_operations::apply_families as families;
@@ -295,7 +455,7 @@ impl CanonicalV13ReadService {
                 None
             };
             let planned = families::plan_hidden_v13_apply_with_person_choices(
-                &request,
+                internal.as_ref().unwrap_or(&request),
                 &binding,
                 &admission,
                 families::PersonChosenChanges {
@@ -313,6 +473,7 @@ impl CanonicalV13ReadService {
                 },
                 observe_removal_scan,
                 cache.as_deref(),
+                controlled.as_ref().map(|(_, prepared)| prepared),
             );
             let Err(error) = &planned else {
                 break planned;
@@ -369,7 +530,7 @@ impl CanonicalV13ReadService {
             }
             break planned;
         };
-        let (staged, mut effects) = match planned {
+        let (mut staged, mut effects) = match planned {
             Err(error)
                 if error.kind() == ApplyPlanErrorKind::ProviderUnavailable
                     && error.to_string().contains("not implemented") =>
@@ -426,6 +587,11 @@ impl CanonicalV13ReadService {
             }
             Ok(planned) => planned,
         };
+        if let Some((snapshot, prepared)) = &controlled {
+            if let Err(error) = snapshot.retain(&admission, &mut staged, prepared) {
+                return apply_plan_error_result(&error);
+            }
+        }
         let borrowing = effects.borrowing().to_vec();
         let plan_details = effects
             .details()
@@ -554,6 +720,10 @@ impl CanonicalV13ReadService {
         result.rev = Some(publication.rev().to_string());
         match invocation.save_prepared_apply(prepared, result.clone()) {
             Ok(token) => {
+                if let Some((_, prepared)) = controlled.filter(|_| !manual) {
+                    result.data.as_mut().expect("plan data")["control"] =
+                        json!({"body":prepared.body,"text":prepared.text});
+                }
                 result.data.as_mut().expect("apply plan data exists")["executionToken"] =
                     json!(token);
                 result

@@ -1,0 +1,12 @@
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+  <EventSubscription uuid="cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      xmlns:v8="http://v8.1c.ru/8.1/data/core"
+      xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config">
+    <Properties>
+      <Name>Audit</Name>
+      <Source><v8:Type>cfg:CatalogObject.Items</v8:Type></Source>
+      <Event>BeforeWrite</Event>
+      <Handler>CommonModule.Calc.Проверить</Handler>
+    </Properties>
+  </EventSubscription>
+</MetaDataObject>

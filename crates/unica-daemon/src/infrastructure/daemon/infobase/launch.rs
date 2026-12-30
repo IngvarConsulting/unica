@@ -12,15 +12,13 @@
 //! источник, — но не командная строка, не путь к бинарю и не строка
 //! соединения: у выгрузок то же правило (`INV.RUNTIME.V13-INFOBASE-EXPORTS`).
 
-use super::protocol::InvocationRequest;
-use super::v13_infobase_exports::{
+use super::super::protocol::InvocationRequest;
+use super::super::v13_infobase_exports::{
     closed_workspace_relative_path, digest_optional_workspace_file, digest_required_workspace_file,
-    missing_runner_rejection, note_config_warnings, resolve_bundled_runner,
-    runner_envelope_refusal, runner_rejection, runner_start_rejection, RunnerAbsence, CONFIG_NAME,
-    RUNNER_OUTPUT_LIMIT,
+    note_config_warnings, runner_envelope_refusal, runner_rejection, runner_start_rejection,
+    CONFIG_NAME, RUNNER_OUTPUT_LIMIT,
 };
 use crate::application::v13::tool_catalog::PINNED_RUNNER;
-use crate::infrastructure::workspace::discover_workspace;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -34,7 +32,7 @@ use unica_refusal::RefusalCode;
 use unica_source_contract::{debug_source::DebugServerUrl, workspace::WorkspaceContext};
 use unica_work_control::cancellation::{CancellationToken, CANCELLED_PREFIX};
 
-pub(super) const OPERATION: &str = "launch";
+pub(in super::super) const OPERATION: &str = "launch";
 /// Имя команды в конверте раннера: у `launch` оно не совпадает с именем
 /// операции словаря, в отличие от семейства `infobase`.
 const RUNNER_COMMAND: &str = "launch";
@@ -83,7 +81,6 @@ impl ClientMode {
 
 #[derive(Debug, Clone)]
 struct LaunchArguments {
-    after_push: Option<String>,
     mode: ClientMode,
     interactive_login: bool,
     debug_url: Option<String>,
@@ -99,21 +96,21 @@ struct LaunchArguments {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct PreparedClientRun {
+pub(in super::super) struct PreparedClientRun {
     arguments: LaunchArguments,
     dry_run: bool,
     context: WorkspaceContext,
 }
 
 #[derive(Debug)]
-pub(super) enum PreparedTerminalRun {
+pub(in super::super) enum PreparedTerminalRun {
     Client(PreparedClientRun),
-    Web(super::v13_web_run::PreparedWebRun),
-    DebugServer(super::v13_debug_server::PreparedDebugServer),
+    Web(super::super::v13_web_run::PreparedWebRun),
+    DebugServer(super::super::v13_debug_server::PreparedDebugServer),
 }
 
 impl PreparedTerminalRun {
-    pub(super) fn workspace_identity_hash(&self) -> SafeIdentityHash {
+    pub(in super::super) fn workspace_identity_hash(&self) -> SafeIdentityHash {
         match self {
             Self::Client(run) => run.workspace_identity_hash(),
             Self::Web(run) => run.workspace_identity_hash(),
@@ -121,7 +118,7 @@ impl PreparedTerminalRun {
         }
     }
 
-    pub(super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
+    pub(in super::super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
         match self {
             Self::Client(run) => run.execute(cancellation),
             Self::Web(run) => run.execute(cancellation),
@@ -130,21 +127,24 @@ impl PreparedTerminalRun {
     }
 }
 
-pub(super) enum Preparation {
+pub(in super::super) enum Preparation {
     NotApplicable,
     Rejected(Box<DomainResult>),
     Ready(Arc<PreparedTerminalRun>),
 }
 
-pub(super) fn prepare(request: &InvocationRequest) -> Preparation {
+pub(in super::super) fn prepare(request: &InvocationRequest) -> Preparation {
     if request.tool() != ToolIdentity::Run {
         return Preparation::NotApplicable;
     }
     let operation = request.arguments().get("op").and_then(Value::as_str);
     let prepared = match operation {
-        Some(super::v13_web_run::PUBLISH) => {
-            super::v13_web_run::PreparedWebRun::parse(request, super::v13_web_run::PUBLISH)
-                .map(PreparedTerminalRun::Web)
+        Some(super::super::v13_web_run::PUBLISH) => {
+            super::super::v13_web_run::PreparedWebRun::parse(
+                request,
+                super::super::v13_web_run::PUBLISH,
+            )
+            .map(PreparedTerminalRun::Web)
         }
         Some(OPERATION)
             if request
@@ -154,14 +154,15 @@ pub(super) fn prepare(request: &InvocationRequest) -> Preparation {
                 .and_then(Value::as_str)
                 == Some("web") =>
         {
-            super::v13_web_run::PreparedWebRun::parse(request, OPERATION)
+            super::super::v13_web_run::PreparedWebRun::parse(request, OPERATION)
                 .map(PreparedTerminalRun::Web)
         }
         Some(OPERATION) => PreparedClientRun::parse(request).map(PreparedTerminalRun::Client),
-        Some(operation @ (super::v13_debug_server::START | super::v13_debug_server::STOP)) => {
-            super::v13_debug_server::PreparedDebugServer::parse(request, operation)
-                .map(PreparedTerminalRun::DebugServer)
-        }
+        Some(
+            operation @ (super::super::v13_debug_server::START
+            | super::super::v13_debug_server::STOP),
+        ) => super::super::v13_debug_server::PreparedDebugServer::parse(request, operation)
+            .map(PreparedTerminalRun::DebugServer),
         _ => return Preparation::NotApplicable,
     };
     match prepared {
@@ -193,19 +194,7 @@ impl PreparedClientRun {
                 "launch is terminal and takes no ifRev: it changes neither sources nor the infobase",
             ));
         }
-        let context =
-            discover_workspace(Some(PathBuf::from(request.workspace_hint()))).map_err(|error| {
-                reject(
-                    RefusalCode::ProviderUnavailable,
-                    format!("workspace discovery failed: {error}"),
-                )
-            })?;
-        if args.contains_key("afterPush") && !PINNED_RUNNER.linked_launch {
-            return Err(reject(
-                RefusalCode::UnsupportedOperation,
-                "this runner does not support linked launch",
-            ));
-        }
+        let context = super::request_workspace(request, OPERATION)?;
         let arguments = parse_launch_arguments(args, &context)?;
         Ok(Self {
             arguments,
@@ -214,20 +203,22 @@ impl PreparedClientRun {
         })
     }
 
-    pub(super) fn workspace_identity_hash(&self) -> SafeIdentityHash {
+    pub(in super::super) fn workspace_identity_hash(&self) -> SafeIdentityHash {
         let mut hasher = Sha256::new();
         hasher.update(b"unica-v13-client-run-workspace-v1\0");
         hasher.update(self.context.workspace_root.as_os_str().as_encoded_bytes());
         SafeIdentityHash::from_sha256(hasher.finalize().into())
     }
 
-    pub(super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
-        super::runner::with_bundled_runner(
+    pub(in super::super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
+        super::runner::execute(
             &self.context.workspace_root,
             &self.context.cwd,
             OPERATION,
             cancellation,
-            |runner, cancellation| execute_with_runner(self, runner, cancellation),
+            |runner, cancellation, resolved| {
+                execute_with_resolved_runner(self, runner, cancellation, &resolved.tool)
+            },
         )
     }
 }
@@ -244,8 +235,7 @@ fn parse_launch_arguments_for_runner(
     context: &WorkspaceContext,
     supports_interactive_login: bool,
 ) -> Result<LaunchArguments, DomainResult> {
-    const ACCEPTED: [&str; 8] = [
-        "afterPush",
+    const ACCEPTED: &[&str] = &[
         "clientMode",
         "interactiveLogin",
         "debugUrl",
@@ -272,18 +262,6 @@ fn parse_launch_arguments_for_runner(
                 "launch clientMode must be one of designer, thin, thick, ordinary",
             )
         })?;
-    let after_push = match args.get("afterPush") {
-        None => None,
-        Some(Value::String(handle)) if mode == ClientMode::Thin && !handle.trim().is_empty() => {
-            Some(handle.clone())
-        }
-        _ => {
-            return Err(reject(
-                RefusalCode::BadValue,
-                "afterPush requires a nonempty launchReceipt and a direct thin client",
-            ))
-        }
-    };
     let interactive_login = match args.get("interactiveLogin") {
         None => false,
         Some(Value::Bool(_)) if mode != ClientMode::Thin => {
@@ -459,25 +437,12 @@ fn parse_launch_arguments_for_runner(
     }
     Ok(LaunchArguments {
         mode,
-        after_push,
         interactive_login,
         debug_url,
         execute,
         application_parameter,
         wait_timeout_ms: if wait_for_exit { wait_timeout_ms } else { None },
     })
-}
-
-fn execute_with_runner(
-    prepared: &PreparedClientRun,
-    runner: &dyn ProcessRunner,
-    cancellation: CancellationToken,
-) -> DomainResult {
-    let tool = match resolve_bundled_runner(&prepared.context.cwd) {
-        Ok(resolved) => resolved.tool,
-        Err(message) => return reject_absent_runner(message),
-    };
-    execute_with_resolved_runner(prepared, runner, cancellation, &tool)
 }
 
 fn execute_with_resolved_runner(
@@ -873,18 +838,6 @@ fn invoke_runner(
                 .to_string(),
         ]);
     }
-    if let Some(handle) = &prepared.arguments.after_push {
-        let ticket = super::v13_launch_receipt::resolve(&prepared.context.workspace_root, handle, prepared.dry_run)
-            .ok_or_else(|| reject(RefusalCode::InvalidState, "launchReceipt is unavailable, expired, already used or belongs to a different target"))?;
-        args.splice(
-            2..2,
-            [
-                "--infobase".to_string(),
-                super::v13_source_import::INFOBASE_NAME.to_string(),
-            ],
-        );
-        args.extend(["--after-push".to_string(), ticket]);
-    }
     let owns_client = !prepared.dry_run && prepared.arguments.wait_timeout_ms.is_none();
     let command = ProcessCommand {
         program: tool.program.clone(),
@@ -992,14 +945,6 @@ fn parse_runner_output(
             .unwrap_or("provider_failed");
         // Runner errors may contain its command line and private capture paths.
         // The typed code supplies the continuation; raw provider text is private.
-        if prepared.arguments.after_push.is_some() {
-            return Err(runner_rejection(
-                Some(OPERATION.to_string()),
-                code,
-                envelope["error"]["layer"].as_str(),
-                "The runner could not confirm this launch. Check the client and infobase before continuing.",
-            ));
-        }
         let message = "v8-runner refused the launch".to_string();
         return Err(runner_envelope_refusal(
             runner_rejection(
@@ -1062,9 +1007,6 @@ fn wait_plan(prepared: &PreparedClientRun) -> Value {
 
 fn public_arguments(prepared: &PreparedClientRun) -> Value {
     let mut args = Map::new();
-    if let Some(handle) = &prepared.arguments.after_push {
-        args.insert("afterPush".into(), json!(handle));
-    }
     args.insert(
         "clientMode".to_string(),
         Value::String(prepared.arguments.mode.as_str().to_string()),
@@ -1087,12 +1029,6 @@ fn public_arguments(prepared: &PreparedClientRun) -> Value {
 
 fn reject(code: RefusalCode, message: impl Into<String>) -> DomainResult {
     DomainResult::canonical_rejection(Some(OPERATION.to_string()), code, message)
-}
-
-/// Поставляемого раннера нет: маршрут один на все операции `run`, уточнение
-/// `provider_absent` назначает общий помощник.
-fn reject_absent_runner(absence: RunnerAbsence) -> DomainResult {
-    missing_runner_rejection(Some(OPERATION.to_string()), absence)
 }
 
 #[cfg(test)]
@@ -1203,80 +1139,27 @@ mod medium_tests {
 
     // rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
     #[test]
-    fn linked_launch_reports_busy_without_issuing_another_attempt() {
+    fn launch_reports_busy_without_exposing_runner_text() {
         let root = workspace();
-        let prepared = prepared(
-            root.path(),
-            json!({"clientMode":"thin","afterPush":"u_once"}),
-            false,
-        );
+        let prepared = prepared(root.path(), json!({"clientMode":"thin"}), false);
         let result=parse_runner_output(process(json!({"command":"launch","ok":false,"error":{"code":"infobase_busy","message":"r_private"}}),false),&prepared).err().unwrap();
         assert_eq!(result.diagnostics[0]["code"], "concurrent_change");
         assert!(!format!("{result:?}").contains("r_private"));
-        assert!(result.next.is_empty());
     }
 
     // rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
     #[test]
-    fn linked_launch_never_dispatches_an_unknown_reference_even_in_preview() {
+    fn launch_refuses_unknown_push_options_before_dispatch() {
         let root = workspace();
-        let args = json!({"clientMode":"thin", "afterPush":"u_unknown"});
         for dry_run in [true, false] {
-            let prepared = prepared(root.path(), args.clone(), dry_run);
-            let runner = SequenceRunner::new(vec![]);
-            let result = execute_with_resolved_runner(
-                &prepared,
-                &runner,
-                CancellationToken::new(),
-                &tool(root.path()),
-            );
-            assert!(!result.ok);
-            assert!(result.next.is_empty());
-            assert!(runner.calls.lock().unwrap().is_empty());
-        }
-    }
-
-    // rule: INV.WIRE.TERMINAL-RUN-HAS-NO-FENCE
-    #[test]
-    fn linked_preview_preserves_public_condition_and_lost_result_spends_it() {
-        use super::super::v13_launch_receipt::{issue, Target};
-        let root = workspace();
-        let handle = issue(Target::current(root.path()).unwrap(), "r_private").unwrap();
-        let args = json!({"clientMode":"thin","afterPush":handle});
-        let runner = SequenceRunner::new(vec![
-            process(preview_envelope("thin", None), true),
-            process(Value::Null, false),
-        ]);
-        let invoke = |preview| {
-            execute_with_resolved_runner(
-                &prepared(root.path(), args.clone(), preview),
-                &runner,
-                CancellationToken::new(),
-                &tool(root.path()),
-            )
-        };
-        let preview = invoke(true);
-        assert!(preview.ok, "{preview:?}");
-        assert_eq!(preview.next[0]["args"]["args"], args);
-        assert!(!format!("{preview:?}").contains("r_private"));
-        assert!(!invoke(false).ok);
-        assert!(!invoke(false).ok);
-        let calls = runner.calls.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        for cmd in calls.iter() {
-            assert!(cmd
-                .args
-                .windows(2)
-                .any(|pair| pair == ["--after-push", "r_private"]));
-            assert!(!cmd.args.contains(&handle));
-        }
-        for bad in [
-            json!({"clientMode":"thick","afterPush":handle}),
-            json!({"clientMode":"thin","afterPush":" "}),
-        ] {
-            assert!(
-                parse_launch_arguments(bad.as_object().unwrap(), &context(root.path())).is_err()
-            );
+            let request = InvocationRequest::new(
+                ToolIdentity::Run,
+                json!({"op":"launch","args":{"clientMode":"thin","afterPush":"x"},"dryRun":dry_run}),
+                root.path().display().to_string(),
+                5000,
+            ).unwrap();
+            let error = PreparedClientRun::parse(&request).expect_err("unsupported argument");
+            assert_eq!(error.diagnostics[0]["code"], "bad_value");
         }
     }
 

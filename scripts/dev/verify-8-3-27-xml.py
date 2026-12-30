@@ -727,8 +727,11 @@ def _read_corpus_snapshot(path: Path, raw: str) -> tuple[bytes, str]:
             raise CorpusError(
                 f"corpus XML snapshot is not one private regular file: {raw}"
             )
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(
-            os, "O_NOFOLLOW", 0
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
         )
         descriptor = os.open(path, flags)
         opened = os.fstat(descriptor)

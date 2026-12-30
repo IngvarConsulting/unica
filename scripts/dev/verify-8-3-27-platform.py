@@ -502,9 +502,21 @@ def compare_dcs_retention(source_snapshot: dict, export_snapshot: dict) -> dict:
     return {"preserved": all(case["preserved"] for case in cases), "files": cases}
 
 
+def _path_mode_for_descriptor(path: Path, path_mode: int, descriptor_mode: int) -> int:
+    # On Windows lstat infers execute bits from the name, which fstat cannot see.
+    if (
+        os.name == "nt"
+        and path.name.lower().endswith((".exe", ".com", ".bat", ".cmd"))
+        and (path_mode & 0o111) == 0o111
+        and not (descriptor_mode & 0o111)
+    ):
+        return path_mode & ~0o111
+    return path_mode
+
+
 def _read_regular_payload(path: Path, metadata, label: str) -> bytes:
     """Read one immutable regular file without following a replaced symlink."""
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     descriptor = None
@@ -514,7 +526,7 @@ def _read_regular_payload(path: Path, metadata, label: str) -> bytes:
         expected_identity = (
             metadata.st_dev,
             metadata.st_ino,
-            metadata.st_mode,
+            _path_mode_for_descriptor(path, metadata.st_mode, opened.st_mode),
             metadata.st_nlink,
             metadata.st_size,
             metadata.st_mtime_ns,
@@ -534,7 +546,7 @@ def _read_regular_payload(path: Path, metadata, label: str) -> bytes:
                 f"file has a hardlink alias (link count {opened.st_nlink}) in "
                 f"{label}: {path}"
             )
-        if opened_identity != expected_identity:
+        if opened_identity != expected_identity or not os.path.samestat(opened, path.lstat()):
             raise SourceError(f"file changed before capture in {label}: {path}")
         chunks = []
         size = 0
@@ -553,7 +565,11 @@ def _read_regular_payload(path: Path, metadata, label: str) -> bytes:
             after.st_size,
             after.st_mtime_ns,
         )
-        if after_identity != opened_identity or size != opened.st_size:
+        if (
+            after_identity != opened_identity
+            or size != opened.st_size
+            or not os.path.samestat(opened, path.lstat())
+        ):
             raise SourceError(f"file changed while being captured in {label}: {path}")
         return b"".join(chunks)
     except OSError as error:
@@ -611,7 +627,7 @@ def _regular_payloads(
                 if entry.is_dir(follow_symlinks=False):
                     visit(path)
                 elif entry.is_file(follow_symlinks=False):
-                    metadata = entry.stat(follow_symlinks=False)
+                    metadata = path.lstat()
                     identity = (metadata.st_dev, metadata.st_ino)
                     relative = path.relative_to(root).as_posix()
                     previous = identities.get(identity)
@@ -1265,7 +1281,7 @@ def _platform_install_root(ibcmd: Path) -> Path:
 
 
 def _platform_file_entry(root: Path, path: Path, metadata) -> dict:
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     descriptor = None
@@ -1279,7 +1295,7 @@ def _platform_file_entry(root: Path, path: Path, metadata) -> dict:
         expected_identity = (
             metadata.st_dev,
             metadata.st_ino,
-            metadata.st_mode,
+            _path_mode_for_descriptor(path, metadata.st_mode, opened.st_mode),
             metadata.st_nlink,
             metadata.st_size,
             metadata.st_mtime_ns,
@@ -1292,7 +1308,7 @@ def _platform_file_entry(root: Path, path: Path, metadata) -> dict:
             opened.st_size,
             opened.st_mtime_ns,
         )
-        if opened_identity != expected_identity:
+        if opened_identity != expected_identity or not os.path.samestat(opened, path.lstat()):
             raise SourceError(f"platform install entry changed before hashing: {path}")
         digest = hashlib.sha256()
         size = 0
@@ -1311,7 +1327,11 @@ def _platform_file_entry(root: Path, path: Path, metadata) -> dict:
             after.st_size,
             after.st_mtime_ns,
         )
-        if after_identity != opened_identity or size != opened.st_size:
+        if (
+            after_identity != opened_identity
+            or size != opened.st_size
+            or not os.path.samestat(opened, path.lstat())
+        ):
             raise SourceError(f"platform install entry changed while hashing: {path}")
     except OSError as error:
         raise SourceError(f"cannot hash platform install entry {path}: {error}") from error
@@ -1381,7 +1401,7 @@ def capture_platform_install_inventory(ibcmd: Path) -> dict:
                         f"symlink is forbidden in platform install inventory: {path}"
                     )
                 if entry.is_dir(follow_symlinks=False):
-                    metadata = entry.stat(follow_symlinks=False)
+                    metadata = path.lstat()
                     if not stat.S_ISDIR(metadata.st_mode):
                         raise SourceError(
                             f"platform install directory changed type: {path}"
@@ -1393,7 +1413,7 @@ def capture_platform_install_inventory(ibcmd: Path) -> dict:
                         )
                     visit(path, path.relative_to(root).as_posix())
                 elif entry.is_file(follow_symlinks=False):
-                    metadata = entry.stat(follow_symlinks=False)
+                    metadata = path.lstat()
                     if not stat.S_ISREG(metadata.st_mode):
                         raise SourceError(
                             f"non-regular platform install entry is forbidden: {path}"
@@ -1516,7 +1536,7 @@ def _snapshot_xml_hashes(root: Path) -> dict[str, str]:
                 visit(path)
             elif entry.is_file(follow_symlinks=False) and _is_xml_payload_path(path):
                 try:
-                    metadata = entry.stat(follow_symlinks=False)
+                    metadata = path.lstat()
                     payload = _read_regular_payload(path, metadata, "workspace XML snapshot")
                 except OSError as error:
                     raise CorpusError(
@@ -4277,7 +4297,8 @@ def snapshot_regular_tree(root: Path) -> dict:
                     visit(path)
                 elif entry.is_file(follow_symlinks=False):
                     relative = path.relative_to(root).as_posix()
-                    metadata = entry.stat(follow_symlinks=False)
+                    # DirEntry.stat() can report zero device, inode and link count on Windows.
+                    metadata = path.lstat()
                     if metadata.st_nlink != 1:
                         raise CorpusError(
                             "corpus regular file has a hardlink/external alias "
