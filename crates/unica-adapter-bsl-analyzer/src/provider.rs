@@ -1140,12 +1140,24 @@ fn parse_overview(value: &Value) -> Result<GraphOverview, String> {
         Some("partial" | "incomplete") => false,
         _ => return Err("invalid graph completeness".into()),
     };
-    if !stale && (!complete || result["incomplete"] == true) {
+    let reload = match value.get("reload").map(Value::as_str) {
+        None => None,
+        Some(Some("none")) => Some(GraphReload::None),
+        Some(Some("running")) => Some(GraphReload::Running),
+        Some(Some("failed")) => Some(GraphReload::Failed),
+        _ => return Err("invalid graph reload state".into()),
+    };
+    let incomplete = match result.get("incomplete") {
+        None => false,
+        Some(value) => value.as_bool().ok_or("invalid graph incomplete flag")?,
+    };
+    if !stale && (!complete || incomplete) {
         return Ok(GraphOverview::Unavailable);
     }
     Ok(GraphOverview::Ready {
         revision,
         stale,
+        reload,
         facts: (!stale).then_some(facts),
     })
 }
@@ -1183,7 +1195,26 @@ fn overview_requires_proven_counts_and_freshness() {
         parse_overview(&stale),
         Ok(GraphOverview::Ready { facts: None, .. })
     ));
+    assert!(serde_json::to_value(parse_overview(&stale).unwrap())
+        .unwrap()
+        .get("reload")
+        .is_none());
+    for state in ["none", "running", "failed"] {
+        stale["reload"] = json!(state);
+        let wire = serde_json::to_value(parse_overview(&stale).unwrap()).unwrap();
+        assert_eq!(wire["reload"], state);
+        assert!(wire.get("methods").is_none());
+    }
+    for invalid in [json!(null), json!(false), json!("unknown")] {
+        stale["reload"] = invalid;
+        assert!(parse_overview(&stale).is_err());
+    }
+    let mut malformed = answer.clone();
+    malformed["result"]["incomplete"] = json!("true");
+    assert!(parse_overview(&malformed).is_err());
     let mut partial = answer;
     partial["freshness"]["completeness"]["status"] = json!("partial");
     assert_eq!(parse_overview(&partial), Ok(GraphOverview::Unavailable));
+    partial["reload"] = json!(null);
+    assert!(parse_overview(&partial).is_err());
 }

@@ -1001,6 +1001,8 @@ pub enum GraphOverview {
     Ready {
         revision: u64,
         stale: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reload: Option<GraphReload>,
         #[serde(flatten)]
         facts: Option<GraphOverviewFacts>,
     },
@@ -1014,6 +1016,15 @@ pub struct GraphOverviewFacts {
     pub nodes: u64,
     pub edges: u64,
     pub client_to_server_edges: u64,
+}
+
+/// Состояние повторного построения уже опубликованного графа.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GraphReload {
+    None,
+    Running,
+    Failed,
 }
 
 /// Направление ребра вызова. Вопросы «кто зовёт» и «кого зовёт» разные, и

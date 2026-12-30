@@ -60,6 +60,10 @@
           ]
         },
         {
+          "pointer": "/data/props/graph/reload",
+          "eq": "none"
+        },
+        {
           "pointer": "/data/props/graph/methods",
           "eq": 1
         }

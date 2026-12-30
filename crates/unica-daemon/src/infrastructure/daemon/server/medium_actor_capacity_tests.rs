@@ -17568,10 +17568,23 @@ fn configuration_overview_freezes_counts_and_never_reloads_for_a_cursor() {
             }
             let graph = if n == 0 {
                 GraphOverview::Indexing
+            } else if n >= 6 {
+                use unica_code_intelligence::model::GraphReload;
+                GraphOverview::Ready {
+                    revision: 7,
+                    stale: true,
+                    reload: Some(if n == 6 {
+                        GraphReload::Running
+                    } else {
+                        GraphReload::Failed
+                    }),
+                    facts: None,
+                }
             } else {
                 GraphOverview::Ready {
                     revision: 7,
                     stale: false,
+                    reload: Some(unica_code_intelligence::model::GraphReload::None),
                     facts: Some(GraphOverviewFacts {
                         modules: 1,
                         methods: 1,
@@ -17690,4 +17703,10 @@ fn configuration_overview_freezes_counts_and_never_reloads_for_a_cursor() {
     );
     let malformed = view(serde_json::json!({"at":at}));
     assert_eq!(malformed.diagnostics[0]["code"], "invalid_result");
+    let pending = view(serde_json::json!({"at":at,"limit":1}));
+    let failed = view(serde_json::json!({"at":at,"limit":1}));
+    assert_eq!(failed.data.unwrap()["props"]["graph"]["reload"], "failed");
+    let frozen = view(serde_json::json!({"at":at,"limit":1,"cursor":pending.cursor.unwrap()}));
+    assert_eq!(frozen.data.unwrap()["props"]["graph"]["reload"], "running");
+    assert_eq!(provider.0.load(Ordering::SeqCst), 8);
 }
