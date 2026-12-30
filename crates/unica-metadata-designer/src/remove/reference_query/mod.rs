@@ -7,7 +7,9 @@ mod xdto;
 pub use index::ReferenceIndex;
 
 use super::{scalar_text, MetaRemoveReference, MetaRemoveSearch};
-use std::path::Path;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 pub(crate) const DESCRIPTOR_KINDS: &[&str] = &[
     "CommonAttribute",
@@ -172,6 +174,21 @@ pub struct ReferenceQuery {
     functional_option: Option<String>,
     common_attribute: Option<common_attribute::CommonAttributeScope>,
     descriptor_references: Option<descriptor::OwnedRemovalReferences>,
+    own_declaration_files: BTreeMap<PathBuf, DeclarationEvidence>,
+}
+
+struct DeclarationEvidence {
+    image: [u8; 32],
+    ids: BTreeSet<uuid::Uuid>,
+}
+
+impl DeclarationEvidence {
+    fn new(bytes: &[u8]) -> Self {
+        Self {
+            image: Sha256::digest(bytes).into(),
+            ids: BTreeSet::new(),
+        }
+    }
 }
 
 impl ReferenceQuery {
@@ -256,7 +273,47 @@ impl ReferenceQuery {
             qualified,
             kind,
             descriptor_uuid,
+            own_declaration_files: BTreeMap::new(),
         })
+    }
+
+    pub fn for_search(
+        layout: &MetadataLayout,
+        name: &str,
+        descriptor: &[u8],
+        mut read_form: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    ) -> Result<Self, String> {
+        let payload = Path::new(layout.directory).join(name);
+        let declaring_path = |form: Option<&str>| match form {
+            Some(form) => payload.join("Forms").join(form).with_extension("xml"),
+            None => payload.with_extension("xml"),
+        };
+        let mut files = BTreeMap::new();
+        let mut query = Self::new(layout, name, descriptor, |form| {
+            let bytes = read_form(form)?;
+            let evidence = DeclarationEvidence::new(&bytes);
+            let image = evidence.image;
+            let stored = files.entry(declaring_path(Some(form))).or_insert(evidence);
+            if stored.image != image {
+                return Err(format!(
+                    "the descriptor of {}.{name}.Form.{form} changed during reference search",
+                    layout.tag
+                ));
+            }
+            Ok(bytes)
+        })?;
+        if !query.metadata.owned_references.is_empty() {
+            files.insert(declaring_path(None), DeclarationEvidence::new(descriptor));
+            for (form, id) in query.metadata.owned_references.declarations() {
+                files
+                    .get_mut(&declaring_path(form))
+                    .expect("the owned declaration's descriptor was read")
+                    .ids
+                    .insert(id);
+            }
+            query.own_declaration_files = files;
+        }
+        Ok(query)
     }
 
     fn configuration_slots(&self, text: &str) -> Result<Vec<&'static str>, String> {
@@ -372,6 +429,40 @@ impl ReferenceQuery {
         source: &str,
         relative: &Path,
         text: &str,
+        read: impl FnMut(&Path) -> Result<Vec<u8>, String>,
+    ) -> Result<Vec<MetaRemoveReference>, String> {
+        self.references_in_file(source, relative, text, None, read)
+    }
+
+    pub fn search_references(
+        &self,
+        source: &str,
+        relative: &Path,
+        text: &str,
+        read: impl FnMut(&Path) -> Result<Vec<u8>, String>,
+    ) -> Result<Vec<MetaRemoveReference>, String> {
+        // A live read can see an edit between proving the owner and scanning
+        // the file. The previous proof only applies to the same image.
+        let own_declarations = self
+            .own_declaration_files
+            .get(relative)
+            .filter(|file| file.image == <[u8; 32]>::from(Sha256::digest(text.as_bytes())))
+            .map(|file| &file.ids);
+        self.references_in_file(
+            source,
+            relative,
+            text.trim_start_matches('\u{feff}'),
+            own_declarations,
+            read,
+        )
+    }
+
+    fn references_in_file(
+        &self,
+        source: &str,
+        relative: &Path,
+        text: &str,
+        own_declarations: Option<&BTreeSet<uuid::Uuid>>,
         mut read: impl FnMut(&Path) -> Result<Vec<u8>, String>,
     ) -> Result<Vec<MetaRemoveReference>, String> {
         if ReferenceSearchArea::of_source(relative) == ReferenceSearchArea::Modules {
@@ -394,7 +485,8 @@ impl ReferenceQuery {
                 })
                 .collect());
         }
-        let mut found = super::meta_remove_references(source, relative, text, &self.metadata);
+        let mut found =
+            super::meta_references(source, relative, text, &self.metadata, own_declarations);
         self.extend_structural_references(source, relative, text, &mut read, &mut found)?;
         if let Some((rules, property)) = super::meta_remove_composition(relative) {
             let (_, count) = super::remove_composition_entries(
@@ -669,6 +761,38 @@ mod reference_search_area_tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reference_search_rejects_different_images_of_the_same_registered_form() {
+    let layout = unica_source_designer::layout::metadata_kind("FilterCriterion").unwrap();
+    let descriptor = br#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+        <FilterCriterion uuid="28f62fb2-ce0f-5515-95e3-152363df0320">
+            <Properties><Name>Owner</Name></Properties>
+            <ChildObjects><Form>Main</Form><Form>Main</Form></ChildObjects>
+        </FilterCriterion>
+    </MetaDataObject>"#;
+    let mut ids = [
+        "cc9559ee-1360-4f6b-a686-1d201c249372",
+        "6bff169a-659e-5f71-9cd3-fb4dfea68f90",
+    ]
+    .into_iter();
+    let result = ReferenceQuery::for_search(layout, "Owner", descriptor, |form| {
+        assert_eq!(form, "Main");
+        let id = ids.next().expect("each registration is read once");
+        Ok(format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+            <Form uuid="{id}"><Properties><Name>Main</Name></Properties></Form>
+        </MetaDataObject>"#
+        )
+        .into_bytes())
+    });
+    assert!(ids.next().is_none());
+    assert_eq!(
+        result.err().as_deref(),
+        Some("the descriptor of FilterCriterion.Owner.Form.Main changed during reference search")
+    );
 }
 
 #[cfg(test)]

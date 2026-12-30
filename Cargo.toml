@@ -5,7 +5,7 @@ exclude = ["crates/unica-research"]
 resolver = "2"
 
 [workspace.package]
-version = "0.18.0"
+version = "0.19.0"
 edition = "2021"
 license = "LGPL-3.0-or-later"
 repository = "https://github.com/IngvarConsulting/unica"
@@ -35,6 +35,9 @@ syn = { version = "2", features = ["full", "visit"] }
 quote = "1"
 proc-macro2 = "1"
 sha2 = "0.10"
+sha1 = "0.10"
+imbl = "6"
+notify = "8"
 aes-siv = { version = "0.8.0", default-features = false, features = ["alloc", "zeroize"] }
 getrandom = "0.4.3"
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }

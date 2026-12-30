@@ -507,7 +507,29 @@ impl<'a> LogicalViewReadAuthority<'a> {
         }
         let metadata_path = module_source_address(module_at, capability)?;
         let source = self.read.module_source(&metadata_path)?;
+        let projection = self.project_module_text(
+            module_at,
+            capability,
+            admitted,
+            source.as_deref(),
+            |error| self.module_projection_failure(module_at, source.as_deref(), error),
+        )?;
+        cache.insert(key, Arc::clone(&projection));
+        Ok(projection)
+    }
+
+    // Draft projections are scoped to one Relations question. Only the caller
+    // that read the saved source may populate the shared projection cache.
+    pub(super) fn project_module_text(
+        &self,
+        module_at: &QualifiedAddress,
+        capability: ModuleCapability,
+        admitted: &ViewSourceSnapshot,
+        source: Option<&str>,
+        on_failure: impl FnOnce(String) -> ViewError,
+    ) -> Result<Arc<ModuleProjectionSet>, ViewError> {
         let common_module = if capability.role() == ModuleRole::Common {
+            let metadata_path = module_source_address(module_at, capability)?;
             let owner = metadata_path
                 .as_str()
                 .rsplit_once('.')
@@ -534,14 +556,14 @@ impl<'a> LogicalViewReadAuthority<'a> {
         } else {
             Vec::new()
         };
-        let projection = Arc::new(
+        Ok(Arc::new(
             project_module(ModuleProjectionRequest {
                 at: module_at,
                 platform: self.platform_profile(),
                 capability,
                 title: module_title(module_at, capability),
                 rev: &admitted.revision,
-                source: source.as_deref(),
+                source,
                 common_module,
                 handles: &handles,
                 declarative_bindings: &[],
@@ -551,10 +573,8 @@ impl<'a> LogicalViewReadAuthority<'a> {
                     _ => PlatformEventWriteCapability::Proven,
                 },
             })
-            .map_err(|error| self.module_projection_failure(module_at, source.as_deref(), error))?,
-        );
-        cache.insert(key, Arc::clone(&projection));
-        Ok(projection)
+            .map_err(on_failure)?,
+        ))
     }
 
     pub(super) fn module_branch_view(

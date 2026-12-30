@@ -1,6 +1,8 @@
 use super::*;
 use unica_source_contract::proposal::{ApplyPlanErrorKind, ApplyStagingErrorKind};
 
+const REFERENCE_SEARCH_COMPLETED: &str = "Reference search completed";
+
 pub(in crate::infrastructure::daemon) fn is_reference_search(
     arguments: &Map<String, Value>,
 ) -> bool {
@@ -44,6 +46,48 @@ impl<'a> ReferenceQuestion<'a> {
     }
 }
 
+fn reference_search_metadata<'a>(
+    source_sets: impl Iterator<Item = &'a str>,
+    selected: &str,
+) -> Value {
+    let mut omitted_source_sets = Vec::new();
+    let mut unaddressable_omissions = false;
+    let mut previous = None;
+    let mut source_sets = source_sets.peekable();
+    while let Some(name) = source_sets.next() {
+        // The retained map is sorted. Duplicate names cannot identify a
+        // particular set, even when one occurrence names the searched set.
+        let unique = previous != Some(name) && source_sets.peek().copied() != Some(name);
+        previous = Some(name);
+        if !unique {
+            unaddressable_omissions = true;
+        } else if name != selected {
+            if QualifiedAddress::parse(&format!("{name}:Configuration"))
+                .is_ok_and(|address| address.source_set() == name)
+            {
+                omitted_source_sets.push(name);
+            } else {
+                unaddressable_omissions = true;
+            }
+        }
+    }
+
+    let (summary, coverage) = if omitted_source_sets.is_empty() && !unaddressable_omissions {
+        (REFERENCE_SEARCH_COMPLETED, json!({"complete": true}))
+    } else {
+        let summary = if unaddressable_omissions {
+            "Reference search completed with partial source coverage. Some omitted source sets cannot be named by a logical address"
+        } else {
+            "Reference search completed with partial source coverage"
+        };
+        (
+            summary,
+            json!({"complete": false, "omittedSourceSets": omitted_source_sets}),
+        )
+    };
+    json!({"summary": summary, "sourceCoverage": coverage})
+}
+
 impl CanonicalV13ReadService {
     pub(super) fn execute_reference_search(
         &self,
@@ -66,13 +110,17 @@ impl CanonicalV13ReadService {
             snapshot_id: String::new(),
             page_limit: question.limit,
         };
-        let render = |items: Vec<Value>, cursor| {
-            let mut result = DomainResult::success("Reference search completed");
+        let render = |items: Vec<Value>, cursor, metadata: &Value| {
+            let mut result = DomainResult::success(
+                metadata["summary"]
+                    .as_str()
+                    .unwrap_or(REFERENCE_SEARCH_COMPLETED),
+            );
             result.at = Some(at.clone());
             result.data = Some(serde_json::json!({
                 "mode": "references",
                 "matches": items,
-                "sourceCoverage": {"complete": true},
+                "sourceCoverage": metadata["sourceCoverage"],
             }));
             result.cursor = cursor;
             result
@@ -95,7 +143,7 @@ impl CanonicalV13ReadService {
             } else {
                 None
             };
-            return render(items, next);
+            return render(items, next, stored.snapshot.node());
         }
         let items = match invocation.search_object_references(&question.at, cancellation) {
             Ok(items) => items,
@@ -128,12 +176,16 @@ impl CanonicalV13ReadService {
                 "reference search cancelled",
             );
         }
+        let metadata = reference_search_metadata(
+            invocation.project_source_set_names(),
+            question.at.source_set(),
+        );
         let first = items.iter().take(question.limit).cloned().collect();
         let cursor = if items.len() > question.limit {
             binding.snapshot_id = uuid::Uuid::new_v4().to_string();
             match self
                 .cursors
-                .insert_snapshot(binding, Value::Null, items, question.limit)
+                .insert_snapshot(binding, metadata.clone(), items, question.limit)
             {
                 Ok(cursor) => Some(cursor),
                 Err(error) => return error.into_result(Some(at)),
@@ -141,6 +193,6 @@ impl CanonicalV13ReadService {
         } else {
             None
         };
-        render(first, cursor)
+        render(first, cursor, &metadata)
     }
 }

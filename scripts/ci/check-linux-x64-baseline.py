@@ -26,6 +26,7 @@ import re
 import struct
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ELF_MAGIC = b"\x7fELF"
@@ -37,7 +38,7 @@ FUNCTION = re.compile(r"^[0-9a-f]+ <(?P<name>[^>]+)>:$")
 INSTRUCTION = re.compile(r"^\s+[0-9a-f]+:\s+(?P<mnemonic>[a-z][a-z0-9.]*)\s*(?P<operands>.*)$")
 VECTOR_REGISTER = re.compile(r"%[xyz]mm\d+")
 WIDE_REGISTER = re.compile(r"%[yz]mm\d+|%k[0-7]\b")
-BEYOND_BASELINE = {
+SSE3_THROUGH_SSE41 = {
     # SSE3
     "addsubpd", "addsubps", "haddpd", "haddps", "hsubpd", "hsubps",
     "lddqu", "movddup", "movshdup", "movsldup",
@@ -54,13 +55,17 @@ BEYOND_BASELINE = {
     "pmovsxwd", "pmovsxwq", "pmovzxbd", "pmovzxbq", "pmovzxbw", "pmovzxdq",
     "pmovzxwd", "pmovzxwq", "pmuldq", "pmulld", "ptest", "roundpd", "roundps",
     "roundsd", "roundss",
+}
+SHA1_INSTRUCTIONS = {"sha1msg1", "sha1msg2", "sha1nexte", "sha1rnds4"}
+BEYOND_BASELINE = {
+    *SSE3_THROUGH_SSE41,
+    *SHA1_INSTRUCTIONS,
     # SSE4.2, POPCNT
     "pcmpestri", "pcmpestrm", "pcmpistri", "pcmpistrm", "pcmpgtq", "crc32",
     "crc32b", "crc32w", "crc32l", "crc32q", "popcnt",
     # AES-NI, PCLMULQDQ, SHA
     "aesdec", "aesdeclast", "aesenc", "aesenclast", "aesimc", "aeskeygenassist",
     "pclmulqdq", "pclmullqlqdq", "pclmulhqlqdq", "pclmullqhqdq", "pclmulhqhqdq",
-    "sha1msg1", "sha1msg2", "sha1nexte", "sha1rnds4",
     "sha256msg1", "sha256msg2", "sha256rnds2",
     # BMI1, BMI2, ADX, MOVBE, LZCNT (TZCNT is `rep bsf` and runs everywhere)
     "andn", "bextr", "blsi", "blsmsk", "blsr", "bzhi",
@@ -143,25 +148,48 @@ def beyond_baseline(mnemonic: str, operands: str) -> bool:
     )
 
 
-def dispatched(function: str) -> bool:
-    return bool(DISPATCHED_NAME.search(function) or DISPATCHED_ASSEMBLY.match(function))
+def checked_sha1() -> bool:
+    # Имя Rust v0 не содержит версии. При смене пакета проверяем выбор CPU заново.
+    with (Path(__file__).resolve().parents[2] / "Cargo.lock").open("rb") as lock:
+        packages = [p for p in tomllib.load(lock)["package"] if p["name"] == "sha1"]
+    return (
+        len(packages) == 1
+        and packages[0].get("version") == "0.10.7"
+        and packages[0].get("source") == "registry+https://github.com/rust-lang/crates.io-index"
+        and packages[0].get("checksum") == "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+    )
+
+
+def allowed_extensions(function: str) -> set[str] | None:
+    """Return allowed mnemonics, or None for a fully dispatched function."""
+    if "4sha18compress" in function:
+        # sha1::compress::x86::compress вызывает digest_blocks только после
+        # shani_cpuid (sha, sse2, ssse3, sse4.1). Различитель крейта не задаёт CPU.
+        if re.fullmatch(r"_RNvNtNtCs[0-9A-Za-z]+_4sha18compress3x8613digest_blocks", function) and checked_sha1():
+            return SSE3_THROUGH_SSE41 | SHA1_INSTRUCTIONS
+        return set()
+    if DISPATCHED_NAME.search(function) or DISPATCHED_ASSEMBLY.match(function):
+        return None
+    return set()
 
 
 def violations(disassembly) -> dict[str, str]:
-    """Map each non-dispatched function to its first instruction beyond baseline."""
+    """Map each function to its first instruction outside its CPU requirements."""
     found: dict[str, str] = {}
     function = None
-    allowed = True
+    allowed = None
     for line in disassembly:
         header = FUNCTION.match(line.rstrip("\n"))
         if header:
             function = header["name"]
-            allowed = dispatched(function)
+            allowed = allowed_extensions(function)
             continue
-        if allowed or function is None or function in found:
+        if allowed is None or function is None or function in found:
             continue
         instruction = INSTRUCTION.match(line.rstrip("\n"))
         if instruction and beyond_baseline(instruction["mnemonic"], instruction["operands"]):
+            if instruction["mnemonic"] in allowed and not WIDE_REGISTER.search(instruction["operands"]):
+                continue
             found[function] = f"{instruction['mnemonic']} {instruction['operands']}".strip()
     return found
 

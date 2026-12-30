@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,7 @@ INSTALLER = REPO_ROOT / "scripts/dev/install-local-unica.sh"
 class LocalDevInstallerTests(unittest.TestCase):
     @staticmethod
     def write_executable(path: Path, body: str) -> None:
-        path.write_text(body, encoding="utf-8")
+        path.write_text(body, encoding="utf-8", newline="\n")
         path.chmod(0o755)
 
     def target_for_host(self, system: str, machine: str) -> subprocess.CompletedProcess[str]:
@@ -65,6 +66,40 @@ class LocalDevInstallerTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(completed.stdout, "linux-x64\n")
 
+    def run_installer(
+        self, tmp: Path, *, python: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        if os.name == "nt":
+            git = shutil.which("git")
+            self.assertIsNotNone(git, "Git for Windows is required")
+            root = Path(git).resolve().parents[1]
+            if root.name.lower() in ("mingw64", "ucrt64"):
+                root = root.parent
+            bash = root / "bin" / "bash.exe"
+            self.assertTrue(bash.is_file(), f"Git Bash not found at {bash}")
+        else:
+            bash = shutil.which("bash")
+            self.assertIsNotNone(bash, "Bash is required")
+
+        env = os.environ.copy()
+        env.pop("PYTHON", None)
+        if python is not None:
+            env["PYTHON"] = python.as_posix()
+        # Set PATH inside Bash so Git Bash sees the stubs before its own uname.
+        return subprocess.run(
+            [
+                str(bash), "-c", 'PATH="$PWD/bin:/usr/bin:/bin" exec "$BASH" "$@"', "bash",
+                str(INSTALLER),
+                "--build-dir", str(tmp / "build"),
+                "--skip-build", "--skip-install", "--skip-verify",
+            ],
+            cwd=tmp,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
     def test_windows_host_accepts_python_executable_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -73,6 +108,7 @@ class LocalDevInstallerTests(unittest.TestCase):
             self.write_executable(
                 fake_bin / "uname",
                 "#!/usr/bin/env bash\n"
+                'printf "%s\\n" "$1" >> uname.calls\n'
                 "case \"$1\" in\n"
                 "  -s) printf '%s\\n' 'MINGW64_NT-10.0-22631' ;;\n"
                 "  -m) printf '%s\\n' 'x86_64' ;;\n"
@@ -84,28 +120,13 @@ class LocalDevInstallerTests(unittest.TestCase):
             self.write_executable(
                 fake_bin / "python",
                 "#!/usr/bin/env bash\n"
-                f"exec {shlex.quote(sys.executable)} \"$@\"\n",
+                ": > python.called\n"
+                f"exec {shlex.quote(Path(sys.executable).as_posix())} \"$@\"\n",
             )
-            env = os.environ.copy()
-            env.pop("PYTHON", None)
-            env["PATH"] = f"{fake_bin}:/usr/bin:/bin"
-
-            completed = subprocess.run(
-                [
-                    str(INSTALLER),
-                    "--build-dir",
-                    str(tmp_path / "build"),
-                    "--skip-build",
-                    "--skip-install",
-                    "--skip-verify",
-                ],
-                cwd=REPO_ROOT,
-                env=env,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
+            completed = self.run_installer(tmp_path)
+            self.assertTrue((tmp_path / "python.called").is_file(), completed.stderr)
+            calls = (tmp_path / "uname.calls").read_text(encoding="utf-8")
+            self.assertCountEqual(calls.splitlines(), ["-s", "-m"])
 
         self.assertEqual(completed.returncode, 66, completed.stderr)
         self.assertIn("==> Unica local target: win-x64\n", completed.stdout)
@@ -120,8 +141,9 @@ class LocalDevInstallerTests(unittest.TestCase):
             self.write_executable(
                 fake_python,
                 "#!/usr/bin/env bash\n"
-                "{ printf '%s\\n' 'import sys; sys.version_info = (3, 11)'; cat; } | "
-                f"{shlex.quote(sys.executable)} \"$@\"\n",
+                "{ printf '%s\\n' 'import sys; sys.version_info = (3, 11)' "
+                "'open(\"python-3.11.called\", \"w\").close()'; cat; } | "
+                f"{shlex.quote(Path(sys.executable).as_posix())} \"$@\"\n",
             )
             for name in (
                 "python3.12",
@@ -131,26 +153,8 @@ class LocalDevInstallerTests(unittest.TestCase):
                 "python",
             ):
                 self.write_executable(fake_bin / name, "#!/usr/bin/env bash\nexit 1\n")
-            env = os.environ.copy()
-            env["PYTHON"] = str(fake_python)
-            env["PATH"] = f"{fake_bin}:/usr/bin:/bin"
-
-            completed = subprocess.run(
-                [
-                    str(INSTALLER),
-                    "--build-dir",
-                    str(tmp_path / "build"),
-                    "--skip-build",
-                    "--skip-install",
-                    "--skip-verify",
-                ],
-                cwd=REPO_ROOT,
-                env=env,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
+            completed = self.run_installer(tmp_path, python=fake_python)
+            self.assertTrue((tmp_path / "python-3.11.called").is_file(), completed.stderr)
 
         self.assertEqual(completed.returncode, 69, completed.stderr)
         self.assertEqual(completed.stdout, "")
@@ -273,7 +277,7 @@ class LocalDevInstallerTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 65)
         self.assertEqual(completed.stdout, "")
         self.assertEqual(
-            completed.stderr,
+            completed.stderr.replace("/", os.sep),
             f"Packaged prompt-visible skill is incomplete: {skills_root / 'broken'}\n",
         )
 

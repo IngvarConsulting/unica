@@ -8,9 +8,7 @@
 //! ([`write_reexport_config`]). The
 //! only key Unica writes is the strict platform choice in the local file, once
 //! per operation and before the operation reads its inputs
-//! ([`prepare_working_copy`]). The runner records the directory of that config
-//! as the working copy that holds a file infobase, so Unica and a person
-//! running the runner by hand in the same working copy are one holder.
+//! ([`prepare_working_copy`]).
 use super::v13_workspace_bootstrap::read_yaml_config;
 use serde_yaml::{Mapping, Value};
 use std::path::{Path, PathBuf};
@@ -53,11 +51,45 @@ const ABANDONED_STANDALONE: &str = "the command was abandoned while the Designer
 /// command of the agent.
 #[derive(Default)]
 pub(super) struct PinnedRunner {
+    expected_stamp: std::sync::OnceLock<unica_source_contract::read::FileStamp>,
+    dispatch_check: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
+    dispatch_refused: std::sync::atomic::AtomicBool,
     agent: std::sync::Mutex<Option<serde_json::Value>>,
     abandoned: std::sync::atomic::AtomicBool,
 }
 
 impl PinnedRunner {
+    pub(super) fn pin(&self, stamp: unica_source_contract::read::FileStamp) {
+        let _ = self.expected_stamp.set(stamp);
+    }
+    /// Bind the operation's approval to the check made under the actual dispatch lock.
+    pub(super) fn check_before_dispatch(&self, check: impl Fn() -> bool + Send + Sync + 'static) {
+        assert!(self.dispatch_check.set(Box::new(check)).is_ok());
+    }
+
+    pub(super) fn dispatch_refused(&self) -> bool {
+        self.dispatch_refused
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn lock_verified(&self, command: &ProcessCommand) -> Result<RunnerLock, String> {
+        let guard = lock_for(command)?;
+        if let Some(stamp) = self.expected_stamp.get() {
+            if crate::infrastructure::bundled_tools::program_stamp(&command.program)
+                .as_ref()
+                .ok()
+                != Some(stamp)
+            {
+                return Err("runner executable changed before dispatch".to_owned());
+            }
+        }
+        if self.dispatch_check.get().is_some_and(|check| !check()) {
+            self.dispatch_refused
+                .store(true, std::sync::atomic::Ordering::Release);
+            return Err("the approved input changed before dispatch".into());
+        }
+        Ok(guard)
+    }
     /// The runner that a cancel interrupted answered it itself: its answer is
     /// the outcome of the call, unless the answer is the cancel. A finished
     /// command or an abandoned one goes to the adapter as any answer of the
@@ -91,7 +123,9 @@ impl PinnedRunner {
         command: &ProcessCommand,
         dispatch: impl FnOnce(&ProcessCommand) -> Result<ProcessOutput, ProcessStreamFailure>,
     ) -> Result<ProcessOutput, ProcessStreamFailure> {
-        let _lock = lock_for(command).map_err(ProcessStreamFailure::Run)?;
+        let _lock = self
+            .lock_verified(command)
+            .map_err(ProcessStreamFailure::Run)?;
         let answers = command.cancellation.interrupt_answers();
         let mut output = dispatch(command)?;
         self.take_answer_to_interrupt(command, answers, &mut output);
@@ -130,7 +164,7 @@ fn answers_the_cancel(envelope: &serde_json::Value) -> bool {
 
 impl ProcessRunner for PinnedRunner {
     fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
-        let _lock = lock_for(command)?;
+        let _lock = self.lock_verified(command)?;
         let answers = command.cancellation.interrupt_answers();
         let mut output = BreakawayProcessRunner.run(command)?;
         self.take_answer_to_interrupt(command, answers, &mut output);
@@ -160,7 +194,7 @@ impl ProcessRunner for PinnedRunner {
         &self,
         command: &ProcessCommand,
     ) -> Result<(ProcessOutput, PendingProcessHandoff), String> {
-        let _lock = lock_for(command)?;
+        let _lock = self.lock_verified(command)?;
         let (output, handoff) = BreakawayProcessRunner.run_pending_handoff(command)?;
         self.note(&output);
         Ok((output, handoff))
@@ -171,7 +205,9 @@ impl ProcessRunner for PinnedRunner {
         &self,
         command: &ProcessCommand,
     ) -> Result<(ProcessOutput, PendingProcessHandoff), ProcessStreamFailure> {
-        let _lock = lock_for(command).map_err(ProcessStreamFailure::Run)?;
+        let _lock = self
+            .lock_verified(command)
+            .map_err(ProcessStreamFailure::Run)?;
         let (output, handoff) = BreakawayProcessRunner.run_pending_handoff_staged(command)?;
         self.note(&output);
         Ok((output, handoff))
@@ -183,7 +219,9 @@ impl ProcessRunner for PinnedRunner {
         max_line_bytes: usize,
         on_line: &mut dyn FnMut(usize, &[u8]) -> unica_process::StreamControl,
     ) -> Result<unica_process::runner::ProcessStreamOutput, ProcessStreamFailure> {
-        let _lock = lock_for(command).map_err(ProcessStreamFailure::Run)?;
+        let _lock = self
+            .lock_verified(command)
+            .map_err(ProcessStreamFailure::Run)?;
         let answers = command.cancellation.interrupt_answers();
         let mut last = Vec::new();
         let mut stream = BreakawayProcessRunner.run_controlled_streaming_staged(
@@ -239,7 +277,9 @@ impl ProcessRunner for PinnedRunner {
         max_line_bytes: usize,
         on_line: &mut dyn FnMut(usize, &[u8]) -> unica_process::ProcessLineReply,
     ) -> Result<unica_process::runner::ProcessStreamOutput, ProcessStreamFailure> {
-        let _lock = lock_for(command).map_err(ProcessStreamFailure::Run)?;
+        let _lock = self
+            .lock_verified(command)
+            .map_err(ProcessStreamFailure::Run)?;
         BreakawayProcessRunner.run_controlled_streaming_staged(command, max_line_bytes, on_line)
     }
 }
@@ -339,14 +379,13 @@ pub(super) fn with_runner_receipt(
     agents.touch(root, std::time::Instant::now());
     let mut result = run(&runner);
     result.warnings.extend(abandoned_warning(root, &runner));
-    let Some(mut agent) = runner.agent() else {
+    let Some(agent) = runner.agent() else {
         return result;
     };
-    let after = agents.after_command(root, program, &agent, std::time::Instant::now());
+    let marks = agents.after_command(root, program, &agent, std::time::Instant::now());
     // Holding and letting go take the runner lock of a working copy: they run
     // apart from the answer, which another command of that copy could hold up.
-    if !after.marks.is_empty() {
-        let marks = after.marks;
+    if !marks.is_empty() {
         let _ = std::thread::Builder::new()
             .name("unica-live-agent-mark".to_string())
             .spawn(move || {
@@ -354,13 +393,6 @@ pub(super) fn with_runner_receipt(
                     agents.keep_sweeping();
                 }
             });
-    }
-    match after.reply {
-        Some(super::live_agent::AgentReply::Warning(warning)) => result.warnings.push(warning),
-        Some(super::live_agent::AgentReply::Note(note)) => {
-            agent["note"] = serde_json::Value::from(note);
-        }
-        None => {}
     }
     if let Some(serde_json::Value::Object(data)) = result.data.as_mut() {
         data.insert("agent".to_string(), agent);
@@ -428,6 +460,7 @@ fn prepare_working_copy(
     // Unica cannot write stays as it is and the operation goes on; the answer
     // says that the strict choice is off.
     match ensure_platform_line(root) {
+        Ok(PlatformLine::Incompatible(message)) => return Err(reject(RefusalCode::InvalidState, message)),
         Ok(PlatformLine::Untouched) => {}
         Ok(written) => warnings.push(serde_json::json!({
             "code": PLATFORM_LINE_WRITTEN_CODE,
@@ -458,11 +491,7 @@ const FORMER_PROJECTION_WARNING_CODE: &str = "former_runner_config_copy_kept";
 
 /// Before runner 0.17 Unica gave the runner a private copy of both config
 /// layers, secrets included, in `.build/unica/runner-project/` (keyed by the
-/// working copy under `UNICA_CACHE_DIR`). The runner recorded that directory as
-/// the holder of a file infobase; while it stays, the working copy itself is
-/// another, live holder. Removing it makes that record a gone holder (its
-/// directory is gone), which the next writing command of the working copy
-/// takes over. Only that directory and what the former store kept beside it
+/// working copy under `UNICA_CACHE_DIR`). Only that directory and what the former store kept beside it
 /// are removed: its lock directory and, in the cache of the working copy, the
 /// leftovers of an interrupted removal. A link or reparse point in their place
 /// is removed itself, never followed. Removal is idempotent, and a failure
@@ -509,7 +538,7 @@ fn remove_former_projection(root: &Path) -> Option<serde_json::Value> {
         serde_json::json!({
             "code": FORMER_PROJECTION_WARNING_CODE,
             "message": format!(
-                "the private copy of v8project.yaml and v8project.local.yaml that earlier Unica versions kept for the runner in {shown} could not be removed ({}); it may hold infobase credentials, and while it stays the runner may treat it as another working copy holding a file infobase; remove the directory",
+                "the private copy of v8project.yaml and v8project.local.yaml that earlier Unica versions kept for the runner in {shown} could not be removed ({}); it may hold infobase credentials; remove the directory",
                 error.kind()
             ),
         })
@@ -614,9 +643,26 @@ fn needs_platform_line(base: &Value, local: Option<&Value>) -> bool {
     designer && main_set && !pinned
 }
 
+/// Check both layers before adding the platform choice. Do not migrate
+/// settings on behalf of the user or include the supplied values in a refusal.
+pub(super) fn check_agent_settings(layer: &Value, name: &str) -> Result<(), String> {
+    if let Some(agent) = layer
+        .get("tools")
+        .and_then(|tools| tools.get("designer_agent"))
+    {
+        for key in ["live", "live-max"] {
+            if agent.get(key).is_some() {
+                return Err(format!("{name}: remove tools.designer_agent.{key}, which the bundled runner no longer supports"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What [`ensure_platform_line`] did with `v8project.local.yaml`.
 #[derive(Debug, PartialEq, Eq)]
 enum PlatformLine {
+    Incompatible(String),
     Untouched,
     /// The key went into the text; the rest of it is as written.
     Inserted,
@@ -642,6 +688,13 @@ fn ensure_platform_line(root: &Path) -> Result<PlatformLine, String> {
     let Ok(local) = read_yaml_config(root, LOCAL_NAME) else {
         return Ok(PlatformLine::Untouched);
     };
+    for (name, layer) in [(BASE_NAME, Some(&base)), (LOCAL_NAME, local.as_ref())] {
+        if let Some(layer) = layer {
+            if let Err(message) = check_agent_settings(layer, name) {
+                return Ok(PlatformLine::Incompatible(message));
+            }
+        }
+    }
     if !needs_platform_line(&base, local.as_ref()) {
         return Ok(PlatformLine::Untouched);
     }
@@ -857,7 +910,14 @@ pub(super) fn origin_kind_for_connection(
     root: &Path,
     is_file: impl FnOnce(&str) -> bool,
 ) -> Result<OriginKind, String> {
-    let Some(origin) = origin_section(root)? else {
+    classify_origin(origin_section(root)?, is_file)
+}
+
+fn classify_origin(
+    origin: Option<Value>,
+    is_file: impl FnOnce(&str) -> bool,
+) -> Result<OriginKind, String> {
+    let Some(origin) = origin else {
         return Ok(OriginKind::Undeclared);
     };
     if origin
@@ -878,9 +938,16 @@ pub(super) fn origin_kind_for_connection(
 }
 
 pub(super) fn origin_section(root: &Path) -> Result<Option<Value>, String> {
+    merge_origin(
+        read_yaml_config(root, BASE_NAME)?,
+        read_yaml_config(root, LOCAL_NAME)?,
+    )
+}
+
+fn merge_origin(base: Option<Value>, local: Option<Value>) -> Result<Option<Value>, String> {
     let mut origin: Option<Value> = None;
-    for file in [BASE_NAME, LOCAL_NAME] {
-        let Some(mut layer) = read_yaml_config(root, file)? else {
+    for (file, layer) in [(BASE_NAME, base), (LOCAL_NAME, local)] {
+        let Some(mut layer) = layer else {
             continue;
         };
         if let Some(section) = take_origin(&mut layer, file)? {
@@ -1070,6 +1137,41 @@ mod tests {
 source-set:
   - {name: main, type: CONFIGURATION, path: src}
 ";
+
+    #[test]
+    fn removed_agent_settings_name_the_layer_without_rewriting_either_file() {
+        for (key, value) in [("live", "false"), ("live", "true"), ("live-max", "3")] {
+            for file in [BASE_NAME, LOCAL_NAME] {
+                let settings = format!("tools:\n  designer_agent:\n    {key}: {value}\n");
+                let base = if file == BASE_NAME {
+                    format!("{DESIGNER_MAIN}{settings}")
+                } else {
+                    DESIGNER_MAIN.to_string()
+                };
+                let local = (file == LOCAL_NAME).then_some(settings.as_str());
+                let root = workspace(&base, local);
+                let refusal = prepare_working_copy(root.path(), "push", &CancellationToken::new())
+                    .unwrap_err();
+                let diagnostic = &refusal.diagnostics[0];
+                assert_eq!(diagnostic["code"], "invalid_state");
+                let message = diagnostic["message"].as_str().unwrap();
+                assert!(
+                    message.contains(file)
+                        && message.contains(&format!("tools.designer_agent.{key}"))
+                );
+                assert_eq!(
+                    std::fs::read_to_string(root.path().join(BASE_NAME)).unwrap(),
+                    base
+                );
+                assert_eq!(
+                    std::fs::read_to_string(root.path().join(LOCAL_NAME))
+                        .ok()
+                        .as_deref(),
+                    local
+                );
+            }
+        }
+    }
 
     /// Проект конфигуратора с основным набором запускается на линии формата:
     /// Unica дописывает `tools.platform.version: sources` в местный файл,
@@ -1518,14 +1620,14 @@ source-set:
             serde_json::json!({"reused": true, "kept": true, "holders": 2, "heldByUnica": true})
         );
         assert!(!held.to_string().contains("4242"));
-        let one_off = agent_receipt(&envelope(serde_json::json!({
-            "reused": false, "kept": false, "holders": [], "reason": "job"
+        let removed = agent_receipt(&envelope(serde_json::json!({
+            "reused": false, "kept": false, "holders": [], "reason": "removed"
         })))
         .unwrap();
         assert_eq!(
-            one_off,
+            removed,
             serde_json::json!({
-                "reused": false, "kept": false, "holders": 0, "heldByUnica": false, "reason": "job"
+                "reused": false, "kept": false, "holders": 0, "heldByUnica": false, "reason": "removed"
             })
         );
         // Без сессии управляемого агента ответ агента не называет.
@@ -1644,9 +1746,41 @@ source-set:
     }
 
     #[test]
+    fn project_history_rechecks_the_binary_before_a_second_dispatch() {
+        let parent = normalize_path_identity(&std::env::temp_dir()).unwrap();
+        let dir = tempfile::tempdir_in(parent).unwrap();
+        let exe = dir.path().join("runner");
+        let config = dir.path().join("v8project.yaml");
+        std::fs::write(&exe, b"first").unwrap();
+        std::fs::write(&config, b"{}").unwrap();
+        let runner = PinnedRunner::default();
+        runner.pin(crate::infrastructure::bundled_tools::program_stamp(&exe).unwrap());
+        let command = ProcessCommand {
+            program: exe.clone(),
+            args: vec![
+                "--config".into(),
+                config.display().to_string(),
+                "push".into(),
+            ],
+            cwd: dir.path().into(),
+            env: vec![],
+            env_remove: vec![],
+            capture_limits: None,
+            timeout: None,
+            cancellation: CancellationToken::new(),
+        };
+        drop(runner.lock_verified(&command).unwrap());
+        std::fs::rename(&exe, dir.path().join("previous")).unwrap();
+        std::fs::write(&exe, b"other").unwrap();
+        assert!(runner
+            .run_staged_with(&command, |_| panic!("replaced binary must not start"))
+            .is_err());
+    }
+
+    #[test]
     fn unknown_runner_versions_are_not_probed_by_executing_an_operation() {
         assert!(check_version(VERSION).is_ok());
-        assert!(check_version("0.19.14").is_ok());
+        assert!(check_version("0.19.14").is_err());
         for version in [
             "0.9.0",
             "0.11.3",

@@ -89,17 +89,19 @@ def validate_v8_runner_partial_load_list(payload: bytes, expected_path: str) -> 
         text_payload = payload
     else:
         text_payload = payload[len(bom) :]
-    if b"\n" in text_payload and b"\r\n" not in text_payload:
+    rest = text_payload.replace(b"\r\n", b"")
+    if b"\n" in rest or b"\r" in rest:
         errors.append("v8-runner partial-load list does not use CRLF line endings")
     try:
         contents = text_payload.decode("utf-8")
     except UnicodeDecodeError as error:
         errors.append(f"v8-runner partial-load list is not valid UTF-8: {error}")
         return errors
-    if expected_path not in contents:
-        errors.append(
-            f"v8-runner partial-load list is missing expected Cyrillic path: {expected_path}"
-        )
+    module = expected_path.replace("\\", "/")
+    expected = [module, module.removesuffix(".bsl") + ".xml"]
+    paths = contents.removesuffix("\r\n").replace("\\", "/").split("\r\n")
+    if sorted(paths) != sorted(expected):
+        errors.append(f"v8-runner partial-load list must name exactly {expected}, got {paths}")
     return errors
 
 
@@ -313,6 +315,15 @@ use std::{env, ffi::OsString, fs, path::PathBuf};
 
 fn main() {
     let fail_partial = env::var_os("UNICA_V8_RUNNER_FAIL_PARTIAL").is_some();
+    let expected = PathBuf::from(env::var_os("UNICA_V8_RUNNER_LOAD_SOURCE").unwrap());
+    for pair in env::args_os().skip(1).collect::<Vec<_>>().windows(2) {
+        if pair[0].to_string_lossy().eq_ignore_ascii_case("/LoadConfigFromFiles") {
+            let source = PathBuf::from(&pair[1]);
+            for file in ["Catalogs.Товары/ObjectModule.bsl", "Catalogs.Товары/ObjectModule.xml"] {
+                assert_eq!(fs::read(source.join(file)).unwrap(), fs::read(expected.join(file)).unwrap());
+            }
+        }
+    }
     let mut previous: Option<OsString> = None;
     for argument in env::args_os().skip(1) {
         if previous.as_deref() == Some(std::ffi::OsStr::new("-listFile")) {
@@ -384,6 +395,7 @@ fn main() {
         )
         environment = os.environ.copy()
         environment["UNICA_V8_RUNNER_CAPTURE_LIST"] = str(captured_list)
+        environment["UNICA_V8_RUNNER_LOAD_SOURCE"] = str(source_root)
         command = [
             str(runner),
             "--config",
@@ -746,20 +758,18 @@ def validate_v8_runner_external_build_calls(
         if not call.startswith("load-config\t"):
             continue
         fields = call.split("\t")
-        if len(fields) != 3:
+        if len(fields) != 4 or not fields[1]:
             errors.append(f"configuration load call is malformed: {call!r}")
             continue
-        _, source, extension = fields
+        _, source, extension, captured = fields
         try:
-            source_matches = Path(source).resolve() == configuration_root.resolve()
+            stage = Path(source).resolve()
+            if stage.parent != (work_path / "stage").resolve() or not stage.name.startswith("load-"):
+                errors.append("configuration load must stage the CONFIGURATION source-set under workPath")
+            if captured != (configuration_root / "Configuration.xml").read_bytes().hex():
+                errors.append("configuration load received different Configuration.xml bytes")
         except OSError as error:
-            errors.append(f"configuration load source could not be resolved: {error}")
-        else:
-            if not source_matches:
-                errors.append(
-                    "configuration load must read the CONFIGURATION source-set "
-                    f"{configuration_root}, got {source}"
-                )
+            errors.append(f"configuration load input could not be checked: {error}")
         if extension != "extension=false":
             errors.append("configuration load must not pass -Extension")
     for call in calls:
@@ -1064,7 +1074,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             let extension = arguments
                 .iter()
                 .any(|value| value.to_string_lossy().eq_ignore_ascii_case("-Extension"));
-            Some(format!("load-config\t{source}\textension={extension}"))
+            // The runner removes this staging directory before returning.
+            let directory = std::path::Path::new(&arguments[index + 1]);
+            if fs::read_dir(directory)?.count() != 1 {
+                return Err("unexpected entries in staged configuration".into());
+            }
+            let xml = fs::read(directory.join("Configuration.xml"))?;
+            let bytes: String = xml.iter().map(|byte| format!("{byte:02x}")).collect();
+            Some(format!("load-config\t{source}\textension={extension}\t{bytes}"))
         } else if argument.eq_ignore_ascii_case("/LoadExternalDataProcessorOrReportFromFiles") {
             Some("load-external".to_owned())
         } else if argument.eq_ignore_ascii_case("/DumpExternalDataProcessorOrReportToFiles") {

@@ -378,6 +378,7 @@ fn live_daemon_hands_slow_work_off_to_a_task_that_get_wait_and_cancel_observe() 
 
     let handoff = match call(&router, None) {
         Ok(CanonicalCallOutcome::Task(snapshot)) => snapshot,
+        Ok(CanonicalCallOutcome::ReservedTask(task)) => panic!("unconfirmed task: {task:?}"),
         Ok(CanonicalCallOutcome::Direct(result)) => {
             panic!("slow work answered directly: {result:?}")
         }
@@ -540,6 +541,7 @@ fn call_tool(
 fn task_of(outcome: Result<CanonicalCallOutcome, ErrorData>) -> V5DaemonTaskSnapshot {
     match outcome {
         Ok(CanonicalCallOutcome::Task(snapshot)) => snapshot,
+        Ok(CanonicalCallOutcome::ReservedTask(task)) => panic!("unconfirmed task: {task:?}"),
         Ok(CanonicalCallOutcome::Direct(result)) => panic!("unexpected direct: {result:?}"),
         Ok(CanonicalCallOutcome::Choice { choice, .. }) => panic!("unexpected choice: {choice:?}"),
         Err(error) => panic!("unexpected refusal: {error}"),

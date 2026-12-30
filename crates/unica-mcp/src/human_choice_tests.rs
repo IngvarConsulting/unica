@@ -991,7 +991,7 @@ async fn a_receipt_question_requires_the_same_workspace_and_exact_task_on_reconn
     let second = TaskId::new();
     let tasks = [make_task(first), make_task(second)];
     let choices = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let connect = |workspace: &str| {
+    let connect = |workspace: &str, handoff: Option<TaskId>| {
         let choices = Arc::clone(&choices);
         let saved = tasks.clone();
         let get: Arc<CanonicalTaskHandler> = Arc::new(move |id, _| {
@@ -1005,6 +1005,13 @@ async fn a_receipt_question_requires_the_same_workspace_and_exact_task_on_reconn
             assert_eq!(tool, V5ToolIdentity::Run);
             assert_eq!(args["op"], "pull");
             choices.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(next) = handoff {
+                return Ok(CanonicalCallOutcome::Task(canonical_snapshot(
+                    next,
+                    InvocationStatus::Completed,
+                    Some(DomainResult::success(LOADED)),
+                )));
+            }
             loaded()
         });
         let mut server = UnicaServer::with_canonical_v13_tasks(call, Arc::clone(&get), get);
@@ -1016,7 +1023,7 @@ async fn a_receipt_question_requires_the_same_workspace_and_exact_task_on_reconn
         spawn_unica_server(server).0
     };
     let read = |id| json!({"name":"unica.task.result","arguments":{"taskId":id,"waitMs":0},"_meta":modern_elicitation_meta()});
-    let mut origin_reader = connect(origin_path);
+    let mut origin_reader = connect(origin_path, None);
     origin_reader
         .send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":read(first)}))
         .await;
@@ -1030,7 +1037,7 @@ async fn a_receipt_question_requires_the_same_workspace_and_exact_task_on_reconn
             json!({human_choice::CHOICE_INPUT_KEY:{"action":"accept","content":{"choice":"pull"}}});
         params
     };
-    let mut foreign = connect(other.path().to_str().unwrap());
+    let mut foreign = connect(other.path().to_str().unwrap(), None);
     foreign
         .send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":reply_to(first)}))
         .await;
@@ -1040,7 +1047,7 @@ async fn a_receipt_question_requires_the_same_workspace_and_exact_task_on_reconn
         "{refused}"
     );
     foreign.shutdown().await;
-    let mut reconnected = connect(origin_path);
+    let mut reconnected = connect(origin_path, None);
     reconnected
         .send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":reply_to(second)}))
         .await;
@@ -1060,5 +1067,113 @@ async fn a_receipt_question_requires_the_same_workspace_and_exact_task_on_reconn
         "{answer}"
     );
     assert_eq!(choices.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(answer["result"]["structuredContent"]["data"]
+        .get("continuation")
+        .is_none());
     reconnected.shutdown().await;
+
+    let next = TaskId::new();
+    let mut pending = connect(origin_path, Some(next));
+    pending
+        .send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":reply_to(first)}))
+        .await;
+    let receipt = pending.receive().await;
+    let public = &receipt["result"]["structuredContent"];
+    assert_eq!(
+        public["data"]["continuation"],
+        json!({"fromTaskId":first, "toTaskId":next})
+    );
+    assert_eq!(public["data"]["task"]["taskId"], next.to_string());
+    assert_eq!(
+        public["next"],
+        json!([{"tool":"unica.task.result","args":{"taskId":next,"waitMs":0}}])
+    );
+    assert_eq!(choices.load(std::sync::atomic::Ordering::SeqCst), 2);
+    pending.shutdown().await;
+}
+
+// rule: INV.MCP.HUMAN-CHOICE
+// rule: INV.WIRE.LOST-SUBMIT-TASK-ID
+#[tokio::test]
+async fn only_a_confirmed_choice_task_links_its_receipt_to_the_observed_result() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use unica_execution_contract::invocation::{InvocationStatus, TaskId};
+
+    for (status, confirmed, oversized) in [
+        (InvocationStatus::Queued, false, false),
+        (InvocationStatus::Queued, true, false),
+        (InvocationStatus::Completed, true, false),
+        (InvocationStatus::Queued, true, true),
+    ] {
+        let first = TaskId::new();
+        let second = TaskId::new();
+        let mut refusal = DomainResult::canonical_rejection(
+            None,
+            unica_refusal::RefusalCode::InvalidState,
+            REFUSAL,
+        );
+        let mut question = choice();
+        if oversized {
+            // Escaping the arguments in the human-readable choice can exceed the wire budget.
+            let n = unica_execution_contract::result_size::MAX_CANONICAL_RESULT_BYTES / 6;
+            question.options[0]
+                .arguments
+                .insert("note".into(), json!("\u{1}".repeat(n)));
+        }
+        refusal.human_choice = Some(Box::new(question));
+        let saved = canonical_snapshot(first, InvocationStatus::Completed, Some(refusal));
+        let get: Arc<CanonicalTaskHandler> = Arc::new(move |id, _| {
+            assert_eq!(id, first);
+            Ok(saved.clone())
+        });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let call: Arc<CanonicalCallHandler> = Arc::new(move |_, args, _, _, _| {
+            assert_eq!(args["args"]["force"], true);
+            observed.fetch_add(1, Ordering::SeqCst);
+            let result =
+                (status == InvocationStatus::Completed).then(|| DomainResult::success(LOADED));
+            let next = canonical_snapshot(second, status, result);
+            Ok(if confirmed {
+                CanonicalCallOutcome::Task(next)
+            } else {
+                CanonicalCallOutcome::ReservedTask(next)
+            })
+        });
+        let (mut client, _) = spawn_unica_server(UnicaServer::with_canonical_v13_tasks(
+            call,
+            Arc::clone(&get),
+            get,
+        ));
+        initialize_with(&mut client, json!({"elicitation":{}})).await;
+        client
+            .send(json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"unica.task.result","arguments":{"taskId":first,"waitMs":0}}
+            }))
+            .await;
+        let asked = client.receive().await;
+        assert_eq!(asked["method"], "elicitation/create");
+        client
+            .send(json!({"jsonrpc":"2.0","id":asked["id"],
+            "result":{"action":"accept","content":{"choice":"overwrite"}}}))
+            .await;
+        let answer = client.receive().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        if oversized {
+            assert_eq!(answer["error"]["data"]["code"], "result_too_large");
+        } else {
+            let public = &answer["result"]["structuredContent"];
+            assert_eq!(public["data"]["task"]["taskId"], second.to_string());
+            assert_eq!(public["next"][0]["args"]["taskId"], second.to_string());
+            if status == InvocationStatus::Completed {
+                assert_eq!(public["next"][0]["args"]["waitMs"], 0);
+            }
+            assert_eq!(
+                public["data"].get("continuation").cloned(),
+                confirmed.then(|| json!({"fromTaskId":first,"toTaskId":second}))
+            );
+        }
+        client.shutdown().await;
+    }
 }

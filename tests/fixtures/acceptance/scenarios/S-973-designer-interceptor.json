@@ -1,0 +1,150 @@
+{
+  "id": "S-973-designer-interceptor",
+  "issue": 973,
+  "area": "Код BSL",
+  "task": "В модуле расширения перейти по имени «Сумма» в аннотации метода Ск_Итог.",
+  "workspace": "tests/fixtures/acceptance/workspace-module-relations",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "ext:CommonModule.Calc"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/belonging",
+          "eq": "borrowed"
+        },
+        {
+          "pointer": "/data/props/parentStatus",
+          "eq": "unavailable"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "ext:CommonModule.Calc.Method.Ск_Итог"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/title",
+          "eq": "Ск_Итог"
+        },
+        {
+          "pointer": "/data/props/extension/kind",
+          "eq": "changeAndValidate"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "ext:CommonModule.Calc.Method.Ск_Итог.Relations"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/data/props/sourceCoverage/complete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/kind",
+          "eq": "changeAndValidate"
+        },
+        {
+          "pointer": "/data/items/0/parentAt",
+          "eq": "main:CommonModule.Calc.Method.Сумма"
+        },
+        {
+          "pointer": "/data/items/0/declaration/at",
+          "eq": "ext:CommonModule.Calc.Method.Ск_Итог"
+        },
+        {
+          "pointer": "/data/items/0/target/at",
+          "eq": "main:CommonModule.Calc.Method.Сумма"
+        },
+        {
+          "pointer": "/data/items/0/argumentRange",
+          "eq": {
+            "start": {
+              "line": 0,
+              "character": 21
+            },
+            "end": {
+              "line": 0,
+              "character": 26
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/0/target/range",
+          "eq": {
+            "start": {
+              "line": 0,
+              "character": 8
+            },
+            "end": {
+              "line": 0,
+              "character": 13
+            }
+          }
+        }
+      ],
+      "captures": {
+        "target": {
+          "pointer": "/data/items/0/target/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.target"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonModule.Calc.Method.Сумма"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "Сумма"
+        },
+        {
+          "pointer": "/data/props/signature",
+          "eq": "Функция Сумма(Цена) Экспорт"
+        },
+        {
+          "pointer": "/data/props/declarationLine",
+          "eq": 1
+        }
+      ]
+    }
+  ],
+  "journey": {
+    "client": "designer",
+    "request": "В модуле расширения перейти по имени «Сумма» в аннотации метода Ск_Итог.",
+    "outcome": "Открывается объявление функции Сумма в основном модуле Calc.",
+    "last": 4
+  }
+}

@@ -74,6 +74,8 @@ impl TaskToolError {
 pub enum CompatibilityProjection {
     /// The initial modern receipt offers its result even if the Task already ended.
     Handoff,
+    /// A human answer to the indicated task led to a new, confirmed task.
+    Continuation(TaskId),
     State,
     TerminalResult,
 }
@@ -295,6 +297,16 @@ pub fn project_task_snapshot(
             "pollIntervalMs": snapshot.poll_interval_ms
         }
     });
+    let handoff = match projection {
+        CompatibilityProjection::Continuation(from) if from != snapshot.task_id => {
+            data["continuation"] = json!({
+                "fromTaskId": from.to_string(),
+                "toTaskId": snapshot.task_id.to_string(),
+            });
+            true
+        }
+        _ => projection == CompatibilityProjection::Handoff,
+    };
     if let Some(mut progress) = snapshot.progress.clone() {
         progress["taskId"] = json!(snapshot.task_id.to_string());
         data["progress"] = progress;
@@ -323,7 +335,7 @@ pub fn project_task_snapshot(
         snapshot.status,
         InvocationStatus::Queued | InvocationStatus::Working
     );
-    if working || projection == CompatibilityProjection::Handoff {
+    if working || handoff {
         let wait_ms = if working {
             snapshot.poll_interval_ms.min(DEFAULT_TASK_RESULT_WAIT_MS)
         } else {
@@ -552,6 +564,49 @@ mod tests {
         );
         assert_eq!(data["progress"]["percent"], progress["percent"]);
         assert_eq!(data["task"]["taskId"], data["progress"]["taskId"]);
+    }
+
+    // rule: INV.MCP.HUMAN-CHOICE
+    #[test]
+    fn a_confirmed_continuation_points_only_to_the_new_task_even_after_completion() {
+        let first = TaskId::new();
+        for status in [
+            InvocationStatus::Queued,
+            InvocationStatus::Working,
+            InvocationStatus::Completed,
+            InvocationStatus::Failed,
+            InvocationStatus::Cancelled,
+        ] {
+            let mut next = snapshot(status);
+            if status == InvocationStatus::Completed {
+                next.result = Some(DomainResult::success("finished"));
+            }
+            let receipt =
+                project_task_snapshot(&next, CompatibilityProjection::Continuation(first)).unwrap();
+            let data = receipt.data.unwrap();
+            let id = next.task_id.to_string();
+            assert_eq!(data["task"]["taskId"], id);
+            assert_eq!(
+                data["continuation"],
+                json!({"fromTaskId":first.to_string(), "toTaskId":id})
+            );
+            let working = matches!(status, InvocationStatus::Queued | InvocationStatus::Working);
+            let wait = if working { next.poll_interval_ms } else { 0 };
+            assert_eq!(
+                receipt.next,
+                vec![json!({
+                    "tool":"unica.task.result", "args":{"taskId":id,"waitMs":wait}
+                })]
+            );
+            for view in [
+                CompatibilityProjection::State,
+                CompatibilityProjection::Handoff,
+                CompatibilityProjection::Continuation(next.task_id),
+            ] {
+                let same = project_task_snapshot(&next, view).unwrap();
+                assert!(same.data.unwrap().get("continuation").is_none());
+            }
+        }
     }
 
     /// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS

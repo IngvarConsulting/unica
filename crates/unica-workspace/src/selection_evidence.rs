@@ -1828,6 +1828,14 @@ fn checkpointed_bytes_equal(
 }
 
 impl RetainedSourceSelectionEvidence {
+    /// Names in the retained project map, including sets without a reader, sorted by name.
+    pub fn source_set_names(&self) -> impl Iterator<Item = &str> {
+        self.admitted_semantic
+            .source_sets
+            .iter()
+            .map(|set| set.name.as_str())
+    }
+
     /// The paths in the admitted map, including declared sets without a reader.
     pub fn source_set_paths(&self) -> impl Iterator<Item = &str> {
         self.admitted_semantic

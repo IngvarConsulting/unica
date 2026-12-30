@@ -13,19 +13,15 @@ impl OutlineRegion {
     }
 }
 
-use crate::{CodeOutlineMethod, CodeOutlineMethodKind, CodeOutlineParameter};
+use crate::{parse_syntax, CodeOutlineMethod, CodeOutlineMethodKind, CodeOutlineParameter};
 use bsl_syntax::ast::{AstNode, FunctionDef, Param, ProcedureDef};
 use bsl_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
-
-fn parse_bsl_syntax(text: &str) -> bsl_syntax::Parse<SyntaxNode> {
-    bsl_parser::parse(text)
-}
 
 pub fn parse_module(text: &str) -> Result<(Vec<CodeOutlineMethod>, Vec<OutlineRegion>), String> {
     if text.len() > u32::MAX as usize {
         return Err("BSL module is too large for the analyzer parser".to_string());
     }
-    let parsed = parse_bsl_syntax(text);
+    let parsed = parse_syntax(text);
     if !parsed.errors().is_empty() {
         return Err(format!(
             "BSL module cannot be outlined because the parser reported {} diagnostic(s)",
@@ -354,7 +350,7 @@ pub fn misplaced_variable_declarations(text: &str) -> Vec<crate::DiagnosticRange
     if text.len() > u32::MAX as usize {
         return Vec::new();
     }
-    let parsed = parse_bsl_syntax(text);
+    let parsed = parse_syntax(text);
     if !parsed.errors().is_empty() {
         return Vec::new();
     }
@@ -494,7 +490,7 @@ impl Section {
 }
 
 pub fn outline_regions(text: &str) -> Vec<OutlineRegion> {
-    let parsed = parse_bsl_syntax(text);
+    let parsed = parse_syntax(text);
     let markers = parsed
         .syntax_node()
         .descendants()

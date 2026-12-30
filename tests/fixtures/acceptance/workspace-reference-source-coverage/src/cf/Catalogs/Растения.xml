@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+	<Catalog uuid="cd7cbcba-18b2-5c19-8430-1c6b6779a259">
+		<Properties>
+			<Name>Растения</Name>
+		</Properties>
+		<ChildObjects>
+			<Attribute uuid="7e73f540-cbbe-56bf-bc99-6dd78f2d693d">
+				<Properties>
+					<Name>ОсновнаяГрядка</Name>
+					<Type><v8:Type>cfg:CatalogRef.Грядки</v8:Type></Type>
+				</Properties>
+			</Attribute>
+		</ChildObjects>
+	</Catalog>
+</MetaDataObject>
