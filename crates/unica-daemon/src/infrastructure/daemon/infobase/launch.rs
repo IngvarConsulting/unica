@@ -12,15 +12,13 @@
 //! источник, — но не командная строка, не путь к бинарю и не строка
 //! соединения: у выгрузок то же правило (`INV.RUNTIME.V13-INFOBASE-EXPORTS`).
 
-use super::protocol::InvocationRequest;
-use super::v13_infobase_exports::{
+use super::super::protocol::InvocationRequest;
+use super::super::v13_infobase_exports::{
     closed_workspace_relative_path, digest_optional_workspace_file, digest_required_workspace_file,
-    missing_runner_rejection, note_config_warnings, resolve_bundled_runner,
-    runner_envelope_refusal, runner_rejection, runner_start_rejection, RunnerAbsence, CONFIG_NAME,
-    RUNNER_OUTPUT_LIMIT,
+    note_config_warnings, runner_envelope_refusal, runner_rejection, runner_start_rejection,
+    CONFIG_NAME, RUNNER_OUTPUT_LIMIT,
 };
 use crate::application::v13::tool_catalog::PINNED_RUNNER;
-use crate::infrastructure::workspace::discover_workspace;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -34,7 +32,7 @@ use unica_refusal::RefusalCode;
 use unica_source_contract::{debug_source::DebugServerUrl, workspace::WorkspaceContext};
 use unica_work_control::cancellation::{CancellationToken, CANCELLED_PREFIX};
 
-pub(super) const OPERATION: &str = "launch";
+pub(in super::super) const OPERATION: &str = "launch";
 /// Имя команды в конверте раннера: у `launch` оно не совпадает с именем
 /// операции словаря, в отличие от семейства `infobase`.
 const RUNNER_COMMAND: &str = "launch";
@@ -98,21 +96,21 @@ struct LaunchArguments {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct PreparedClientRun {
+pub(in super::super) struct PreparedClientRun {
     arguments: LaunchArguments,
     dry_run: bool,
     context: WorkspaceContext,
 }
 
 #[derive(Debug)]
-pub(super) enum PreparedTerminalRun {
+pub(in super::super) enum PreparedTerminalRun {
     Client(PreparedClientRun),
-    Web(super::v13_web_run::PreparedWebRun),
-    DebugServer(super::v13_debug_server::PreparedDebugServer),
+    Web(super::super::v13_web_run::PreparedWebRun),
+    DebugServer(super::super::v13_debug_server::PreparedDebugServer),
 }
 
 impl PreparedTerminalRun {
-    pub(super) fn workspace_identity_hash(&self) -> SafeIdentityHash {
+    pub(in super::super) fn workspace_identity_hash(&self) -> SafeIdentityHash {
         match self {
             Self::Client(run) => run.workspace_identity_hash(),
             Self::Web(run) => run.workspace_identity_hash(),
@@ -120,7 +118,7 @@ impl PreparedTerminalRun {
         }
     }
 
-    pub(super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
+    pub(in super::super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
         match self {
             Self::Client(run) => run.execute(cancellation),
             Self::Web(run) => run.execute(cancellation),
@@ -129,21 +127,24 @@ impl PreparedTerminalRun {
     }
 }
 
-pub(super) enum Preparation {
+pub(in super::super) enum Preparation {
     NotApplicable,
     Rejected(Box<DomainResult>),
     Ready(Arc<PreparedTerminalRun>),
 }
 
-pub(super) fn prepare(request: &InvocationRequest) -> Preparation {
+pub(in super::super) fn prepare(request: &InvocationRequest) -> Preparation {
     if request.tool() != ToolIdentity::Run {
         return Preparation::NotApplicable;
     }
     let operation = request.arguments().get("op").and_then(Value::as_str);
     let prepared = match operation {
-        Some(super::v13_web_run::PUBLISH) => {
-            super::v13_web_run::PreparedWebRun::parse(request, super::v13_web_run::PUBLISH)
-                .map(PreparedTerminalRun::Web)
+        Some(super::super::v13_web_run::PUBLISH) => {
+            super::super::v13_web_run::PreparedWebRun::parse(
+                request,
+                super::super::v13_web_run::PUBLISH,
+            )
+            .map(PreparedTerminalRun::Web)
         }
         Some(OPERATION)
             if request
@@ -153,14 +154,15 @@ pub(super) fn prepare(request: &InvocationRequest) -> Preparation {
                 .and_then(Value::as_str)
                 == Some("web") =>
         {
-            super::v13_web_run::PreparedWebRun::parse(request, OPERATION)
+            super::super::v13_web_run::PreparedWebRun::parse(request, OPERATION)
                 .map(PreparedTerminalRun::Web)
         }
         Some(OPERATION) => PreparedClientRun::parse(request).map(PreparedTerminalRun::Client),
-        Some(operation @ (super::v13_debug_server::START | super::v13_debug_server::STOP)) => {
-            super::v13_debug_server::PreparedDebugServer::parse(request, operation)
-                .map(PreparedTerminalRun::DebugServer)
-        }
+        Some(
+            operation @ (super::super::v13_debug_server::START
+            | super::super::v13_debug_server::STOP),
+        ) => super::super::v13_debug_server::PreparedDebugServer::parse(request, operation)
+            .map(PreparedTerminalRun::DebugServer),
         _ => return Preparation::NotApplicable,
     };
     match prepared {
@@ -192,13 +194,7 @@ impl PreparedClientRun {
                 "launch is terminal and takes no ifRev: it changes neither sources nor the infobase",
             ));
         }
-        let context =
-            discover_workspace(Some(PathBuf::from(request.workspace_hint()))).map_err(|error| {
-                reject(
-                    RefusalCode::ProviderUnavailable,
-                    format!("workspace discovery failed: {error}"),
-                )
-            })?;
+        let context = super::request_workspace(request, OPERATION)?;
         let arguments = parse_launch_arguments(args, &context)?;
         Ok(Self {
             arguments,
@@ -207,20 +203,22 @@ impl PreparedClientRun {
         })
     }
 
-    pub(super) fn workspace_identity_hash(&self) -> SafeIdentityHash {
+    pub(in super::super) fn workspace_identity_hash(&self) -> SafeIdentityHash {
         let mut hasher = Sha256::new();
         hasher.update(b"unica-v13-client-run-workspace-v1\0");
         hasher.update(self.context.workspace_root.as_os_str().as_encoded_bytes());
         SafeIdentityHash::from_sha256(hasher.finalize().into())
     }
 
-    pub(super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
-        super::runner::with_bundled_runner(
+    pub(in super::super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
+        super::runner::execute(
             &self.context.workspace_root,
             &self.context.cwd,
             OPERATION,
             cancellation,
-            |runner, cancellation| execute_with_runner(self, runner, cancellation),
+            |runner, cancellation, resolved| {
+                execute_with_resolved_runner(self, runner, cancellation, &resolved.tool)
+            },
         )
     }
 }
@@ -445,18 +443,6 @@ fn parse_launch_arguments_for_runner(
         application_parameter,
         wait_timeout_ms: if wait_for_exit { wait_timeout_ms } else { None },
     })
-}
-
-fn execute_with_runner(
-    prepared: &PreparedClientRun,
-    runner: &dyn ProcessRunner,
-    cancellation: CancellationToken,
-) -> DomainResult {
-    let tool = match resolve_bundled_runner(&prepared.context.cwd) {
-        Ok(resolved) => resolved.tool,
-        Err(message) => return reject_absent_runner(message),
-    };
-    execute_with_resolved_runner(prepared, runner, cancellation, &tool)
 }
 
 fn execute_with_resolved_runner(
@@ -1043,12 +1029,6 @@ fn public_arguments(prepared: &PreparedClientRun) -> Value {
 
 fn reject(code: RefusalCode, message: impl Into<String>) -> DomainResult {
     DomainResult::canonical_rejection(Some(OPERATION.to_string()), code, message)
-}
-
-/// Поставляемого раннера нет: маршрут один на все операции `run`, уточнение
-/// `provider_absent` назначает общий помощник.
-fn reject_absent_runner(absence: RunnerAbsence) -> DomainResult {
-    missing_runner_rejection(Some(OPERATION.to_string()), absence)
 }
 
 #[cfg(test)]

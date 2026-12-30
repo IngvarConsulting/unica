@@ -43,6 +43,8 @@ use unica_work_control::cancellation::CancellationToken;
 use unica_work_control::provider_deadline::ProviderDeadline;
 use unica_workspace::actor::SourceWriteLane;
 
+pub(super) use invocation_service::workspace_admission::admit_history;
+
 /// Безымянный неуспех — только для стенда.
 ///
 /// На проводе такого ответа нет: у отказа канонической поверхности есть код из
@@ -724,6 +726,7 @@ enum ActorBoundCanonicalInvocationState {
     },
     Extensions {
         extensions: Arc<super::v13_extensions::PreparedExtensions>,
+        source_writes: Option<SourceWriteLane>,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
         delivery: RunnerCall,
     },
@@ -735,7 +738,7 @@ enum ActorBoundCanonicalInvocationState {
     /// Терминальный запуск клиента: как выгрузка, готовится до admission
     /// PlatformXml и известен длинным по внешнему процессу.
     ClientRun {
-        launch: Arc<super::v13_client_run::PreparedTerminalRun>,
+        launch: Arc<super::infobase::launch::PreparedTerminalRun>,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
         delivery: RunnerCall,
     },
@@ -759,7 +762,7 @@ enum ActorBoundCanonicalInvocationState {
     /// Импорт исходников в базу: previewApply с забором, известен длинным по
     /// внешнему процессу.
     SourceImport {
-        import: Arc<super::v13_source_import::PreparedSourceImport>,
+        import: Arc<super::infobase::push::PreparedSourceImport>,
         source_writes: SourceWriteLane,
         workspace_identity_hash: unica_execution_contract::invocation::SafeIdentityHash,
         delivery: RunnerCall,
@@ -814,6 +817,7 @@ enum PreparedCanonicalInvocationState {
     },
     Extensions {
         extensions: Arc<super::v13_extensions::PreparedExtensions>,
+        source_writes: Option<SourceWriteLane>,
         delivery: RunnerCall,
     },
     InfobaseExport {
@@ -821,7 +825,7 @@ enum PreparedCanonicalInvocationState {
         delivery: RunnerCall,
     },
     ClientRun {
-        launch: Arc<super::v13_client_run::PreparedTerminalRun>,
+        launch: Arc<super::infobase::launch::PreparedTerminalRun>,
         delivery: RunnerCall,
     },
     InfobaseCheck {
@@ -837,7 +841,7 @@ enum PreparedCanonicalInvocationState {
         delivery: RunnerCall,
     },
     SourceImport {
-        import: Arc<super::v13_source_import::PreparedSourceImport>,
+        import: Arc<super::infobase::push::PreparedSourceImport>,
         source_writes: SourceWriteLane,
         delivery: RunnerCall,
     },
@@ -1151,9 +1155,14 @@ impl V5CanonicalInvocationRuntime {
             }
             super::v13_extensions::Preparation::Ready(extensions) => {
                 let workspace_identity_hash = extensions.workspace_identity_hash();
+                let source_writes = extensions
+                    .source_write_root()
+                    .map(|root| self.source_write_lane(root))
+                    .transpose()?;
                 return Ok(V5ActorBoundCanonicalInvocation(
                     ActorBoundCanonicalInvocationState::Extensions {
                         extensions,
+                        source_writes,
                         workspace_identity_hash,
                         delivery: run_delivery.clone(),
                     },
@@ -1176,12 +1185,12 @@ impl V5CanonicalInvocationRuntime {
                 ));
             }
         }
-        match super::v13_client_run::prepare(&request) {
-            super::v13_client_run::Preparation::NotApplicable => {}
-            super::v13_client_run::Preparation::Rejected(result) => {
+        match super::infobase::launch::prepare(&request) {
+            super::infobase::launch::Preparation::NotApplicable => {}
+            super::infobase::launch::Preparation::Rejected(result) => {
                 return Err(V5CanonicalPrepareError::Rejected(result))
             }
-            super::v13_client_run::Preparation::Ready(launch) => {
+            super::infobase::launch::Preparation::Ready(launch) => {
                 let workspace_identity_hash = launch.workspace_identity_hash();
                 return Ok(V5ActorBoundCanonicalInvocation(
                     ActorBoundCanonicalInvocationState::ClientRun {
@@ -1254,12 +1263,15 @@ impl V5CanonicalInvocationRuntime {
                 ));
             }
         }
-        match super::v13_source_import::prepare(&request) {
-            super::v13_source_import::Preparation::NotApplicable => {}
-            super::v13_source_import::Preparation::Rejected(result) => {
+        match super::infobase::push::prepare(&request) {
+            super::infobase::push::Preparation::NotApplicable => {}
+            super::infobase::push::Preparation::Rejected(result) => {
                 return Err(V5CanonicalPrepareError::Rejected(result))
             }
-            super::v13_source_import::Preparation::Ready(import) => {
+            super::infobase::push::Preparation::Ready(mut import) => {
+                if let Some(import) = Arc::get_mut(&mut import) {
+                    import.projects.0 = Some(self.workspace_actors.clone())
+                }
                 let workspace_identity_hash = import.workspace_identity_hash();
                 let source_writes = self.source_write_lane(import.workspace_root())?;
                 return Ok(V5ActorBoundCanonicalInvocation(
@@ -1508,11 +1520,13 @@ impl V5ActorBoundCanonicalInvocation {
             }
             ActorBoundCanonicalInvocationState::Extensions {
                 extensions,
+                source_writes,
                 delivery,
                 ..
             } => Ok(V5PreparedCanonicalInvocation(
                 PreparedCanonicalInvocationState::Extensions {
                     extensions,
+                    source_writes,
                     delivery,
                 },
             )),
@@ -1695,9 +1709,20 @@ impl V5PreparedCanonicalInvocation {
             }
             PreparedCanonicalInvocationState::Extensions {
                 extensions,
+                source_writes,
                 delivery,
             } => Ok(delivery.execute(cancellation, |cancellation| {
-                extensions.execute(cancellation)
+                if let Some(lane) = source_writes {
+                    exclude_source_writes(
+                        &lane,
+                        "extensions.create",
+                        false,
+                        cancellation,
+                        |cancellation| extensions.execute(cancellation),
+                    )
+                } else {
+                    extensions.execute(cancellation)
+                }
             })),
             PreparedCanonicalInvocationState::InfobaseExport { export, delivery } => {
                 Ok(delivery.execute(cancellation, |cancellation| export.execute(cancellation)))
@@ -1741,7 +1766,13 @@ impl V5PreparedCanonicalInvocation {
                         "pull",
                         !export.holds_source_writes(),
                         cancellation,
-                        |cancellation| export.execute(cancellation),
+                        |cancellation| {
+                            let result = export.execute(cancellation);
+                            if export.holds_source_writes() {
+                                source_writes.invalidate_sources();
+                            }
+                            result
+                        },
                     )
                 }))
             }
@@ -1773,7 +1804,13 @@ impl V5PreparedCanonicalInvocation {
                         super::v13_source_export::REEXPORT,
                         false,
                         cancellation,
-                        |cancellation| export.execute(cancellation),
+                        |cancellation| {
+                            let result = export.execute(cancellation);
+                            if export.holds_source_writes() {
+                                source_writes.invalidate_sources();
+                            }
+                            result
+                        },
                     )
                 });
                 // A refused re-export is the answer: the edit does not run.

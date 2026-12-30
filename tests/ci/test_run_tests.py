@@ -4,30 +4,19 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
+import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
-import os
+from types import SimpleNamespace
 from unittest import mock
 
-# The fixtures describe the CI layout, where the build directory is the
-# workspace's own `target`. A session sets `CARGO_TARGET_DIR`; the scripts
-# under test would follow it, so this module's tests run without the variable.
-_CARGO_ENV = mock.patch.dict(os.environ)
-
-
-def setUpModule() -> None:
-    _CARGO_ENV.start()
-    os.environ.pop("CARGO_TARGET_DIR", None)
-
-
-def tearDownModule() -> None:
-    _CARGO_ENV.stop()
-
-
-
 MODULE_PATH = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "run-tests.py"
+
 
 def load_module():
     spec = importlib.util.spec_from_file_location("run_tests", MODULE_PATH)
@@ -39,6 +28,37 @@ def load_module():
 
 
 class RunTestsSeamTests(unittest.TestCase):
+    def test_ci_fixtures_preserve_empty_git_settings_for_child_processes(self) -> None:
+        # On Windows, os.environ can still show an empty value that a child no longer receives.
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
+        env.update(
+            GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="demo.empty", GIT_CONFIG_VALUE_0="",
+            CARGO_TARGET_DIR="outside-target", GITHUB_RUN_ID="777",
+        )
+        probe = textwrap.dedent("""
+            import subprocess, sys, unittest
+            sys.path.insert(0, "tests/ci")
+            result = unittest.main(module=None, exit=False).result
+            if not result.wasSuccessful() or result.testsRun != 1 or result.skipped:
+                sys.exit(1)
+            value = subprocess.check_output(["git", "config", "--get", "demo.empty"])
+            if value != b"\\n":
+                sys.exit(f"Expected an empty Git setting, got {value!r}")
+        """)
+        for name in (
+            "test_collect_results.CollectResultsTests."
+            "test_current_nonarchive_producer_retains_whole_invocation_identity_without_guessing_lane",
+            "test_run_tests.RunTestsSeamTests."
+            "test_documentation_selects_small_in_both_suites_without_changing_queue_profile",
+            "test_run_tests.GateProfileTests.test_each_gate_maps_to_its_own_nextest_profile_and_junit_directory",
+        ):
+            with self.subTest(test=name):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-c", probe, name],
+                    cwd=MODULE_PATH.parents[2], env=env, capture_output=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+
     def test_documentation_selects_small_in_both_suites_without_changing_queue_profile(self) -> None:
         module = load_module()
         self.assertEqual(module.python_matrix("queue", docs_only=True), [
@@ -131,9 +151,6 @@ class RunTestsSeamTests(unittest.TestCase):
         Иначе модуль, импортирующий скрипт конвейера, падает на импорте и
         считается упавшим тестом — так и было на первом прогоне.
         """
-        import subprocess
-        import sys
-
         runner = MODULE_PATH.with_name("run-unittest.py")
         listing = subprocess.run(
             [sys.executable, str(runner), "-s", "tests/ci", "--plan-only"],
@@ -242,6 +259,9 @@ class GateProfileTests(unittest.TestCase):
 
     def test_each_gate_maps_to_its_own_nextest_profile_and_junit_directory(self) -> None:
         module = load_module()
+        # CI uses the workspace target even when the local session sets CARGO_TARGET_DIR.
+        self.enterContext(mock.patch("cargo_target.os", SimpleNamespace(environ={})))
+        nextest = module.REPO_ROOT / "target" / "nextest"
 
         ledger = [
             "-p", "unica-product", "--features", "receipt-ledger-test-support",
@@ -260,8 +280,8 @@ class GateProfileTests(unittest.TestCase):
                     # Контракт с проверками обвязки — один вызов: одна сборка с признаком.
                     self.assertEqual(commands[1], ["cargo", "nextest", "run", *ledger, "--profile", gate])
                     self.assertEqual(len(commands), 2)
-                self.assertEqual(module.nextest_junit(gate).parts[-3:], ("nextest", gate, "junit.xml"))
-        self.assertEqual(module.nextest_junit("all").parts[-3:], ("nextest", "default", "junit.xml"))
+                self.assertEqual(module.nextest_junit(gate), nextest / gate / "junit.xml")
+        self.assertEqual(module.nextest_junit("all"), nextest / "default" / "junit.xml")
 
     def test_plan_lists_exactly_the_selections_the_run_executes(self) -> None:
         """Состав и прогон — один отбор: `list` повторяет `run` флаг в флаг."""

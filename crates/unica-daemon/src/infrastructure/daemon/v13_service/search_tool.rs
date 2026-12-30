@@ -272,7 +272,32 @@ impl CanonicalV13ReadService {
                 }
             }
         };
-        self.text_search_page(&sources, scan, binding, stored, offset, mode, cancellation)
+        let suggest_ignoring_case = !regex
+            && !ignore_case
+            && count_totals
+            && scan.end == TextScanEnd::Complete
+            && scan.uncovered == 0
+            && scan.hits.is_empty();
+        let mut result =
+            self.text_search_page(&sources, scan, binding, stored, offset, mode, cancellation);
+        if result.ok && suggest_ignoring_case && query.chars().any(char::is_alphabetic) {
+            let mut args = arguments.clone();
+            args.insert("ignoreCase".to_owned(), Value::Bool(true));
+            result.next.push(json!({
+                "tool": "unica.search",
+                "args": args,
+                "reason": "поиск без учёта регистра",
+            }));
+
+            // The suggested literal compiles as a regex and the hint takes
+            // space in the same canonical result as the proven empty page.
+            if unica_execution_contract::result_size::canonical_result_size(&result).is_err()
+                || TextQuery::new(query, false, true).is_err()
+            {
+                result.next.pop();
+            }
+        }
+        result
     }
 
     /// Checks a text-search scope against the admitted source set before

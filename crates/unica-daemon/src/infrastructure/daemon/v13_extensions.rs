@@ -2,6 +2,7 @@
 //! Installed extensions belong to the infobase, not to the source-set tree.
 //! Even inventory starts a platform session, so every operation is previewApply.
 
+use super::infobase::INFOBASE_NAME;
 use super::protocol::InvocationRequest;
 use super::v13_infobase_exports::{
     digest_optional_workspace_file, digest_required_workspace_file, missing_runner_rejection,
@@ -9,7 +10,6 @@ use super::v13_infobase_exports::{
     valid_1c_identifier, validate_provider_receipt, CONFIG_NAME, LOCAL_CONFIG_NAME,
     RUNNER_OUTPUT_LIMIT,
 };
-use super::v13_source_import::INFOBASE_NAME;
 use crate::infrastructure::workspace::discover_workspace;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -29,6 +29,7 @@ enum Operation {
     List,
     Delete,
     Activate,
+    Create,
 }
 
 const IBCMD_DBMS_REQUIRED: &str = "server-based IBCMD connection requires infobase.dbms";
@@ -48,6 +49,7 @@ impl Operation {
     fn parse(name: &str) -> Option<Self> {
         match name {
             "extensions.list" => Some(Self::List),
+            "extensions.create" => Some(Self::Create),
             "push" => Some(Self::Delete),
             "extensions.set" => Some(Self::Activate),
             _ => None,
@@ -56,6 +58,7 @@ impl Operation {
     const fn name(self) -> &'static str {
         match self {
             Self::List => "extensions.list",
+            Self::Create => "extensions.create",
             Self::Delete => "push",
             Self::Activate => "extensions.set",
         }
@@ -63,6 +66,7 @@ impl Operation {
     const fn command(self) -> &'static str {
         match self {
             Self::List => "list",
+            Self::Create => "create",
             Self::Delete => "delete",
             Self::Activate => "activate",
         }
@@ -98,6 +102,15 @@ pub(super) fn prepare(request: &InvocationRequest) -> Preparation {
     else {
         return Preparation::NotApplicable;
     };
+    if operation == Operation::Create
+        && !crate::application::v13::tool_catalog::PINNED_RUNNER.extension_create_from_sources
+    {
+        return Preparation::Rejected(Box::new(rejection(
+            operation,
+            RefusalCode::UnsupportedOperation,
+            "extension creation by source set is unavailable with the bundled runner",
+        )));
+    }
     if operation == Operation::Delete
         && request
             .arguments()
@@ -157,6 +170,10 @@ impl PreparedExtensions {
             call: request.arguments().clone(),
         })
     }
+    pub(super) fn source_write_root(&self) -> Option<&Path> {
+        (self.operation == Operation::Create && !self.dry_run)
+            .then_some(&self.context.workspace_root)
+    }
     pub(super) fn workspace_identity_hash(&self) -> SafeIdentityHash {
         let mut hasher = Sha256::new();
         hasher.update(b"unica-v13-extension-workspace-v1\0");
@@ -190,7 +207,38 @@ impl PreparedExtensions {
             .map_err(|e| self.fail(RefusalCode::InvalidState, e))?;
         let local = digest_optional_workspace_file(root, Path::new(LOCAL_CONFIG_NAME))
             .map_err(|e| self.fail(RefusalCode::InvalidState, e))?;
-        Ok(json!({"config":config, "localConfig":local}))
+        let mut inputs = json!({"config":config, "localConfig":local});
+        if self.operation == Operation::Create {
+            let yaml = super::v13_workspace_bootstrap::read_yaml_config(root, CONFIG_NAME)
+                .map_err(|e| self.fail(RefusalCode::InvalidState, e))?
+                .unwrap_or_default();
+            let name = self.args["sourceSet"]
+                .as_str()
+                .expect("validated source set");
+            let mut declared = yaml["source-set"]
+                .as_sequence()
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry["name"].as_str() == Some(name));
+            let Some(set) = declared.next().filter(|set| {
+                set["type"].as_str() == Some("EXTENSION") && declared.next().is_none()
+            }) else {
+                return Err(self.fail(
+                    RefusalCode::BadValue,
+                    "extensions.create requires one declared extension source set",
+                ));
+            };
+            let path = set["path"].as_str().ok_or_else(|| {
+                self.fail(RefusalCode::InvalidState, "missing extension source path")
+            })?;
+            let descriptor = super::v13_infobase_exports::closed_workspace_relative_path(path)
+                .map_err(|e| self.fail(RefusalCode::InvalidState, e))?
+                .join("Configuration.xml");
+            let digest = digest_required_workspace_file(root, &descriptor)
+                .map_err(|e| self.fail(RefusalCode::InvalidState, e))?;
+            inputs["descriptor"] = json!({"path":descriptor,"sha256":digest});
+        }
+        Ok(inputs)
     }
     /// Display declarations from structured config, never parse the runner's prose.
     /// Relative connection paths retain their declared form and name their base.
@@ -292,7 +340,15 @@ impl PreparedExtensions {
             "extensions".into(),
             self.operation.command().into(),
         ];
-        if self.operation != Operation::List {
+        if self.operation == Operation::Create {
+            args.extend([
+                "--source-set".into(),
+                self.args["sourceSet"]
+                    .as_str()
+                    .expect("validated source set")
+                    .into(),
+            ]);
+        } else if self.operation != Operation::List {
             args.extend([
                 "--name".into(),
                 self.extension_name()
@@ -436,7 +492,13 @@ impl PreparedExtensions {
                 .as_array()
                 .ok_or_else(|| invalid("extension change has no steps"))?;
             if steps.len() != 1
-                || steps[0]["target"] != *self.extension_name()
+                || if self.operation == Operation::Create {
+                    !steps[0]["target"]
+                        .as_str()
+                        .is_some_and(|v| v.len() <= 256 && valid_1c_identifier(v))
+                } else {
+                    steps[0]["target"] != *self.extension_name()
+                }
                 || steps[0]["action"] != self.action()
                 || steps[0]["ok"] != true
             {
@@ -482,26 +544,18 @@ impl PreparedExtensions {
             ));
         }
 
-        if !self.dry_run
-            && !self.operation.reads()
-            && !super::v13_infobase_another_copy::consented(&self.call)
-        {
-            if let Some(refusal) = super::v13_infobase_another_copy::refusal_for(
-                self.operation.name(),
-                &preview,
-                &self.call,
-            ) {
-                return Err(refusal);
-            }
+        let mut plan = json!({"op":self.operation.name(),"args":self.args,"target":target,"provider":receipt["selected"],"providerOrigin":receipt["origin"]["kind"],"requiresPlatform":true,"deletesExtensionData":self.operation == Operation::Delete});
+        if self.operation == Operation::Create {
+            plan["name"] = preview["data"]["steps"][0]["target"].clone();
+            plan["action"] = json!("create");
         }
-        let plan = json!({"op":self.operation.name(),"args":self.args,"target":target,"provider":receipt["selected"],"providerOrigin":receipt["origin"]["kind"],"requiresPlatform":true,"deletesExtensionData":self.operation == Operation::Delete});
         if self.dry_run {
             let mut result =
                 DomainResult::success("extension operation planned without starting the platform");
             result.data = Some(json!({"op":self.operation.name(),"dryRun":true,"plan":plan}));
 
             result.next.push(json!({"tool":"unica.run","args":{"op":self.operation.name(),"args":self.args,"dryRun":false},"reason":"execute with the current arguments; preview does not inspect infobase state"}));
-            super::v13_infobase_exports::note_runner_warnings(&mut result, &preview);
+            super::v13_infobase_exports::note_config_warnings(&mut result, &preview);
             return Ok(result);
         }
         let applied = self.invoke(runner, tool, &cancellation, false)?;
@@ -525,6 +579,22 @@ impl PreparedExtensions {
             data["namePrefixAvailable"] = json!(
                 !items.is_empty() && items.iter().all(|item| item["name_prefix"].is_string())
             );
+        } else if self.operation == Operation::Create {
+            let step = &applied["data"]["steps"][0];
+            if step["target"] != plan["name"] || self.inputs().as_ref().ok() != Some(&before) {
+                return Err(self.fail(RefusalCode::InvalidResult,"extension creation outcome is uncertain; read the installed inventory before any further action"));
+            }
+            data["sourceSet"] = self.args["sourceSet"].clone();
+            data["name"] = step["target"].clone();
+            data["action"] = json!("create");
+            data["target"] = plan["target"].clone();
+            result.changed.push(json!({"infobase":true,"extension":step["target"],"sourceSet":self.args["sourceSet"],"kind":"create"}));
+            if step["message"]
+                .as_str()
+                .is_some_and(|v| !v.trim().is_empty())
+            {
+                result.warnings.push(json!({"code":"extension_creation_notice","message":"The provider returned a notice during extension creation. Verify the installed extension before pushing sources."}));
+            }
         } else {
             data["name"] = self.extension_name().clone();
             data["action"] = json!(self.action());
@@ -533,7 +603,7 @@ impl PreparedExtensions {
             );
         }
         result.data = Some(data);
-        super::v13_infobase_exports::note_runner_warnings(&mut result, &applied);
+        super::v13_infobase_exports::note_config_warnings(&mut result, &applied);
 
         Ok(result)
     }
@@ -541,11 +611,20 @@ impl PreparedExtensions {
 fn validate_arguments(op: Operation, args: &Map<String, Value>) -> Result<(), &'static str> {
     let allowed: &[&str] = match op {
         Operation::List => &[],
+        Operation::Create => &["sourceSet"],
         Operation::Delete => &["delete"],
         Operation::Activate => &["name", "active"],
     };
     if args.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err("unsupported argument for runner 0.14 extension operation");
+    }
+    if op == Operation::Create {
+        return args
+            .get("sourceSet")
+            .and_then(Value::as_str)
+            .filter(|name| super::v13_source_set_name::valid_source_set_name_spelling(name))
+            .map(|_| ())
+            .ok_or("extensions.create requires a valid sourceSet");
     }
     if op != Operation::List
         && !args
@@ -742,6 +821,191 @@ mod tests {
             missing: None,
         }
     }
+    fn create_request(root: &Path) -> PreparedExtensions {
+        let mut p = fixture(root, Operation::List);
+        std::fs::write(root.join(CONFIG_NAME),"format: DESIGNER\ninfobase:\n  connection: 'File=base'\nsource-set:\n  - {name: demo, type: EXTENSION, path: ext}\n").unwrap();
+        std::fs::create_dir(root.join("ext")).unwrap();
+        std::fs::write(root.join("ext/Configuration.xml"), "<Configuration/>").unwrap();
+        p.operation = Operation::Create;
+        p.args = json!({"sourceSet":"demo"}).as_object().unwrap().clone();
+        p
+    }
+
+    /// rule: INV.RUNTIME.EXTENSION-OPERATIONS
+    #[test]
+    fn create_uses_the_extension_identity_returned_for_the_source_set() {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = create_request(root.path());
+        assert!(validate_arguments(Operation::Create, &p.args).is_ok());
+        // The shared spelling permits hyphens. An undeclared name still
+        // must not reach the provider as a command-line option.
+        let mut undeclared = p.clone();
+        undeclared.args.insert("sourceSet".into(), json!("--force"));
+        let unused = SequenceRunner::new(vec![]);
+        let refused = undeclared.execute_with(
+            &unused,
+            &tool(root.path()),
+            "0.20.0",
+            CancellationToken::new(),
+        );
+        assert!(!refused.ok && unused.calls.lock().unwrap().is_empty());
+        for bad in [
+            json!({}),
+            json!({"sourceSet":"../other"}),
+            json!({"sourceSet":"demo","name":"Other"}),
+        ] {
+            assert!(validate_arguments(Operation::Create, bad.as_object().unwrap()).is_err());
+        }
+        let preview = envelope(&p, true);
+        let applied = envelope(&p, false);
+        let runner = SequenceRunner::new(vec![preview.clone(), preview, applied]);
+        let read = p.execute_with(
+            &runner,
+            &tool(root.path()),
+            "0.20.0",
+            CancellationToken::new(),
+        );
+        assert!(read.ok && read.changed.is_empty(), "{read:?}");
+        let data = read.data.unwrap();
+        let plan = &data["plan"];
+        assert_eq!(plan["args"]["sourceSet"], "demo");
+        assert_eq!(plan["name"], "Тест");
+        assert_eq!(plan["action"], "create");
+        assert_eq!(plan["deletesExtensionData"], false);
+        assert!(p.source_write_root().is_none());
+        p.dry_run = false;
+        assert_eq!(p.source_write_root(), Some(root.path()));
+        let result = p.execute_with(
+            &runner,
+            &tool(root.path()),
+            "0.20.0",
+            CancellationToken::new(),
+        );
+        assert!(result.ok, "{result:?}");
+        assert!(!serde_json::to_string(&result).unwrap().contains("PRIVATE"));
+        let data = result.data.unwrap();
+        assert_eq!(data["op"], "extensions.create");
+        assert_eq!(data["sourceSet"], "demo");
+        assert_eq!(data["target"], plan["target"]);
+        assert_eq!(data["name"], plan["name"]);
+        assert_eq!(data["action"], "create");
+        assert_eq!(data["targetStateAttestedBy"], "provider");
+        assert_eq!(
+            result.changed,
+            [json!({"infobase":true,"extension":"Тест","sourceSet":"demo","kind":"create"})]
+        );
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        for (i, call) in calls.iter().enumerate() {
+            assert_eq!(
+                &call.args[3..7],
+                ["extensions", "create", "--source-set", "demo"]
+            );
+            assert_eq!(call.args.contains(&"--dry-run".to_owned()), i < 2);
+        }
+    }
+
+    /// rule: INV.RUNTIME.EXTENSION-OPERATIONS
+    #[test]
+    fn create_never_retries_or_confirms_an_unproven_effect() {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = create_request(root.path());
+        p.dry_run = false;
+        for defect in [
+            "name",
+            "action",
+            "step",
+            "provider",
+            "dispatch",
+            "error",
+            "empty",
+            "duplicate",
+        ] {
+            let mut a = envelope(&p, false);
+            match defect {
+                "name" => a["data"]["steps"][0]["target"] = json!("тест"),
+                "action" => a["data"]["steps"][0]["action"] = json!("delete"),
+                "step" => a["data"]["steps"][0]["ok"] = json!(false),
+                "provider" => a["data"]["provider"]["selected"] = json!("agent"),
+                "dispatch" => a["data"]["provider_dispatched"] = json!(false),
+                "error" => a["ok"] = json!(false),
+                "empty" => a["data"]["steps"] = json!([]),
+                _ => {
+                    let step = a["data"]["steps"][0].clone();
+                    a["data"]["steps"] = json!([step, step]);
+                }
+            }
+            let runner = SequenceRunner::new(vec![envelope(&p, true), a]);
+            let result = p.execute_with(
+                &runner,
+                &tool(root.path()),
+                "0.20.0",
+                CancellationToken::new(),
+            );
+            assert!(
+                !result.ok && result.changed.is_empty(),
+                "{defect} {result:?}"
+            );
+            assert_eq!(runner.calls.lock().unwrap().len(), 2);
+        }
+        let mut preview = envelope(&p, true);
+        preview["data"]["steps"][0]["target"] = json!("");
+        let runner = SequenceRunner::new(vec![preview]);
+        assert!(
+            !p.execute_with(
+                &runner,
+                &tool(root.path()),
+                "0.20.0",
+                CancellationToken::new()
+            )
+            .ok
+        );
+        assert_eq!(runner.calls.lock().unwrap().len(), 1);
+    }
+
+    /// rule: INV.RUNTIME.EXTENSION-OPERATIONS
+    #[test]
+    fn create_stops_if_the_selected_descriptor_changes_during_preview() {
+        struct ChangeDuringPreview(SequenceRunner);
+        impl ProcessRunner for ChangeDuringPreview {
+            fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
+                assert!(command.args.contains(&"--dry-run".to_string()));
+                std::fs::write(command.cwd.join("ext/Configuration.xml"), "changed").unwrap();
+                self.0.run(command)
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut p = create_request(root.path());
+        p.dry_run = false;
+        let runner = ChangeDuringPreview(SequenceRunner::new(vec![envelope(&p, true)]));
+        let result = p.execute_with(
+            &runner,
+            &tool(root.path()),
+            "0.20.0",
+            CancellationToken::new(),
+        );
+        assert!(!result.ok && result.changed.is_empty());
+        assert_eq!(result.diagnostics[0]["code"], "concurrent_change");
+    }
+
+    /// rule: INV.RUNTIME.EXTENSION-OPERATIONS
+    #[test]
+    fn create_honors_cancellation_before_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = create_request(root.path());
+        p.dry_run = false;
+        p.call = json!({"op":"extensions.create","args":p.args,"dryRun":false})
+            .as_object()
+            .unwrap()
+            .clone();
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        let runner = SequenceRunner::new(vec![]);
+        let cancelled = p.execute_with(&runner, &tool(root.path()), "0.20.0", cancellation);
+        assert_eq!(cancelled.diagnostics[0]["code"], "cancelled");
+        assert!(runner.calls.lock().unwrap().is_empty());
+    }
+
     fn record() -> Value {
         json!({"name":"Тест","version":null,"name_prefix":null,"purpose":"Patch","active":false,"safe_mode":true,"unsafe_action_protection":false,"used_in_distributed_infobase":false,"scope":"Infobase","hash_sum":"abc","security_profile_name":null})
     }
@@ -1203,12 +1467,9 @@ B"
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }
 
-    /// Живые конверты раннера 0.14.0: изменение расширения в базе другой
-    /// рабочей копии идёт с предупреждением раннера; ответ называет его своим
-    /// предупреждением и выходом к своей базе.
     /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
     #[test]
-    fn captured_extension_change_in_the_infobase_of_another_copy_names_it() {
+    fn extension_checks_its_preview_and_executes_without_an_ownership_question() {
         let root = tempfile::tempdir().unwrap();
         let mut p = fixture(root.path(), Operation::Activate);
         p.args.insert("name".into(), json!("UnicaOtherCopy"));
@@ -1221,19 +1482,9 @@ B"
             CancellationToken::new(),
         );
         assert!(result.ok, "{result:?}");
-        super::super::v13_source_import::tests::assert_another_copy_is_named(&result);
+        assert!(result.human_choice.is_none());
         // Исполнение без согласия человека отменяется с вопросом: база не тронута.
         p.dry_run = false;
-        let refused = p.execute_with(
-            &SequenceRunner::new(vec![preview.clone()]),
-            &tool(root.path()),
-            super::super::runner::VERSION,
-            CancellationToken::new(),
-        );
-        assert_eq!(refused.diagnostics[0]["code"], "cancelled", "{refused:?}");
-        let choice = refused.human_choice.as_deref().expect("a question");
-        assert_eq!(choice.code, "infobase.another_copy");
-        p.call = choice.options[0].arguments.clone();
         let result = p.execute_with(
             &SequenceRunner::new(vec![preview, applied]),
             &tool(root.path()),
@@ -1241,7 +1492,8 @@ B"
             CancellationToken::new(),
         );
         assert!(result.ok, "{result:?}");
-        super::super::v13_source_import::tests::assert_another_copy_is_named(&result);
+        assert!(result.human_choice.is_none());
+        assert_eq!(result.changed.len(), 1);
     }
 
     #[test]
