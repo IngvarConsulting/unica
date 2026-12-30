@@ -343,7 +343,12 @@ class ReleaseProofTests(unittest.TestCase):
         root = Path(self.tempdir.name) / "linked-tree"
         root.mkdir()
         (root / "real").write_bytes(b"payload")
-        (root / "alias").symlink_to("real")
+        try:
+            (root / "alias").symlink_to("real")
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            self.skipTest("host capability symlink: missing Windows privilege (WinError 1314)")
 
         with self.assertRaisesRegex(self.module.ProofError, "symlink"):
             self.module.tree_sha256(root)
