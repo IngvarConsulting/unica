@@ -16,13 +16,14 @@ fn classify(
     kind: Option<&str>,
     symbol: Option<&str>,
     snippet: &str,
+    declared: bool,
 ) -> Option<&'static str> {
     let name = symbol.filter(|name| is_1c_identifier(name))?;
     if !matches!(kind, Some("procedure" | "function")) {
         return None;
     }
     if name.to_lowercase() == query {
-        return Some("definition");
+        return declared.then_some("definition");
     }
     snippet
         .split(|c| !is_1c_identifier_part(c))
@@ -33,18 +34,20 @@ fn classify(
 pub(super) fn project(
     query: &str,
     hits: &[ProviderSearchHit],
+    declarations: &[bool],
     projected: &mut [Map<String, Value>],
 ) {
     if !is_1c_identifier(query) {
         return;
     }
     let key = query.to_lowercase();
-    for (hit, fields) in hits.iter().zip(projected) {
+    for ((hit, fields), &declared) in hits.iter().zip(projected).zip(declarations) {
         if let Some(kind) = classify(
             &key,
             hit.kind.as_deref(),
             hit.symbol.as_deref(),
             &hit.snippet,
+            declared,
         ) {
             fields.insert("match".into(), json!(kind));
         }
@@ -121,7 +124,17 @@ mod tests {
 
     #[test]
     fn only_a_named_method_and_a_whole_mention_prove_the_match() {
-        let classify = |kind, name, text: &str| classify("цель", kind, name, text);
+        assert_eq!(
+            classify(
+                "цель",
+                Some("function"),
+                Some("Цель"),
+                "Функция Цель()",
+                false
+            ),
+            None
+        );
+        let classify = |kind, name, text: &str| classify("цель", kind, name, text, true);
         assert_eq!(
             classify(Some("function"), Some("Цель"), ""),
             Some("definition")

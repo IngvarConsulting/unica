@@ -2123,6 +2123,83 @@ fn body_line_read_validates_the_tail_and_continuation_reopens_exact_bytes() {
 
 /// rule: INV.APP.CODE-SEARCH-HIT-ADDRESS
 #[test]
+fn symbol_match_requires_the_current_declaration_after_a_rename() {
+    use unica_address::source_target::{MetadataAddress, TargetKind};
+    use unica_code_intelligence::model::ProviderSearchHit;
+    use unica_execution::invocation_store::ToolIdentity;
+    use unica_source_contract::location::SourceLocation;
+
+    let workspace = resolve_exact_workspace();
+    let path = workspace
+        .path()
+        .join("src/CommonModules/Probe/Ext/Module.bsl");
+    let hits = [(1, "Процедура Needle()"), (2, "Needle();")]
+        .into_iter()
+        .map(|(line, snippet)| ProviderSearchHit {
+            rank: Some(line),
+            provider_score: None,
+            location: SourceLocation::Addressed {
+                source_set: "main".into(),
+                metadata_path: Some(
+                    MetadataAddress::parse_logical("CommonModule.Probe.Module").unwrap(),
+                ),
+                target_kind: TargetKind::Module,
+            },
+            line,
+            end_line: None,
+            symbol: Some("Needle".into()),
+            kind: Some("procedure".into()),
+            snippet: snippet.into(),
+            attributes: Default::default(),
+        })
+        .collect();
+    let section = ProviderSearchSection::complete(
+        ProviderIdentity::new(ProviderRole::Symbol, "fixture"),
+        SearchRanking::Provider,
+        SearchOrdering::Provider,
+        hits,
+        vec![],
+    )
+    .unwrap();
+    let service = Arc::new(
+        super::CanonicalV13ReadService::with_search_providers_for_test(vec![Arc::new(
+            SectionSearchProvider {
+                section,
+                calls: Default::default(),
+            },
+        )]),
+    );
+    for name in ["Needle", "Pong"] {
+        std::fs::write(
+            &path,
+            format!("Процедура {name}()\n    Needle();\nКонецПроцедуры\n"),
+        )
+        .unwrap();
+        let result = invoke_exact_read_with_service(
+            workspace.path(),
+            ToolIdentity::Search,
+            json!({"query":"Needle","role":"symbol","scope":"main:CommonModule.Probe"}),
+            service.clone(),
+        );
+        assert!(result.ok, "{result:?}");
+        let data = result.data.unwrap();
+        let s = &data["matches"][0];
+        assert_eq!(s["matches"]["total"], 2);
+        let hit = &s["hits"][0];
+        assert_eq!(hit["rank"], 1);
+        assert_eq!(hit["symbol"], "Needle");
+        assert!(s["hits"][1].get("match").is_none());
+        if name == "Needle" {
+            assert_eq!(hit["match"], "definition");
+        } else {
+            assert!(hit.get("at").is_none());
+            assert!(hit.get("match").is_none(), "{hit}");
+        }
+    }
+}
+
+/// rule: INV.APP.CODE-SEARCH-HIT-ADDRESS
+#[test]
 fn body_line_provider_search_uses_current_spans_and_preserves_evidence() {
     use unica_address::source_target::{MetadataAddress, TargetKind};
     use unica_code_intelligence::model::ProviderSearchHit;

@@ -953,6 +953,7 @@ impl CanonicalV13ReadService {
             use unica_address::source_target::TargetKind;
             let limited = || Map::from_iter([("limits".into(), json!(["The current source does not prove a Body range containing this provider snippet"]))]);
             let mut projected = vec![Map::new(); hits.len()];
+            let mut declarations = vec![false; hits.len()];
             let mut groups = std::collections::BTreeMap::<String, (usize,QualifiedAddress,Vec<usize>)>::new();
             for (index,hit) in hits.iter().enumerate() {
                 let SourceLocation::Addressed { source_set, metadata_path: Some(target), target_kind: TargetKind::Module } = &hit.location else { continue; };
@@ -970,19 +971,22 @@ impl CanonicalV13ReadService {
                     let hit = &hits[index];
                     if hit.line == 0 || hit.snippet.is_empty() { continue; }
                     let Some(to) = hit.end_line.or_else(|| hit.line.checked_add(hit.snippet.lines().count().saturating_sub(1))) else { continue; };
-                    match authority.body_for_search_hit(&module, hit.line, to, &hit.snippet) {
-                        Ok(Some(body)) => {
-                            let at = if to == hit.line { format!("{body}#L{}", hit.line) } else { format!("{body}#L{}-L{to}", hit.line) };
-                            projected[index] = Map::from_iter([("at".into(),json!(at))]);
+                    let symbol = hit.symbol.as_deref().filter(|_| role == ProviderRole::Symbol);
+                    match authority.search_hit_evidence(&module, hit.line, to, &hit.snippet, symbol) {
+                        Ok((body, declared)) => {
+                            declarations[index] = declared;
+                            if let Some(body) = body {
+                                let at = if to == hit.line { format!("{body}#L{}", hit.line) } else { format!("{body}#L{}-L{to}", hit.line) };
+                                projected[index] = Map::from_iter([("at".into(),json!(at))]);
+                            }
                         }
-                        Ok(None) => {}
                         Err(error) if matches!(error.code(), RefusalCode::Cancelled | RefusalCode::DeadlineExceeded | RefusalCode::ConcurrentChange) => return Err(error),
                         Err(_) => {}
                     }
                 }
             }
             if role == ProviderRole::Symbol {
-                symbol_matches::project(query, hits, &mut projected);
+                symbol_matches::project(query, hits, &declarations, &mut projected);
             }
             Ok(projected)
         };
