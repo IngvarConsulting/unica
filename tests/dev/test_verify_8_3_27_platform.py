@@ -2549,6 +2549,24 @@ class PlatformInstallInventoryTests(unittest.TestCase):
         snapshot = verifier.capture_platform_install_inventory(ibcmd)
         return verifier, install, ibcmd, snapshot
 
+    def test_payload_and_inventory_preserve_binary_bytes(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "sample.bin"
+            payload = b"head\r\nline\nend\x1atail"
+            path.write_bytes(payload)
+            metadata = path.lstat()
+
+            with self.subTest("payload"):
+                self.assertEqual(
+                    verifier._read_regular_payload(path, metadata, "fixture"), payload
+                )
+            with self.subTest("inventory"):
+                entry = verifier._platform_file_entry(root, path, metadata)
+                self.assertEqual(entry["size"], len(payload))
+                self.assertEqual(entry["sha256"], sha256(payload))
+
     def test_checked_in_8_3_27_2074_install_inventory_pin_is_exact(self):
         verifier = load_verifier()
         self.assertEqual(verifier.EXPECTED_PLATFORM_INSTALL_FILE_COUNT, 4337)

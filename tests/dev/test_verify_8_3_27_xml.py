@@ -1227,6 +1227,36 @@ class VerifierContractTests(unittest.TestCase):
             self.assertEqual((owner_check["status"], owner_check["actual"]), ("pass", "2.20"))
             runtime.close()
 
+    def test_corpus_snapshot_preserves_crlf_and_hashes_original_bytes(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "owner.xml"
+            payload = b"<root>\r\n<child/>\n</root>\r\n"
+            path.write_bytes(payload)
+
+            snapshot, digest = verifier._read_corpus_snapshot(path, path.name)
+
+            self.assertEqual(snapshot, payload)
+            self.assertEqual(digest, sha(payload))
+
+    def test_corpus_snapshot_rejects_growth_while_reading(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "owner.xml"
+            path.write_bytes(b"<root/>")
+            read = os.read
+
+            def read_and_append(fd, size):
+                block = read(fd, size)
+                if block == b"<root/>":
+                    with path.open("ab") as stream:
+                        stream.write(b" ")
+                return block
+
+            with mock.patch("os.read", side_effect=read_and_append):
+                with self.assertRaisesRegex(verifier.CorpusError, "changed while reading"):
+                    verifier._read_corpus_snapshot(path, path.name)
+
     def test_qname_scan_ignores_comments_processing_instructions_and_entities(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:

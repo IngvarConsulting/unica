@@ -1337,7 +1337,7 @@ class Issue76RoundTripTests(unittest.TestCase):
             root = Path(tmp)
             source_copy = write_workspace(root) / "src"
             parent_configuration = root / "1cv8.cf"
-            parent_bytes = b"exact vendor configuration payload"
+            parent_bytes = b"head\r\nline\nend\x1atail"
             parent_configuration.write_bytes(parent_bytes)
 
             receipt = verifier._install_parent_configuration(

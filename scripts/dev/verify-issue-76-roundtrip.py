@@ -494,6 +494,12 @@ def _copy_regular_file(
                 raise SourceError(f"input file changed before it could be copied: {source}")
             destination_fd = _open_private_file(destination, mode)
             try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    # Disable CRT newline and Ctrl-Z translation on this copy only.
+                    msvcrt.setmode(source_fd, os.O_BINARY)
+                    msvcrt.setmode(destination_fd, os.O_BINARY)
                 while True:
                     block = os.read(source_fd, 1024 * 1024)
                     if not block:
