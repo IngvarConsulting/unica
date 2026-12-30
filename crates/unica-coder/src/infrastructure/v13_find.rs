@@ -52,7 +52,7 @@ const MAX_POINT_PATH_DEPTH: usize = 8;
 // unit: count
 // scope: workspace
 // value: 65536
-// resource: Число документов каталога раскладки find (resolve по адресу, callGraph) по всему рабочему пространству. Поиск имён (search corpus=names) этот каталог больше не строит: он ранжирует документы во время обхода, и предел к нему не применяется. Он держит только limit + 1 кандидатов, ранжированных после последнего имени прошлой страницы (курсор sc3 несёт его оценку и адрес), счётчик и отпечаток всех совпадений, а при обходе — список одной коллекции; ближайшие имена ищутся вторым обходом, когда прямых совпадений нет. Каждая страница обходит раскладку заново — #2106. Предел остался у каталога раскладки, который держат разрешение адреса (resolve по адресу) и соседи callGraph.
+// resource: Число документов каталога раскладки find (resolve по адресу, callGraph) по всему рабочему пространству. Отдельный каталог поиска имён в этот предел не входит. Он хранит сведения набора и наблюдения для повторной проверки. Ранжирование ограничивает очередь кандидатов размером страницы плюс один.
 // status: unproven
 // origin: cec3ddf7c
 // problem: неизвестно
@@ -66,7 +66,7 @@ const DEFAULT_MAX_DOCUMENTS: usize = 65_536;
 // unit: bytes
 // scope: workspace
 // value: 16777216
-// resource: Оценка суммарного объёма фактов каталога раскладки find (resolve по адресу, callGraph) (с псевдонимами путей модулей). Поиск имён (search corpus=names) этот каталог больше не строит: он ранжирует документы во время обхода, и предел к нему не применяется. Он держит только limit + 1 кандидатов, ранжированных после последнего имени прошлой страницы (курсор sc3 несёт его оценку и адрес), счётчик и отпечаток всех совпадений, а при обходе — список одной коллекции; ближайшие имена ищутся вторым обходом, когда прямых совпадений нет. Каждая страница обходит раскладку заново — #2106. Предел остался у каталога раскладки, который держат разрешение адреса (resolve по адресу) и соседи callGraph.
+// resource: Оценка суммарного объёма фактов каталога раскладки find (resolve по адресу, callGraph) (с псевдонимами путей модулей). Отдельный каталог поиска имён в этот предел не входит. Он хранит сведения набора и наблюдения для повторной проверки. Ранжирование ограничивает очередь кандидатов размером страницы плюс один.
 // status: unproven
 // origin: cec3ddf7c
 // problem: неизвестно
@@ -95,7 +95,7 @@ const DESCRIPTOR_HEAD_BYTES: usize = 8 * 1024;
 // unit: count
 // scope: directory
 // value: 65536
-// resource: Число элементов одного каталога коллекции при построении каталога раскладки find (resolve по адресу, callGraph). Поиск имён (search corpus=names) этот каталог больше не строит: он ранжирует документы во время обхода, и предел к нему не применяется. Он держит только limit + 1 кандидатов, ранжированных после последнего имени прошлой страницы (курсор sc3 несёт его оценку и адрес), счётчик и отпечаток всех совпадений, а при обходе — список одной коллекции; ближайшие имена ищутся вторым обходом, когда прямых совпадений нет. Каждая страница обходит раскладку заново — #2106. Предел остался у каталога раскладки, который держат разрешение адреса (resolve по адресу) и соседи callGraph.
+// resource: Число элементов одного каталога коллекции при построении каталога раскладки find (resolve по адресу, callGraph). Отдельный каталог поиска имён в этот предел не входит. Он хранит сведения набора и наблюдения для повторной проверки. Ранжирование ограничивает очередь кандидатов размером страницы плюс один.
 // status: unproven
 // origin: e2f60abd5 (#690)
 // problem: неизвестно
@@ -179,6 +179,8 @@ impl AttachedPathResource {
 /// One admitted source-set root. The directory is read through the retained
 /// no-follow capability the actor owns; no path is reopened by name.
 pub struct LayoutFindSource<'a> {
+    publications: Option<unica_workspace::project_history::NamePublications>,
+    cache: Option<Arc<RegistrationCache>>,
     name: &'a str,
     kind: SourceSetKind,
     root: &'a SourceDirectory,
@@ -186,7 +188,25 @@ pub struct LayoutFindSource<'a> {
 
 impl<'a> LayoutFindSource<'a> {
     pub const fn new(name: &'a str, kind: SourceSetKind, root: &'a SourceDirectory) -> Self {
-        Self { name, kind, root }
+        Self {
+            name,
+            kind,
+            root,
+            publications: None,
+            cache: None,
+        }
+    }
+
+    pub fn with_publications(
+        mut self,
+        p: unica_workspace::project_history::NamePublications,
+    ) -> Self {
+        self.publications = Some(p);
+        self
+    }
+    pub fn with_registration_cache(mut self, cache: Arc<RegistrationCache>) -> Self {
+        self.cache = Some(cache);
+        self
     }
 }
 
@@ -249,6 +269,8 @@ pub struct WorkspaceFindDirectoryBuilder {
     max_documents: usize,
     max_total_fact_bytes: usize,
     max_collection_entries: usize,
+    #[cfg(test)]
+    before_confirmation: Option<Box<dyn Fn() + Send + Sync>>,
     read_head: Arc<HeadReader>,
     capacity_observer: Option<Arc<CapacityObserver>>,
 }
@@ -298,9 +320,15 @@ impl Default for WorkspaceFindDirectoryBuilder {
 }
 
 mod live_names;
+mod name_index;
+mod ranked_names;
+use super::v13_large_configuration::RegistrationCache;
 use live_names::LiveNames;
+pub(crate) use ranked_names::{Catalog, DescriptorNames};
+use ranked_names::{DescriptorKind, NameWalk, OwnerScan};
 
 struct DirectoryBuild {
+    walks: Vec<NameWalk>,
     live: Option<LiveNames>,
     documents: Vec<FindDocument>,
     fact_bytes: usize,
@@ -336,6 +364,8 @@ impl WorkspaceFindDirectoryBuilder {
             max_total_fact_bytes,
             max_collection_entries: MAX_COLLECTION_ENTRIES,
             read_head: Arc::new(read_descriptor_head_prefix),
+            #[cfg(test)]
+            before_confirmation: None,
             capacity_observer: None,
         }
     }
@@ -437,12 +467,8 @@ impl WorkspaceFindDirectoryBuilder {
             .map(|(outcome, _)| outcome)
     }
 
-    /// Search the names of `sources` by walking the layout: each document is
-    /// scored while it is read and dropped, and only the page's best
-    /// candidates stay (see [`NameRanker`]). Neither the directory entry
-    /// count nor its facts are budgeted. Nearest names take a second walk,
-    /// only when nothing matched directly. Each page walks the layout again
-    /// (#2106).
+    /// Rank each page against the current layout. A miss reuses the
+    /// observed names instead of acquiring a second, possibly different view.
     pub fn search_names(
         &self,
         sources: &[LayoutFindSource<'_>],
@@ -450,20 +476,9 @@ impl WorkspaceFindDirectoryBuilder {
         deadline: ProviderDeadline,
         cancellation: &CancellationToken,
     ) -> Result<NameSearchOutcome, FindBuildError> {
-        let (mut outcome, ranker) =
+        let (outcome, ranker) =
             self.build_internal(sources, deadline, cancellation, false, Some(ranker))?;
-        let mut ranker = ranker.expect("a name search keeps its ranker");
-        if ranker.needs_nearest_pass() {
-            let (second, nearest) = self.build_internal(
-                sources,
-                deadline,
-                cancellation,
-                false,
-                Some(ranker.into_nearest_pass()),
-            )?;
-            outcome = second;
-            ranker = nearest.expect("a name search keeps its ranker");
-        }
+        let ranker = ranker.expect("a name search keeps its ranker");
         find_checkpoint(deadline, cancellation)?;
         Ok(NameSearchOutcome {
             present: ranker.watched_presence(),
@@ -492,7 +507,12 @@ impl WorkspaceFindDirectoryBuilder {
                 "find source-set count exceeds the bounded workspace limit",
             ));
         }
+        let local_cancel = cancellation.clone();
+        let _scope = unica_workspace::read::begin_name_search(Box::new(move || {
+            local_cancel.is_cancelled() || deadline.is_elapsed()
+        }));
         let mut build = DirectoryBuild {
+            walks: Vec::new(),
             documents: Vec::new(),
             fact_bytes: 0,
             attempted_entries: 0,
@@ -504,9 +524,61 @@ impl WorkspaceFindDirectoryBuilder {
             repeated_kind: None,
         };
         let result = (|| {
-            for source in sources {
+            for original in sources {
                 find_checkpoint(deadline, cancellation)?;
-                self.add_source(source, &mut build, deadline, cancellation)?;
+                let view = build
+                    .ranker
+                    .as_ref()
+                    .filter(|_| !ranked_names::portable())
+                    .and_then(|_| original.root.name_search_view());
+                let source = &LayoutFindSource {
+                    root: view.as_ref().unwrap_or(original.root),
+                    name: original.name,
+                    kind: original.kind,
+                    cache: original.cache.clone(),
+                    publications: original.publications.clone(),
+                };
+                if build.ranker.is_some() {
+                    build
+                        .walks
+                        .push(NameWalk::begin(source, deadline, cancellation)?);
+                    if NameWalk::replay(&mut build, deadline, cancellation)? {
+                        continue;
+                    }
+                }
+                let omissions = build.omissions.total;
+                if let Err(error) = self.add_source(source, &mut build, deadline, cancellation) {
+                    if error.code() == RefusalCode::ConcurrentChange {
+                        // A missing entry may be a consequence of a replaced ancestor.
+                        for walk in &mut build.walks {
+                            walk.confirm(deadline, cancellation)?;
+                        }
+                    }
+                    return Err(error);
+                }
+                if build.omissions.total != omissions {
+                    if let Some(walk) = build.walks.last() {
+                        walk.incomplete()
+                    }
+                }
+            }
+            #[cfg(test)]
+            if let Some(before) = &self.before_confirmation {
+                before();
+            }
+            let mut changed = false;
+            for walk in &mut build.walks {
+                changed |= walk.confirm(deadline, cancellation)?;
+            }
+            if changed {
+                return Err(FindBuildError::new(
+                    RefusalCode::ConcurrentChange,
+                    "directory membership changed during name search",
+                ));
+            }
+            find_checkpoint(deadline, cancellation)?;
+            for walk in build.walks.drain(..) {
+                walk.publish();
             }
             Ok::<(), FindBuildError>(())
         })();
@@ -1758,6 +1830,7 @@ impl WorkspaceFindDirectoryBuilder {
         cancellation: &CancellationToken,
     ) -> Result<Option<(String, Option<String>)>, FindBuildError> {
         let mut evidence = DirectoryBuild {
+            walks: Vec::new(),
             documents: Vec::new(),
             fact_bytes: 0,
             attempted_entries: 0,
@@ -1812,6 +1885,8 @@ impl WorkspaceFindDirectoryBuilder {
         let visit_configuration = build.enter_live_unit(source.name, "", "");
         let configuration_file = if !visit_configuration {
             None
+        } else if let Some(q) = build.again(source.root, OsStr::new("Configuration.xml")) {
+            Some(q)
         } else {
             match retain_optional_child(
                 source.root,
@@ -1829,12 +1904,13 @@ impl WorkspaceFindDirectoryBuilder {
                 Err(error) => return Err(error),
             }
         };
-        if let Some(head) = configuration_file
+        if let Some(facts) = configuration_file
             .as_ref()
             .map(|file| {
-                self.read_descriptor_head(
+                self.descriptor_names(
                     file,
                     configuration,
+                    DescriptorKind::Configuration,
                     source,
                     build,
                     deadline,
@@ -1844,14 +1920,13 @@ impl WorkspaceFindDirectoryBuilder {
             .transpose()?
             .flatten()
         {
-            let (name, synonym) = descriptor_identity(&head);
             self.push(
                 build,
-                source,
+                None,
                 &format!("{}:Configuration", source.name),
                 NodeKind::Configuration.as_str(),
-                name.as_deref().unwrap_or("Configuration"),
-                synonym.as_deref(),
+                facts.name.as_deref().unwrap_or("Configuration"),
+                facts.synonym.as_deref(),
                 configuration,
             )?;
         }
@@ -1862,6 +1937,9 @@ impl WorkspaceFindDirectoryBuilder {
             cancellation,
             self.capacity_observer.as_deref(),
         )?;
+        if let Some(w) = build.walks.last_mut() {
+            w.listed(source.root, &collections);
+        }
         let mut kind_directories = HashMap::<&str, usize>::new();
         for entry in &collections {
             if let Some(layout) = entry.to_str().and_then(metadata_kind_by_directory) {
@@ -1894,16 +1972,33 @@ impl WorkspaceFindDirectoryBuilder {
                     SourceEntry::Directory(collection) => collection,
                     _ => return Err(unsafe_layout_entry()),
                 };
+            let collection_stamp = build.observe_directory(&collection, deadline, cancellation)?;
+            let scan_cache = source
+                .cache
+                .as_deref()
+                .filter(|cache| collection_stamp.is_some_and(|stamp| cache.retains(&stamp)));
+            let mut pending = None;
             let mut proved_owners = HashMap::new();
             let mut owner_directories = Vec::new();
             let mut unsafe_owner_directories = HashSet::new();
-            for owner in immediate_names(
+            let retain = if build.ranker.is_some() {
+                ranked_names::ranked_child
+            } else {
+                retain_enumerated_child
+            };
+            let listing = immediate_names(
                 &collection,
                 self.collection_limit(build),
                 deadline,
                 cancellation,
                 self.capacity_observer.as_deref(),
-            )? {
+            )?;
+            if let Some(w) = build.walks.last_mut() {
+                w.listed(&collection, &listing);
+            }
+            let mut owners = listing.into_iter().peekable();
+            while let Some(owner) = owners.next() {
+                let paired = pending.take();
                 find_checkpoint(deadline, cancellation)?;
                 let Some(owner_name) = owner.to_str() else {
                     continue;
@@ -1918,17 +2013,18 @@ impl WorkspaceFindDirectoryBuilder {
                         continue;
                     }
                 }
-                let owner_child =
-                    match retain_enumerated_child(&collection, &owner, deadline, cancellation) {
-                        Ok(child) => child,
-                        Err(error)
-                            if error.is_local_unreadable() && owner_name.ends_with(".xml") =>
-                        {
-                            build.record_omission(source.name, "descriptor_unreadable");
-                            continue;
-                        }
-                        Err(error) => return Err(error),
-                    };
+                let owner_child = match build
+                    .again(&collection, &owner)
+                    .map(|x| Ok(SourceEntry::RegularFile(x)))
+                    .unwrap_or_else(|| retain(&collection, &owner, deadline, cancellation))
+                {
+                    Ok(child) => child,
+                    Err(error) if error.is_local_unreadable() && owner_name.ends_with(".xml") => {
+                        build.record_omission(source.name, "descriptor_unreadable");
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 match owner_child {
                     SourceEntry::RegularFile(file) => {
                         let Some(stem) = owner_name.strip_suffix(".xml") else {
@@ -1938,9 +2034,10 @@ impl WorkspaceFindDirectoryBuilder {
                         // A file whose name looks like an object is not one:
                         // only a descriptor that declares the expected owner
                         // element and name enters the directory.
-                        let Some(head) = self.read_descriptor_head(
+                        let Some(facts) = self.descriptor_names(
                             &file,
                             &relative,
+                            DescriptorKind::Owner(layout.tag, stem),
                             source,
                             build,
                             deadline,
@@ -1949,61 +2046,51 @@ impl WorkspaceFindDirectoryBuilder {
                         else {
                             continue;
                         };
-                        if !declares_owner(&head, layout.tag, stem) {
-                            continue;
-                        }
-                        let synonym = descriptor_identity(&head).1;
                         let document_index = build.documents.len();
                         self.push(
                             build,
-                            source,
+                            facts.indexed_owner().map(|x| (x, &facts, None)),
                             &format!("{}:{}.{stem}", source.name, layout.tag),
                             layout.tag,
                             stem,
-                            synonym.as_deref(),
+                            facts.synonym.as_deref(),
                             &relative,
                         )?;
                         proved_owners.insert(
                             stem.to_string(),
                             (build.documents.len() > document_index).then_some(document_index),
                         );
-                        if build.ranker.is_some() || build.live.is_some() {
-                            let full;
-                            let xml = if head.len() < DESCRIPTOR_HEAD_BYTES {
-                                &head
-                            } else {
-                                match file.read_bounded(super::debug_sources::MAX_DESCRIPTOR_BYTES)
-                                {
-                                    Ok(bytes) => full = bytes,
-                                    Err(_) => {
-                                        build.record_omission(source.name, "descriptor_unreadable");
-                                        continue;
-                                    }
-                                }
-                                &full
-                            };
-                            file.validate_named_identity()
-                                .map_err(|_| unsafe_layout_entry())?;
-                            let owner_at = format!("{}:{}.{stem}", source.name, layout.tag);
-                            match unica_source_designer::owner::parse_platform_xml_document(
-                                &relative, xml,
-                            ) {
-                                Ok((_, doc)) => {
-                                    use unica_source_designer::owner::MD_CLASSES_NS;
-                                    if let Some(owner) = doc
-                                        .root_element()
-                                        .children()
-                                        .find(|n| n.has_tag_name((MD_CLASSES_NS, layout.tag)))
-                                    {
-                                        self.offer_nested_fields(
-                                            build, source, &owner_at, owner, &relative, true,
-                                        )?;
-                                    }
-                                }
-                                Err(_) => {
-                                    build.record_omission(source.name, "descriptor_unreadable")
-                                }
+                        if let (Some((root, cache)), Some((_, _, scan))) =
+                            (paired, owner_directories.last_mut())
+                        {
+                            if let Some(walk) = build.walks.last_mut() {
+                                walk.watch_dir(&root, deadline, cancellation)?;
                             }
+                            *scan = OwnerScan::capture(&root, cache, deadline, cancellation)?;
+                        }
+                        if facts.body_unreadable {
+                            // A proven header does not license a live descent after
+                            // the bounded descriptor read itself failed.
+                            continue;
+                        }
+                        for (ordinal, field) in facts.fields.iter().enumerate() {
+                            find_checkpoint(deadline, cancellation)?;
+                            let section = field.section.as_deref().unwrap_or_default();
+                            let at = format!(
+                                "{}:{}.{stem}{section}.{}.{}",
+                                source.name, layout.tag, field.kind, field.name
+                            );
+                            self.push(
+                                build,
+                                facts
+                                    .indexed_field(ordinal)
+                                    .map(|x| (x, &facts, Some(ordinal))),
+                                &at,
+                                field.kind,
+                                &field.name,
+                                None,
+                                &relative,
+                            )?;
                         }
 
                         if build.live.is_some() {
@@ -2020,6 +2107,7 @@ impl WorkspaceFindDirectoryBuilder {
                                     layout.tag,
                                     stem,
                                     &PathBuf::from(directory).join(stem),
+                                    None,
                                     deadline,
                                     cancellation,
                                 )?,
@@ -2032,7 +2120,23 @@ impl WorkspaceFindDirectoryBuilder {
                         if owner_name.ends_with(".xml") {
                             return Err(unsafe_layout_entry());
                         }
-                        owner_directories.push((owner_name.to_string(), owner_root.identity()));
+                        owner_directories.push((
+                            owner_name.to_string(),
+                            owner_root.identity(),
+                            None,
+                        ));
+                        // Keep at most one handle, only until its adjacent XML
+                        // proves the owner. Never reorder entries to make a pair.
+                        if let Some(cache) = scan_cache {
+                            if owners
+                                .peek()
+                                .and_then(|next| next.to_str())
+                                .and_then(|next| next.strip_suffix(".xml"))
+                                == Some(owner_name)
+                            {
+                                pending = Some((owner_root, cache));
+                            }
+                        }
                     }
                     _ if owner_name.ends_with(".xml") => return Err(unsafe_layout_entry()),
                     SourceEntry::ReparsePoint | SourceEntry::Unsupported => {
@@ -2049,22 +2153,29 @@ impl WorkspaceFindDirectoryBuilder {
             {
                 return Err(unsafe_layout_entry());
             }
-            for (owner_name, original_identity) in owner_directories {
+            for (owner_name, original_identity, scan) in owner_directories {
                 find_checkpoint(deadline, cancellation)?;
                 if let Some(document_index) = proved_owners.get(&owner_name) {
-                    let owner_root = match retain_enumerated_child(
-                        &collection,
-                        OsStr::new(&owner_name),
-                        deadline,
-                        cancellation,
-                    )? {
-                        SourceEntry::Directory(owner_root)
-                            if owner_root.identity() == original_identity =>
+                    // A previous descent may have changed a later name. If the
+                    // collection changed, keep the ordinary second open and its
+                    // distinction between a missing and a replaced directory.
+                    let scan =
+                        scan.filter(|_| collection.directory_stamp().ok() == collection_stamp);
+                    if scan.as_ref().is_some_and(|scan| {
+                        build.observe_leaf(directory, &owner_name, original_identity, scan)
+                    }) {
+                        continue;
+                    }
+                    let owner_root =
+                        match retain(&collection, OsStr::new(&owner_name), deadline, cancellation)?
                         {
-                            owner_root
-                        }
-                        _ => return Err(unsafe_layout_entry()),
-                    };
+                            SourceEntry::Directory(owner_root)
+                                if owner_root.identity() == original_identity =>
+                            {
+                                owner_root
+                            }
+                            _ => return Err(unsafe_layout_entry()),
+                        };
                     if build.include_module_aliases && layout.tag == "CommonModule" {
                         if let Some(document_index) = document_index {
                             let alias = match common_module_path(
@@ -2112,6 +2223,7 @@ impl WorkspaceFindDirectoryBuilder {
                         layout.tag,
                         &owner_name,
                         &PathBuf::from(directory).join(&owner_name),
+                        scan,
                         deadline,
                         cancellation,
                     )?;
@@ -2139,13 +2251,17 @@ impl WorkspaceFindDirectoryBuilder {
             NodeKind::ExternalReport
         };
         let mut names = HashSet::new();
-        for entry in immediate_names(
+        let listing = immediate_names(
             source.root,
             self.collection_limit(build),
             deadline,
             cancellation,
             self.capacity_observer.as_deref(),
-        )? {
+        )?;
+        if let Some(w) = build.walks.last_mut() {
+            w.listed(source.root, &listing);
+        }
+        for entry in listing {
             find_checkpoint(deadline, cancellation)?;
             let Some(entry_name) = entry.to_str() else {
                 continue;
@@ -2153,7 +2269,12 @@ impl WorkspaceFindDirectoryBuilder {
             let Some(_) = entry_name.strip_suffix(".xml") else {
                 continue;
             };
-            let file = match retain_enumerated_child(source.root, &entry, deadline, cancellation) {
+            let file = match build
+                .again(source.root, &entry)
+                .map(|x| Ok(SourceEntry::RegularFile(x)))
+                .unwrap_or_else(|| {
+                    retain_enumerated_child(source.root, &entry, deadline, cancellation)
+                }) {
                 Ok(SourceEntry::RegularFile(file)) => file,
                 Err(error) if error.is_local_unreadable() => {
                     build.record_omission(source.name, "descriptor_unreadable");
@@ -2166,20 +2287,24 @@ impl WorkspaceFindDirectoryBuilder {
             // A Designer dump keeps `ConfigDumpInfo.xml` next to the owner
             // descriptor; only a file that declares the expected owner element
             // is an object.
-            let Some(head) =
-                self.read_descriptor_head(&file, &relative, source, build, deadline, cancellation)?
+            let Some(facts) = self.descriptor_names(
+                &file,
+                &relative,
+                DescriptorKind::External(kind.as_str()),
+                source,
+                build,
+                deadline,
+                cancellation,
+            )?
             else {
                 continue;
             };
-            let (Some(name), synonym) = descriptor_identity(&head) else {
+            let Some(name) = facts.name.as_deref() else {
                 continue;
             };
-            if !declares_owner(&head, kind.as_str(), &name) {
-                continue;
-            }
             let binding = unica_source_designer::external_artifact::ExternalArtifactBinding::new(
                 source.kind,
-                &name,
+                name,
                 &relative,
             )
             .map_err(|message| FindBuildError::new(RefusalCode::InvalidSource, message))?;
@@ -2192,11 +2317,11 @@ impl WorkspaceFindDirectoryBuilder {
             let stem = binding.payload().as_os_str();
             self.push(
                 build,
-                source,
+                None,
                 &format!("{}:{}.{}", source.name, kind.as_str(), binding.name()),
                 kind.as_str(),
                 binding.name(),
-                synonym.as_deref(),
+                facts.synonym.as_deref(),
                 &relative,
             )?;
             match retain_optional_child(source.root, stem, deadline, cancellation)? {
@@ -2208,6 +2333,7 @@ impl WorkspaceFindDirectoryBuilder {
                         kind.as_str(),
                         binding.name(),
                         binding.payload(),
+                        None,
                         deadline,
                         cancellation,
                     )?;
@@ -2230,10 +2356,29 @@ impl WorkspaceFindDirectoryBuilder {
         owner_kind: &str,
         owner_name: &str,
         owner_relative: &Path,
+        scan: Option<OwnerScan>,
         deadline: ProviderDeadline,
         cancellation: &CancellationToken,
     ) -> Result<(), FindBuildError> {
-        for (family_directory, family_kind) in NESTED_FAMILIES {
+        let present = match build.observe_directory(owner_root, deadline, cancellation)? {
+            Some(stamp) => match scan.and_then(|scan| scan.matching_families(stamp)) {
+                Some(present) => present,
+                None => ranked_names::present_families(owner_root, deadline, cancellation)?,
+            },
+            None => [true; NESTED_FAMILIES.len()],
+        };
+        let retain = if build.ranker.is_some() {
+            ranked_names::ranked_child
+        } else {
+            retain_enumerated_child
+        };
+        let mut observed = [false; NESTED_FAMILIES.len()];
+        for (i, ((family_directory, family_kind), exists)) in
+            NESTED_FAMILIES.into_iter().zip(present).enumerate()
+        {
+            if !exists {
+                continue;
+            }
             find_checkpoint(deadline, cancellation)?;
             let family = match retain_optional_child(
                 owner_root,
@@ -2245,21 +2390,43 @@ impl WorkspaceFindDirectoryBuilder {
                 Some(_) => return Err(unsafe_layout_entry()),
                 None => continue,
             };
+            observed[i] = true;
             // A command is named by its directory and by a stray `.xml`
             // alike: the first of them in the listing is the command.
+            build.observe_directory(&family, deadline, cancellation)?;
             let mut family_names = HashSet::new();
-            for entry in immediate_names(
+            let listing = immediate_names(
                 &family,
                 self.collection_limit(build),
                 deadline,
                 cancellation,
                 self.capacity_observer.as_deref(),
-            )? {
+            )?;
+            if let Some(w) = build.walks.last_mut() {
+                w.listed(&family, &listing);
+            }
+            for entry in listing {
                 find_checkpoint(deadline, cancellation)?;
                 let Some(entry_name) = entry.to_str() else {
                     continue;
                 };
-                let child = match retain_enumerated_child(&family, &entry, deadline, cancellation) {
+                // Only commands derive names from directories. Keep the same
+                // no-follow check and fallback for inaccessible or changed entries.
+                if build.ranker.is_some()
+                    && matches!(family_kind, NodeKind::Form | NodeKind::Template)
+                    && !entry_name.ends_with(".xml")
+                {
+                    find_checkpoint(deadline, cancellation)?;
+                    if family.check_directory_child(&entry).is_err() {
+                        retain_enumerated_child(&family, &entry, deadline, cancellation)?;
+                    }
+                    continue;
+                }
+                let child = match build
+                    .again(&family, &entry)
+                    .map(|x| Ok(SourceEntry::RegularFile(x)))
+                    .unwrap_or_else(|| retain(&family, &entry, deadline, cancellation))
+                {
                     Ok(child) => child,
                     Err(error) if error.is_local_unreadable() && entry_name.ends_with(".xml") => {
                         build.record_omission(source.name, "descriptor_unreadable");
@@ -2280,11 +2447,14 @@ impl WorkspaceFindDirectoryBuilder {
                     }
                     // A command has no descriptor file: its directory carries
                     // only the module, and the name is the directory itself.
-                    SourceEntry::Directory(_) if family_kind == NodeKind::Command => (
-                        entry_name.to_string(),
-                        owner_relative.join(family_directory).join(entry_name),
-                        None,
-                    ),
+                    SourceEntry::Directory(dir) if family_kind == NodeKind::Command => {
+                        build.observe_directory(&dir, deadline, cancellation)?;
+                        (
+                            entry_name.to_string(),
+                            owner_relative.join(family_directory).join(entry_name),
+                            None,
+                        )
+                    }
                     _ if entry_name.ends_with(".xml") => return Err(unsafe_layout_entry()),
                     SourceEntry::ReparsePoint | SourceEntry::Unsupported
                         if family_kind == NodeKind::Command =>
@@ -2293,12 +2463,23 @@ impl WorkspaceFindDirectoryBuilder {
                     }
                     _ => continue,
                 };
-                let synonym = if family_kind == NodeKind::Command {
+                let child_facts = if family_kind == NodeKind::Command {
+                    if let (Some(w), Some(f)) = (build.walks.last_mut(), descriptor.as_ref()) {
+                        w.watch_xml(
+                            f,
+                            &relative,
+                            source
+                                .cache
+                                .as_ref()
+                                .is_some_and(|c| f.stamp().is_ok_and(|s| c.retains(&s))),
+                        );
+                    }
                     None
                 } else {
-                    let Some(head) = self.read_descriptor_head(
+                    let Some(facts) = self.descriptor_names(
                         descriptor.as_ref().expect("non-command has descriptor"),
                         &relative,
+                        DescriptorKind::Child(family_kind.as_str(), &child_name),
                         source,
                         build,
                         deadline,
@@ -2307,17 +2488,16 @@ impl WorkspaceFindDirectoryBuilder {
                     else {
                         continue;
                     };
-                    if !declares_owner(&head, family_kind.as_str(), &child_name) {
-                        continue;
-                    }
-                    descriptor_identity(&head).1
+                    Some(facts)
                 };
                 if !family_names.insert(child_name.clone()) {
                     continue;
                 }
                 self.push(
                     build,
-                    source,
+                    child_facts
+                        .as_ref()
+                        .and_then(|facts| facts.indexed_owner().map(|x| (x, facts, None))),
                     &format!(
                         "{}:{owner_kind}.{owner_name}.{}.{child_name}",
                         source.name,
@@ -2325,44 +2505,15 @@ impl WorkspaceFindDirectoryBuilder {
                     ),
                     family_kind.as_str(),
                     &child_name,
-                    synonym.as_deref(),
+                    child_facts
+                        .as_ref()
+                        .and_then(|facts| facts.synonym.as_deref()),
                     &relative,
                 )?;
             }
         }
-        Ok(())
-    }
-
-    fn offer_nested_fields(
-        &self,
-        build: &mut DirectoryBuild,
-        source: &LayoutFindSource<'_>,
-        owner_at: &str,
-        owner: roxmltree::Node<'_, '_>,
-        relative: &Path,
-        include_sections: bool,
-    ) -> Result<(), FindBuildError> {
-        use unica_source_designer::owner::{metadata_artifact_property, MD_CLASSES_NS};
-        let children = owner
-            .children()
-            .filter(|n| n.has_tag_name((MD_CLASSES_NS, "ChildObjects")))
-            .flat_map(|n| n.children())
-            .filter(|n| n.is_element() && n.tag_name().namespace() == Some(MD_CLASSES_NS));
-        for child in children {
-            let kind = child.tag_name().name();
-            if !matches!(kind, "Attribute" | "Dimension")
-                && !(include_sections && kind == "TabularSection")
-            {
-                continue;
-            }
-            let Some(name) = metadata_artifact_property(child, "Name") else {
-                continue;
-            };
-            let at = format!("{owner_at}.{kind}.{name}");
-            self.push(build, source, &at, kind, &name, None, relative)?;
-            if kind == "TabularSection" {
-                self.offer_nested_fields(build, source, &at, child, relative, false)?;
-            }
+        if let Some(w) = build.walks.last_mut() {
+            w.family_list(owner_root.path(), observed);
         }
         Ok(())
     }
@@ -2371,7 +2522,11 @@ impl WorkspaceFindDirectoryBuilder {
     fn push(
         &self,
         build: &mut DirectoryBuild,
-        source: &LayoutFindSource<'_>,
+        indexed: Option<(
+            crate::application::v13::find::IndexedName<'_>,
+            &Arc<DescriptorNames>,
+            Option<usize>,
+        )>,
         at: &str,
         kind: &str,
         name: &str,
@@ -2392,12 +2547,22 @@ impl WorkspaceFindDirectoryBuilder {
             live.offer(at, kind, name, synonym);
             return Ok(());
         }
-        let _ = source;
+        if let (Some(ranker), Some((entry, facts, ordinal))) = (build.ranker.as_mut(), indexed) {
+            if let Some(w) = build.walks.last_mut() {
+                w.remember_index(at, kind, facts, ordinal);
+            }
+            build.attempted_entries = build.attempted_entries.saturating_add(1);
+            build.attempted_fact_bytes = build
+                .attempted_fact_bytes
+                .saturating_add(entry.estimated_identity_bytes(at, kind));
+            ranker.offer_indexed(at, kind, entry);
+            return Ok(());
+        }
         let path = path_text(relative);
-        let mut facts = vec![
-            FindFact::new(FindFactKind::Name, name),
-            FindFact::new(FindFactKind::ExportPath, &path),
-        ];
+        // FindDocument also appends the address and kind.
+        let mut facts = Vec::with_capacity(5);
+        facts.push(FindFact::new(FindFactKind::Name, name));
+        facts.push(FindFact::new(FindFactKind::ExportPath, &path));
         if let Some(synonym) = synonym.filter(|value| !value.is_empty() && *value != name) {
             facts.push(FindFact::new(FindFactKind::Synonym, synonym));
         }
@@ -2408,6 +2573,9 @@ impl WorkspaceFindDirectoryBuilder {
             build.attempted_fact_bytes = build
                 .attempted_fact_bytes
                 .saturating_add(document.estimated_identity_bytes());
+            if let Some(w) = build.walks.last_mut() {
+                w.remember_doc(&document);
+            }
             ranker.offer(document);
             return Ok(());
         }
@@ -2443,12 +2611,10 @@ impl WorkspaceFindDirectoryBuilder {
         cancellation: &CancellationToken,
     ) -> Result<Option<Vec<u8>>, FindBuildError> {
         find_checkpoint(deadline, cancellation)?;
-        file.validate_named_identity()
-            .map_err(|_| unsafe_layout_entry())?;
+        build.verify_file(file)?;
         let head = (self.read_head)(file, relative);
         find_checkpoint(deadline, cancellation)?;
-        file.validate_named_identity()
-            .map_err(|_| unsafe_layout_entry())?;
+        build.verify_file(file)?;
         match head {
             Ok(head) => Ok(Some(head)),
             Err(DescriptorHeadReadError::Local(io::ErrorKind::NotFound)) => {
@@ -4902,6 +5068,9 @@ mod tests {
         };
 
         let fixture = Fixture::new();
+        let cache = ranked::stable();
+        let builder = WorkspaceFindDirectoryBuilder::default();
+        ranked::search(&builder, &fixture, &cache, "ФормаЭлемента").unwrap();
         let descriptor = fixture
             .source
             .join("Catalogs/Валюты/Forms/ФормаЭлемента.xml");
@@ -4918,6 +5087,10 @@ mod tests {
                 return;
             }
         }
+        let error = ranked::search(&builder, &fixture, &cache, "ФормаЭлемента")
+            .err()
+            .expect("a link must not reuse cached form facts");
+        assert_eq!(error.code(), RefusalCode::InvalidSource);
         let root = unica_workspace::read::open_source_directory(&fixture.source).unwrap();
         let refusal = WorkspaceFindDirectoryBuilder::default()
             .build_for_search(
@@ -5186,6 +5359,7 @@ mod tests {
     #[test]
     fn omission_diagnostics_are_bounded_without_losing_the_total() {
         let mut build = super::DirectoryBuild {
+            walks: Vec::new(),
             documents: Vec::new(),
             fact_bytes: 0,
             attempted_entries: 0,
@@ -5366,6 +5540,41 @@ mod tests {
             let error = build(&builder, count).expect_err(label);
             assert_eq!(error.code().as_str(), "provider_limit_exceeded", "{label}");
         }
+    }
+
+    #[path = "ranked.rs"]
+    mod ranked;
+
+    #[test]
+    fn name_search_nearest_reads_each_descriptor_only_once() {
+        use crate::application::v13::find::NameRanker;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let fixture = Fixture::new();
+        let root = unica_workspace::read::open_source_directory(&fixture.source).unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&reads);
+        let builder = WorkspaceFindDirectoryBuilder::default().with_head_reader(Arc::new(
+            move |file, relative| {
+                if relative == Path::new("Catalogs/Валюты.xml") {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+                super::read_descriptor_head_prefix(file, relative)
+            },
+        ));
+        let result = builder
+            .search_names(
+                &[LayoutFindSource::new(
+                    "main",
+                    SourceSetKind::Configuration,
+                    &root,
+                )],
+                NameRanker::new(FindRequest::new("Вылюты").unwrap(), [], 10, None),
+                ProviderDeadline::from_budget(Duration::from_secs(7)),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert!(result.names.nearest);
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
     }
 
     /// The one-pass name search answers exactly what ranking the whole

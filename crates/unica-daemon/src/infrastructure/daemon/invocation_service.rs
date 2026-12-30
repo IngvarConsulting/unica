@@ -251,6 +251,14 @@ pub(in crate::infrastructure::daemon) struct ActorLayoutSource {
     deadline: ProviderDeadline,
 }
 
+pub(in crate::infrastructure::daemon) type NameSearchSource = (
+    ActorLayoutSource,
+    Option<(
+        Arc<RegistrationCache>,
+        unica_workspace::project_history::NamePublications,
+    )>,
+);
+
 impl ActorLayoutSource {
     pub(in crate::infrastructure::daemon) fn name(&self) -> &str {
         &self.name
@@ -1301,6 +1309,39 @@ impl ActorBoundExecution {
                     root: binding.retained_root(),
                     deadline: lease.deadline,
                 })
+            })
+            .collect()
+    }
+
+    pub(in crate::infrastructure::daemon) fn name_search_sources(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<Vec<NameSearchSource>, String> {
+        let ActorExecutionRevision::LayoutRead(lease) = &self.revision else {
+            return Err("layout sources are unavailable to this invocation".to_string());
+        };
+        lease
+            .bindings
+            .iter()
+            .map(|binding| {
+                let cache = if scope.is_none_or(|s| s == binding.source_set_name()) {
+                    Some((
+                        self.invocation.actor.source_artifacts(binding)?,
+                        self.invocation.actor.name_publications(),
+                    ))
+                } else {
+                    self.invocation.actor.validate_binding(binding)?;
+                    None
+                };
+                Ok((
+                    ActorLayoutSource {
+                        name: binding.source_set_name().to_string(),
+                        kind: binding.source_kind(),
+                        root: binding.retained_root(),
+                        deadline: lease.deadline,
+                    },
+                    cache,
+                ))
             })
             .collect()
     }

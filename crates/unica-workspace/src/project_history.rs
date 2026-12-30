@@ -420,14 +420,84 @@ impl ProjectHistory {
     }
 }
 #[derive(Default)]
-pub(crate) struct Publications(Mutex<Vec<Weak<ProjectHistory>>>);
+pub(crate) struct Publications(Mutex<Vec<Weak<ProjectHistory>>>, NamePublications);
+
+#[derive(Clone, Default)]
+pub struct NamePublications(Arc<Mutex<Arc<NamePublication>>>);
+#[derive(Default)]
+pub struct NamePublication {
+    previous: Weak<()>,
+    id: Arc<()>,
+    paths: Option<Vec<PathBuf>>,
+}
+// Retain the last small change only. An unknown or larger publication
+// invalidates the whole set, just like missing a generation.
+// resource-limit: find.publication-paths
+// class: retention
+// unit: count
+// scope: cache
+// value: 64
+// resource: Пути последнего сохранения для точечной проверки имён.
+// status: unproven
+// origin: #2841
+// problem: При массовой записи удержание полного перечня дублирует данные публикации.
+// on-reach: При превышении заново проверить весь набор.
+const PUBLICATION_PATH_LIMIT: usize = 64;
+// resource-limit: find.publication-path-length
+// class: retention
+// unit: bytes
+// scope: record
+// value: 4096
+// resource: Длина одного пути в сохранённом перечне изменений.
+// status: unproven
+// origin: #2841
+// problem: Копирование длинных путей увеличивает память последнего поколения.
+// on-reach: При превышении заново проверить весь набор.
+const PUBLICATION_PATH_BYTES: usize = 4096;
+impl NamePublications {
+    pub fn snapshot(&self) -> Arc<NamePublication> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn notify_for_test(&self, paths: Option<&[PathBuf]>) {
+        self.advance(paths)
+    }
+    fn advance(&self, paths: Option<&[PathBuf]>) {
+        let paths = paths
+            .filter(|p| {
+                !p.is_empty()
+                    && p.len() <= PUBLICATION_PATH_LIMIT
+                    && p.iter()
+                        .all(|n| n.is_absolute() && n.as_os_str().len() <= PUBLICATION_PATH_BYTES)
+            })
+            .map(<[PathBuf]>::to_vec);
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Arc::new(NamePublication {
+            previous: Arc::downgrade(&slot.id),
+            id: Arc::new(()),
+            paths,
+        });
+    }
+}
+impl NamePublication {
+    pub fn paths_since(&self, prior: &Self) -> Option<&[PathBuf]> {
+        self.previous
+            .ptr_eq(&Arc::downgrade(&prior.id))
+            .then_some(self.paths.as_deref())
+            .flatten()
+    }
+}
 impl Publications {
+    pub(crate) fn for_names(&self) -> NamePublications {
+        self.1.clone()
+    }
     pub(crate) fn subscribe(&self, model: &Arc<ProjectHistory>) {
         let mut list = self.0.lock().unwrap_or_else(|e| e.into_inner());
         list.retain(|w| w.strong_count() > 0);
         list.push(Arc::downgrade(model));
     }
     pub(crate) fn published(&self, paths: Option<&[PathBuf]>) {
+        self.1.advance(paths);
         let list = self.0.lock().unwrap_or_else(|e| e.into_inner());
         for model in list.iter().filter_map(Weak::upgrade) {
             if let Some(paths) = paths {
@@ -595,4 +665,37 @@ fn raw_blob(file: &Regular) -> io::Result<String> {
     }
     file.validate_named_identity_relative()?;
     Ok(format!("{:x}", hash.finalize()))
+}
+
+#[cfg(test)]
+mod name_publication_tests {
+    use super::*;
+    #[test]
+    fn invalidates_without_subscribers_and_drops_uncertain_scope() {
+        let p = Publications::default();
+        let a = p.for_names();
+        let b = p.for_names();
+        let old = a.snapshot();
+        let dir = std::env::temp_dir();
+        p.published(Some(std::slice::from_ref(&dir)));
+        let next = b.snapshot();
+        assert_eq!(next.paths_since(&old), Some(std::slice::from_ref(&dir)));
+        p.published(Some(std::slice::from_ref(&dir)));
+        assert!(a.snapshot().paths_since(&old).is_none());
+        let mut before = a.snapshot();
+        let long = [dir.join("x".repeat(PUBLICATION_PATH_BYTES + 1))];
+        let big = vec![dir; PUBLICATION_PATH_LIMIT + 1];
+        for inputs in [
+            None,
+            Some([].as_slice()),
+            Some(big.as_slice()),
+            Some(long.as_slice()),
+        ] {
+            p.published(inputs);
+            let after = b.snapshot();
+            assert!(!Arc::ptr_eq(&before, &after));
+            assert!(after.paths_since(&before).is_none());
+            before = after;
+        }
+    }
 }

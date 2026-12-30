@@ -167,6 +167,10 @@ impl Seek for &ReadFile {
 }
 
 pub trait SourceFileReadPort: Debug + Send + Sync {
+    fn observation(&self) -> Option<ObservationHandle> {
+        None
+    }
+    fn stamp(&self) -> io::Result<FileStamp>;
     fn identity(&self) -> FileIdentity;
     fn read_bounded(&self, maximum_bytes: usize) -> io::Result<Vec<u8>>;
     fn try_clone_file(&self) -> io::Result<ReadFile>;
@@ -180,6 +184,13 @@ pub trait SourceFileReadPort: Debug + Send + Sync {
 pub struct SourceFile(Arc<dyn SourceFileReadPort>);
 
 impl SourceFile {
+    pub fn observation(&self) -> Option<ObservationHandle> {
+        self.0.observation()
+    }
+    /// Fresh metadata of the retained file, independent of its current name.
+    pub fn stamp(&self) -> io::Result<FileStamp> {
+        self.0.stamp()
+    }
     pub fn from_port(port: impl SourceFileReadPort + 'static) -> Self {
         Self(Arc::new(port))
     }
@@ -230,13 +241,35 @@ pub enum SourceEntry {
 }
 
 pub trait SourceDirectoryReadPort: Debug + Send + Sync {
+    fn name_search_view(&self) -> Option<SourceDirectory> {
+        None
+    }
+    fn resume_observed_file(
+        &self,
+        _: &std::ffi::OsStr,
+        _: FileIdentity,
+        _: ObservationHandle,
+    ) -> Option<SourceFile> {
+        None
+    }
+    fn binding_key(&self) -> Option<DirectoryBinding> {
+        None
+    }
+    fn observation(&self) -> Option<DirectoryObservationGuard> {
+        None
+    }
     fn path(&self) -> &Path;
     fn identity(&self) -> FileIdentity;
+    /// Metadata of the retained directory itself, without resolving its path.
+    fn directory_stamp(&self) -> io::Result<FileStamp>;
     fn named_identity_matches(&self) -> io::Result<bool>;
     fn validate_named_identity(&self) -> io::Result<()>;
     fn child_names_equivalent(&self, left: &OsStr, right: &OsStr) -> io::Result<bool>;
     fn child_name_comparator(&self) -> io::Result<SourceNameComparator>;
     fn retain_directory_child(&self, name: &OsStr) -> io::Result<SourceDirectory>;
+    fn check_directory_child(&self, name: &OsStr) -> io::Result<()> {
+        self.retain_directory_child(name).map(drop)
+    }
     fn read_relative_regular_bounded(
         &self,
         relative: &Path,
@@ -301,6 +334,23 @@ pub trait SourceDirectoryReadPort: Debug + Send + Sync {
 pub struct SourceDirectory(Arc<dyn SourceDirectoryReadPort>);
 
 impl SourceDirectory {
+    pub fn name_search_view(&self) -> Option<Self> {
+        self.0.name_search_view()
+    }
+    pub fn resume_observed_file(
+        &self,
+        n: &std::ffi::OsStr,
+        id: FileIdentity,
+        g: ObservationHandle,
+    ) -> Option<SourceFile> {
+        self.0.resume_observed_file(n, id, g)
+    }
+    pub fn binding_key(&self) -> Option<DirectoryBinding> {
+        self.0.binding_key()
+    }
+    pub fn observation(&self) -> Option<DirectoryObservationGuard> {
+        self.0.observation()
+    }
     pub fn from_port(port: impl SourceDirectoryReadPort + 'static) -> Self {
         Self(Arc::new(port))
     }
@@ -309,6 +359,9 @@ impl SourceDirectory {
     }
     pub fn identity(&self) -> FileIdentity {
         self.0.identity()
+    }
+    pub fn directory_stamp(&self) -> io::Result<FileStamp> {
+        self.0.directory_stamp()
     }
     pub fn named_identity_matches(&self) -> io::Result<bool> {
         self.0.named_identity_matches()
@@ -321,6 +374,10 @@ impl SourceDirectory {
     }
     pub fn child_name_comparator(&self) -> io::Result<SourceNameComparator> {
         self.0.child_name_comparator()
+    }
+    /// Same no-follow admission as retain_directory_child, without retaining the handle.
+    pub fn check_directory_child(&self, name: &OsStr) -> io::Result<()> {
+        self.0.check_directory_child(name)
     }
     pub fn retain_directory_child(&self, name: &OsStr) -> io::Result<Self> {
         self.0.retain_directory_child(name)
@@ -543,4 +600,21 @@ pub struct SecureFileSnapshot {
 pub struct SecureFileSnapshotEntry {
     pub logical_path: String,
     pub bytes: Vec<u8>,
+}
+
+/// Opaque metadata for comparing a retained directory with a relative lookup.
+/// Only the originating platform may construct or interpret it.
+pub type DirectoryBinding = [i64; 9];
+pub type BindingQuery =
+    std::sync::Arc<dyn Fn(&std::ffi::OsStr) -> Option<DirectoryBinding> + Send + Sync>;
+pub type DirectoryObservationGuard = (ObservationHandle, BindingQuery);
+
+pub type ObservationHandle = std::sync::Arc<dyn SourceObservation>;
+pub type WeakObservation = std::sync::Weak<dyn SourceObservation>;
+/// A revoked observation cannot authorize a future cache hit. Children are weak
+/// so that replacing a catalog never extends the lifetime of an older snapshot.
+pub trait SourceObservation: Send + Sync + std::any::Any {
+    fn check(&self) -> bool;
+    fn children(&self, edges: Vec<WeakObservation>);
+    fn release(&self);
 }

@@ -1031,7 +1031,14 @@ impl CanonicalV13ReadService {
                 return error_result(None, RefusalCode::BadValue, "search scope must be a string")
             }
         };
-        let sources = match invocation.layout_sources() {
+        let sources = if arguments.contains_key("match") {
+            invocation
+                .layout_sources()
+                .map(|sets| sets.into_iter().map(|s| (s, None)).collect())
+        } else {
+            invocation.name_search_sources(scope.as_ref().map(|s| s.source_set()))
+        };
+        let sources = match sources {
             Ok(sources) => sources,
             Err(error) => return error_result(None, RefusalCode::ProviderUnavailable, error),
         };
@@ -1044,7 +1051,7 @@ impl CanonicalV13ReadService {
         }
         let selected = sources
             .iter()
-            .filter(|source| {
+            .filter(|(source, _)| {
                 scope
                     .as_ref()
                     .is_none_or(|scope| source.name() == scope.source_set())
@@ -1057,10 +1064,19 @@ impl CanonicalV13ReadService {
                 "name search scope does not name an admitted source set",
             );
         };
-        let deadline = first.deadline();
+        let deadline = first.0.deadline();
         let layout = selected
             .iter()
-            .map(|source| LayoutFindSource::new(source.name(), source.kind(), source.root()))
+            .map(|(source, observations)| {
+                let input = LayoutFindSource::new(source.name(), source.kind(), source.root());
+                if let Some((cache, publications)) = observations {
+                    input
+                        .with_registration_cache(cache.clone())
+                        .with_publications(publications.clone())
+                } else {
+                    input
+                }
+            })
             .collect::<Vec<_>>();
         let scope_binding = scope.as_ref().map(ToString::to_string);
         let binding_for = |result_fingerprint: Option<String>| SearchCursorBinding {
@@ -1079,7 +1095,7 @@ impl CanonicalV13ReadService {
                 .map(str::to_owned),
             source_sets: selected
                 .iter()
-                .map(|source| source.name().to_owned())
+                .map(|source| source.0.name().to_owned())
                 .collect(),
             result_fingerprint,
             page_limit: limit,
@@ -1119,7 +1135,7 @@ impl CanonicalV13ReadService {
             };
             if let Some(scope) = scope.as_ref().filter(|_| cursor.is_none()) {
                 if let Err((code, message)) =
-                    validate_name_scope(&|at| page.present.contains(at), scope, first.kind())
+                    validate_name_scope(&|at| page.present.contains(at), scope, first.0.kind())
                 {
                     if page.omissions.total != 0
                         && matches!(code, RefusalCode::NotFound | RefusalCode::InvalidState)
@@ -1203,7 +1219,7 @@ impl CanonicalV13ReadService {
         };
         if let Some(scope) = scope {
             if let Err((code, message)) =
-                validate_name_scope(&|at| built.present.contains(at), &scope, first.kind())
+                validate_name_scope(&|at| built.present.contains(at), &scope, first.0.kind())
             {
                 if built.omissions.total != 0
                     && matches!(code, RefusalCode::NotFound | RefusalCode::InvalidState)

@@ -249,6 +249,8 @@ pub struct RegistrationIndex {
 /// файл разбирается при каждом обращении. Обхода дерева нет. Отравленная
 /// блокировка сбрасывает запись, а не отказывает дальше.
 pub struct RegistrationCache {
+    /// One immutable version per source. Only publish after all selected roots pass.
+    pub(crate) search_descriptors: Mutex<Arc<super::v13_find::Catalog>>,
     pub(crate) git_references: Arc<super::git_removal::GitReferences>,
     /// Which modules of the set spell a name, built in the background.
     names: Arc<crate::infrastructure::name_index::SourceNameIndex>,
@@ -296,7 +298,8 @@ type RetainedChildResources = std::collections::HashMap<
 
 /// Records retained per descriptor path, each under the stamp the
 /// descriptor had before it was read.
-type RetainedByDescriptor<T> = std::collections::HashMap<std::path::PathBuf, (FileStamp, Arc<T>)>;
+pub(crate) type RetainedByDescriptor<T> =
+    std::collections::HashMap<std::path::PathBuf, (FileStamp, Arc<T>)>;
 
 /// The synonym of a top-level object as its descriptor states it: absent or
 /// empty is `Ok(None)`, an unreadable property is `Err` with its reason.
@@ -320,6 +323,7 @@ impl Default for RegistrationCache {
         Self {
             git_references: Default::default(),
             names: Arc::default(),
+            search_descriptors: Mutex::default(),
             registrations: Mutex::new(None),
             configuration: Mutex::new(None),
             support: Mutex::new(None),
@@ -564,7 +568,7 @@ impl RegistrationCache {
         }
     }
 
-    fn retains(&self, stamp: &FileStamp) -> bool {
+    pub(crate) fn retains(&self, stamp: &FileStamp) -> bool {
         stamp.settled(std::time::SystemTime::now(), self.settle_window)
     }
 

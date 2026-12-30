@@ -102,6 +102,8 @@ pub(crate) mod retained_read_probe {
         id: usize,
         root: PathBuf,
         events: Vec<RetainedRead>,
+        validations: usize,
+        directory_opens: usize,
     }
 
     static ACTIVE: AtomicUsize = AtomicUsize::new(0);
@@ -123,6 +125,24 @@ pub(crate) mod retained_read_probe {
     }
 
     impl RetainedReadProbe {
+        /// Directory identity checks are independent of descriptor reads.
+        pub fn take_validations(&self) -> usize {
+            watches()
+                .iter_mut()
+                .find(|w| w.id == self.id)
+                .map(|w| std::mem::take(&mut w.validations))
+                .unwrap_or_default()
+        }
+
+        /// Counts successful typed directory opens, including confirmation.
+        pub fn take_directory_opens(&self) -> usize {
+            watches()
+                .iter_mut()
+                .find(|watch| watch.id == self.id)
+                .map(|w| std::mem::take(&mut w.directory_opens))
+                .unwrap_or_default()
+        }
+
         pub fn watch(root: &Path) -> Self {
             let root = canonical(root);
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -130,6 +150,8 @@ pub(crate) mod retained_read_probe {
                 id,
                 root: root.clone(),
                 events: Vec::new(),
+                validations: 0,
+                directory_opens: 0,
             });
             ACTIVE.fetch_add(1, Ordering::AcqRel);
             Self { id, root }
@@ -155,6 +177,30 @@ pub(crate) mod retained_read_probe {
         fn drop(&mut self) {
             watches().retain(|watch| watch.id != self.id);
             ACTIVE.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    pub(super) fn record_directory_open(parent: &Path, name: &std::ffi::OsStr) {
+        if ACTIVE.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let path = canonical(parent).join(name);
+        for watch in watches().iter_mut() {
+            if path.starts_with(&watch.root) {
+                watch.directory_opens += 1;
+            }
+        }
+    }
+
+    pub(crate) fn record_validation(path: &Path) {
+        if ACTIVE.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let path = canonical(path);
+        for watch in watches().iter_mut() {
+            if path.starts_with(&watch.root) {
+                watch.validations += 1;
+            }
         }
     }
 
@@ -514,14 +560,82 @@ pub(crate) struct PortablePermissions {
 pub use unica_source_contract::read::{FileIdentity, FileStamp};
 
 pub(crate) fn file_stamp(file: &fs::File) -> io::Result<FileStamp> {
+    stamp_for_identity(file, file_identity(file)?)
+}
+
+// The identity belongs to this open handle. Always sample mutable metadata
+// again, even if the caller is checking the same handle after a read.
+fn stamp_for_identity(file: &fs::File, identity: FileIdentity) -> io::Result<FileStamp> {
     let metadata = file.metadata()?;
     Ok(FileStamp::from_observation(
-        file_identity(file)?,
+        identity,
         metadata.len(),
         metadata.modified().ok(),
         file_change_time(file, &metadata)
             .ok()
             .and_then(change_time_as_system_time),
+    ))
+}
+
+// Observe all mutable fields on the retained object in one query. On a
+// filesystem without this information class, use the ordinary handle queries.
+//
+// Only pass synchronous files owned by RetainedRegularFileCapability or
+// RetainedDirectoryCapability. Keep the general file_stamp path independent:
+// an arbitrary borrowed handle has no such synchronous I/O guarantee.
+#[cfg(windows)]
+fn windows_retained_stamp(
+    file: &fs::File,
+    identity: FileIdentity,
+    kind: OpenedChildKind,
+) -> Option<FileStamp> {
+    use std::{
+        mem::{size_of, MaybeUninit},
+        os::windows::io::AsRawHandle,
+    };
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FileNetworkOpenInformation, NtQueryInformationFile, FILE_NETWORK_OPEN_INFORMATION,
+    };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    let mut status = MaybeUninit::<IO_STATUS_BLOCK>::uninit();
+    // SAFETY: this structure contains only integer fields. Initialize the
+    // whole value so a short reply can be discarded without reading uninitialized data.
+    let mut info: FILE_NETWORK_OPEN_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: retained handles use synchronous I/O. Both output buffers
+    // are aligned, correctly sized, and live until the call completes.
+    let result = unsafe {
+        NtQueryInformationFile(
+            file.as_raw_handle(),
+            status.as_mut_ptr(),
+            std::ptr::from_mut(&mut info).cast(),
+            size_of::<FILE_NETWORK_OPEN_INFORMATION>() as u32,
+            FileNetworkOpenInformation,
+        )
+    };
+    if result != 0 {
+        return None;
+    }
+    // SAFETY: a successful query initialized the status block.
+    let written = unsafe { status.assume_init() }.Information;
+    stamp_from_network_info(&info, written, identity, kind)
+}
+
+#[cfg(windows)]
+fn stamp_from_network_info(
+    info: &windows_sys::Wdk::Storage::FileSystem::FILE_NETWORK_OPEN_INFORMATION,
+    written: usize,
+    identity: FileIdentity,
+    kind: OpenedChildKind,
+) -> Option<FileStamp> {
+    if written != std::mem::size_of_val(info) || windows_child_kind(info.FileAttributes) != kind {
+        return None;
+    }
+    Some(FileStamp::from_observation(
+        identity,
+        u64::try_from(info.EndOfFile).ok()?,
+        Some(change_time_as_system_time((info.LastWriteTime, 0))?),
+        Some(change_time_as_system_time((info.ChangeTime, 0))?),
     ))
 }
 
@@ -771,6 +885,18 @@ impl RetainedDirectoryCapability {
         self.retained.identity
     }
 
+    pub(crate) fn stamp(&self) -> io::Result<FileStamp> {
+        #[cfg(windows)]
+        if let Some(stamp) = windows_retained_stamp(
+            &self.retained.directory,
+            self.retained.identity,
+            OpenedChildKind::Directory,
+        ) {
+            return Ok(stamp);
+        }
+        stamp_for_identity(&self.retained.directory, self.retained.identity)
+    }
+
     /// Clones the already-retained physical directory handle without
     /// rediscovering it through an ambient path. Store owners use the clone for
     /// descriptor-relative platform operations while this capability remains
@@ -816,6 +942,8 @@ impl RetainedDirectoryCapability {
     /// идентичностей. Ошибка открытия или чтения метаданных остаётся `Err`,
     /// потому что по ней нельзя заключать, что имя было подменено.
     pub(crate) fn named_identity_matches(&self) -> io::Result<bool> {
+        #[cfg(any(test, feature = "test-support"))]
+        retained_read_probe::record_validation(self.path());
         let rebound = if let Some(parent) = &self.parent {
             if !parent.directory.named_identity_matches()? {
                 return Ok(false);
@@ -838,12 +966,30 @@ impl RetainedDirectoryCapability {
         Ok(())
     }
 
+    pub(crate) fn check_directory_child(&self, name: &std::ffi::OsStr) -> io::Result<()> {
+        #[cfg(unix)]
+        let _child = open_identified_directory_child(&self.retained.directory, name)?;
+        #[cfg(windows)]
+        {
+            let child = open_directory_child_handle(&self.retained.directory, name)?;
+            validate_checked_directory(
+                &child,
+                windows_basic_info(&child).map(|info| info.FileAttributes),
+            )?;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        retained_read_probe::record_directory_open(self.path(), name);
+        Ok(())
+    }
+
     /// Retains one no-follow child directory relative to this exact directory
     /// descriptor. Its later validation also walks through the retained parent
     /// descriptor rather than reopening the child through an ambient path.
     pub(crate) fn retain_directory_child(&self, name: &std::ffi::OsStr) -> io::Result<Self> {
-        let directory = open_directory_child_nofollow(&self.retained.directory, name)?;
-        let identity = file_identity(&directory)?;
+        let (directory, identity) =
+            open_identified_directory_child(&self.retained.directory, name)?;
+        #[cfg(any(test, feature = "test-support"))]
+        retained_read_probe::record_directory_open(self.path(), name);
         Ok(Self {
             path: self.path.join(name),
             retained: Arc::new(RetainedDirectoryCapabilityInner {
@@ -1773,17 +1919,14 @@ impl RetainedDirectoryCapability {
         &self,
         name: &std::ffi::OsStr,
     ) -> io::Result<RetainedChildCapability> {
-        let (classification_anchor, kind) =
-            open_any_child_nofollow(&self.retained.directory, name)?;
-        match kind {
+        let child = open_classified_child(&self.retained.directory, name)?;
+        match child.kind {
             OpenedChildKind::Directory => {
-                let directory = open_child_for_secure_tree_use(
+                let (directory, identity) = open_identified_child_for_secure_tree_use(
                     &self.retained.directory,
                     name,
-                    classification_anchor,
-                    kind,
+                    child,
                 )?;
-                let identity = file_identity(&directory)?;
                 Ok(RetainedChildCapability::Directory(Self {
                     path: self.path.join(name),
                     retained: Arc::new(RetainedDirectoryCapabilityInner {
@@ -1801,13 +1944,11 @@ impl RetainedDirectoryCapability {
                 retained_read_probe::record(|| {
                     retained_read_probe::RetainedRead::Opened(self.path.join(name))
                 });
-                let file = open_child_for_secure_tree_use(
+                let (file, identity) = open_identified_child_for_secure_tree_use(
                     &self.retained.directory,
                     name,
-                    classification_anchor,
-                    kind,
+                    child,
                 )?;
-                let identity = file_identity(&file)?;
                 Ok(RetainedChildCapability::RegularFile(
                     RetainedRegularFileCapability {
                         parent: self.clone(),
@@ -1830,8 +1971,7 @@ impl RetainedDirectoryCapability {
         retained_read_probe::record(|| {
             retained_read_probe::RetainedRead::Opened(self.path.join(name))
         });
-        let file = open_regular_child_nofollow(&self.retained.directory, name)?;
-        let identity = file_identity(&file)?;
+        let (file, identity) = open_identified_regular_child(&self.retained.directory, name)?;
         Ok(RetainedRegularFileCapability {
             parent: self.clone(),
             name: name.to_os_string(),
@@ -1938,6 +2078,16 @@ impl<E> From<io::Error> for CheckedReadError<E> {
 }
 
 impl RetainedRegularFileCapability {
+    pub(crate) fn stamp(&self) -> io::Result<FileStamp> {
+        #[cfg(windows)]
+        if let Some(stamp) =
+            windows_retained_stamp(&self.file, self.identity, OpenedChildKind::RegularFile)
+        {
+            return Ok(stamp);
+        }
+        stamp_for_identity(&self.file, self.identity)
+    }
+
     pub(crate) fn identity(&self) -> FileIdentity {
         self.identity
     }
@@ -2078,8 +2228,9 @@ impl RetainedRegularFileCapability {
     }
 
     pub(crate) fn validate_named_identity_relative(&self) -> io::Result<()> {
-        let rebound = open_regular_child_nofollow(&self.parent.retained.directory, &self.name)?;
-        if file_identity(&rebound)? != self.identity {
+        let (_rebound, identity) =
+            open_identified_regular_child(&self.parent.retained.directory, &self.name)?;
+        if identity != self.identity {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "named regular-file identity changed after capability admission",
@@ -2255,13 +2406,13 @@ pub(crate) fn hard_link_count(file: &fs::File) -> io::Result<u64> {
 
 #[cfg(unix)]
 pub(crate) fn file_identity(file: &fs::File) -> io::Result<FileIdentity> {
-    use std::os::unix::fs::MetadataExt;
+    Ok(identity_from_metadata(&file.metadata()?))
+}
 
-    let metadata = file.metadata()?;
-    Ok(FileIdentity::from_observation(
-        metadata.dev(),
-        metadata.ino(),
-    ))
+#[cfg(unix)]
+fn identity_from_metadata(metadata: &fs::Metadata) -> FileIdentity {
+    use std::os::unix::fs::MetadataExt;
+    FileIdentity::from_observation(metadata.dev(), metadata.ino())
 }
 
 /// When the metadata of an entry last changed (`ctime`), where the platform
@@ -2297,6 +2448,13 @@ pub(crate) fn file_change_time(
     file: &fs::File,
     _metadata: &fs::Metadata,
 ) -> io::Result<(i64, i64)> {
+    Ok((windows_basic_info(file)?.ChangeTime, 0))
+}
+
+#[cfg(windows)]
+fn windows_basic_info(
+    file: &fs::File,
+) -> io::Result<windows_sys::Win32::Storage::FileSystem::FILE_BASIC_INFO> {
     use std::mem::size_of;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -2322,7 +2480,7 @@ pub(crate) fn file_change_time(
     {
         return Err(io::Error::last_os_error());
     }
-    Ok((information.ChangeTime, 0))
+    Ok(information)
 }
 
 #[cfg(windows)]
@@ -2339,11 +2497,17 @@ pub(crate) fn file_identity(file: &fs::File) -> io::Result<FileIdentity> {
 fn windows_file_identity(
     file: &impl std::os::windows::io::AsRawHandle,
 ) -> io::Result<FileIdentity> {
-    let information = windows_file_information(file)?;
-    Ok(FileIdentity::from_observation(
+    Ok(identity_from_information(&windows_file_information(file)?))
+}
+
+#[cfg(windows)]
+fn identity_from_information(
+    information: &windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION,
+) -> FileIdentity {
+    FileIdentity::from_observation(
         u64::from(information.dwVolumeSerialNumber),
         (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow),
-    ))
+    )
 }
 
 #[cfg(windows)]
@@ -2632,22 +2796,23 @@ pub(crate) fn open_directory_child_nofollow(
 }
 
 #[cfg(unix)]
-pub(crate) fn open_regular_child_nofollow(
+fn open_identified_regular_child(
     parent: &fs::File,
     name: &std::ffi::OsStr,
-) -> io::Result<fs::File> {
+) -> io::Result<(fs::File, FileIdentity)> {
     let file = open_unix_child(
         parent,
         name,
         libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
     )?;
-    if !file.metadata()?.is_file() {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "entry is not a regular file",
         ));
     }
-    Ok(file)
+    Ok((file, identity_from_metadata(&metadata)))
 }
 
 #[cfg(unix)]
@@ -2696,29 +2861,45 @@ pub enum OpenedChildKind {
 }
 
 #[cfg(unix)]
-pub(crate) fn opened_child_kind(file: &fs::File) -> io::Result<OpenedChildKind> {
-    let file_type = file.metadata()?.file_type();
-    if file_type.is_dir() {
-        Ok(OpenedChildKind::Directory)
-    } else if file_type.is_file() {
-        Ok(OpenedChildKind::RegularFile)
+fn unix_child_kind(metadata: &fs::Metadata) -> OpenedChildKind {
+    if metadata.is_dir() {
+        OpenedChildKind::Directory
+    } else if metadata.is_file() {
+        OpenedChildKind::RegularFile
     } else {
-        Ok(OpenedChildKind::Unsupported)
+        OpenedChildKind::Unsupported
     }
 }
 
-#[cfg(unix)]
+// Keep the classification handle live until the typed open has been
+// checked against the identity from the same observation as the kind.
+struct ClassifiedChild {
+    file: fs::File,
+    kind: OpenedChildKind,
+    identity: FileIdentity,
+}
+
 pub(crate) fn open_any_child_nofollow(
     parent: &fs::File,
     name: &std::ffi::OsStr,
 ) -> io::Result<(fs::File, OpenedChildKind)> {
+    let child = open_classified_child(parent, name)?;
+    Ok((child.file, child.kind))
+}
+
+#[cfg(unix)]
+fn open_classified_child(parent: &fs::File, name: &std::ffi::OsStr) -> io::Result<ClassifiedChild> {
     let file = open_unix_child(
         parent,
         name,
         libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
     )?;
-    let kind = opened_child_kind(&file)?;
-    Ok((file, kind))
+    let metadata = file.metadata()?;
+    Ok(ClassifiedChild {
+        file,
+        kind: unix_child_kind(&metadata),
+        identity: identity_from_metadata(&metadata),
+    })
 }
 
 #[cfg(unix)]
@@ -3442,11 +3623,15 @@ fn relative_child_name(name: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
 
 #[cfg(windows)]
 fn validate_directory_handle(file: &impl std::os::windows::io::AsRawHandle) -> io::Result<()> {
+    validate_directory_attributes(windows_file_information(file)?.dwFileAttributes)
+}
+
+#[cfg(windows)]
+fn validate_directory_attributes(attributes: u32) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     };
 
-    let attributes = windows_file_information(file)?.dwFileAttributes;
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -3515,14 +3700,13 @@ fn query_parent_case_sensitive_flags(parent: &fs::File) -> io::Result<u32> {
     Ok(information.flags)
 }
 
-/// Reports whether Windows declined to serve the per-directory case-sensitivity query rather
-/// than answering it. Two distinct layers decline the same way: a file system without the
+/// Windows can decline an information class at two layers: a file system without the
 /// feature, and the Win32 entry point on a build that does not carry the information class.
 /// Windows Server 2019 (build 17763) is the measured case of the second — `fsutil`, which asks
 /// through `NtQueryInformationFile`, answers for the same directory that
 /// `GetFileInformationByHandleEx` rejects with `ERROR_INVALID_PARAMETER`.
 #[cfg(windows)]
-fn case_sensitivity_query_is_unsupported(error: &io::Error) -> bool {
+fn information_class_is_unsupported(error: &io::Error) -> bool {
     use windows_sys::Win32::Foundation::{
         ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
         ERROR_NOT_SUPPORTED,
@@ -3551,9 +3735,7 @@ fn relative_child_object_attributes(parent: &fs::File) -> io::Result<u32> {
         // names the way every ordinary Win32 open on that host already does, including std::fs.
         // Refusing instead would strand the whole surface on a host that is merely older.
         // Every other failure still leaves the parent unproven and fails closed.
-        Err(error) if case_sensitivity_query_is_unsupported(&error) => {
-            return Ok(OBJ_CASE_INSENSITIVE)
-        }
+        Err(error) if information_class_is_unsupported(&error) => return Ok(OBJ_CASE_INSENSITIVE),
         Err(error) => {
             return Err(io::Error::new(
                 error.kind(),
@@ -3694,11 +3876,26 @@ fn open_relative_child_handle(
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
+#[cfg(unix)]
+fn open_identified_directory_child(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+) -> io::Result<(fs::File, FileIdentity)> {
+    let file = open_directory_child_nofollow(parent, name)?;
+    let identity = file_identity(&file)?;
+    Ok((file, identity))
+}
+
 #[cfg(windows)]
 pub(crate) fn open_directory_child_nofollow(
     parent: &fs::File,
     name: &std::ffi::OsStr,
 ) -> io::Result<fs::File> {
+    open_identified_directory_child(parent, name).map(|(file, _)| file)
+}
+
+#[cfg(windows)]
+fn open_directory_child_handle(parent: &fs::File, name: &std::ffi::OsStr) -> io::Result<fs::File> {
     const FILE_OPEN: u32 = 0x0000_0001;
     const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
     const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -3706,7 +3903,7 @@ pub(crate) fn open_directory_child_nofollow(
         FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, READ_CONTROL, SYNCHRONIZE,
     };
 
-    let file = open_relative_child(
+    open_relative_child(
         parent,
         name,
         FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
@@ -3714,21 +3911,50 @@ pub(crate) fn open_directory_child_nofollow(
         FILE_OPEN,
         FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
         None,
-    )?;
-    validate_directory_handle(&file)?;
-    Ok(file)
+    )
+}
+
+// A directory check needs only the attributes. Never reopen the name on
+// fallback: the directory may have been replaced since the first open.
+#[cfg(windows)]
+fn validate_checked_directory(file: &fs::File, attributes: io::Result<u32>) -> io::Result<()> {
+    match attributes {
+        Ok(value) => validate_directory_attributes(value),
+        Err(error) if information_class_is_unsupported(&error) => validate_directory_handle(file),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(windows)]
+fn open_identified_directory_child(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+) -> io::Result<(fs::File, FileIdentity)> {
+    let file = open_directory_child_handle(parent, name)?;
+    let info = windows_file_information(&file)?;
+    validate_directory_attributes(info.dwFileAttributes)?;
+    Ok((file, identity_from_information(&info)))
+}
+
+#[cfg(any(unix, windows))]
 pub(crate) fn open_regular_child_nofollow(
     parent: &fs::File,
     name: &std::ffi::OsStr,
 ) -> io::Result<fs::File> {
+    open_identified_regular_child(parent, name).map(|(file, _)| file)
+}
+
+#[cfg(windows)]
+fn open_identified_regular_child(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+) -> io::Result<(fs::File, FileIdentity)> {
     const FILE_OPEN: u32 = 0x0000_0001;
     const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     use windows_sys::Win32::Foundation::GENERIC_READ;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES, SYNCHRONIZE,
+        FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, SYNCHRONIZE,
     };
 
     let file = open_relative_child(
@@ -3740,20 +3966,21 @@ pub(crate) fn open_regular_child_nofollow(
         FILE_OPEN_REPARSE_POINT,
         None,
     )?;
-    let attributes = windows_file_information(&file)?.dwFileAttributes;
+    let info = windows_file_information(&file)?;
+    let attributes = info.dwFileAttributes;
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "regular child resolves to a reparse point",
         ));
     }
-    if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+    if attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE) != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "entry is not a regular file",
         ));
     }
-    Ok(file)
+    Ok((file, identity_from_information(&info)))
 }
 
 #[cfg(windows)]
@@ -3795,10 +4022,7 @@ fn open_or_create_regular_child_read_write_nofollow(
 }
 
 #[cfg(windows)]
-pub(crate) fn open_any_child_nofollow(
-    parent: &fs::File,
-    name: &std::ffi::OsStr,
-) -> io::Result<(fs::File, OpenedChildKind)> {
+fn open_classified_child(parent: &fs::File, name: &std::ffi::OsStr) -> io::Result<ClassifiedChild> {
     const FILE_OPEN: u32 = 0x0000_0001;
     const FILE_OPEN_FOR_BACKUP_INTENT: u32 = 0x0000_4000;
     const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -3806,7 +4030,7 @@ pub(crate) fn open_any_child_nofollow(
 
     // FILE_OPEN_FOR_BACKUP_INTENT is required for an untyped handle to a directory entry.
     // Without it, NtCreateFile reports a directory symlink as not found instead of returning
-    // the reparse-point handle that opened_child_kind must reject.
+    // the reparse-point handle that classification must reject.
     let file = open_relative_child(
         parent,
         name,
@@ -3816,8 +4040,12 @@ pub(crate) fn open_any_child_nofollow(
         FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT,
         None,
     )?;
-    let kind = opened_child_kind(&file)?;
-    Ok((file, kind))
+    let info = windows_file_information(&file)?;
+    Ok(ClassifiedChild {
+        file,
+        kind: windows_child_kind(info.dwFileAttributes),
+        identity: identity_from_information(&info),
+    })
 }
 
 #[cfg(windows)]
@@ -3827,8 +4055,31 @@ pub(crate) fn open_child_for_secure_tree_use(
     classification_anchor: fs::File,
     kind: OpenedChildKind,
 ) -> io::Result<fs::File> {
-    let anchor_identity = file_identity(&classification_anchor)?;
-    let typed = match kind {
+    let child = ClassifiedChild {
+        identity: file_identity(&classification_anchor)?,
+        file: classification_anchor,
+        kind,
+    };
+    open_identified_child_for_secure_tree_use(parent, name, child).map(|(file, _)| file)
+}
+
+#[cfg(unix)]
+fn open_identified_child_for_secure_tree_use(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+    child: ClassifiedChild,
+) -> io::Result<(fs::File, FileIdentity)> {
+    let file = open_child_for_secure_tree_use(parent, name, child.file, child.kind)?;
+    Ok((file, child.identity))
+}
+
+#[cfg(windows)]
+fn open_identified_child_for_secure_tree_use(
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+    child: ClassifiedChild,
+) -> io::Result<(fs::File, FileIdentity)> {
+    let typed = match child.kind {
         OpenedChildKind::Directory => open_directory_child_nofollow(parent, name)?,
         OpenedChildKind::RegularFile => open_regular_child_nofollow(parent, name)?,
         OpenedChildKind::ReparsePoint | OpenedChildKind::Unsupported => {
@@ -3838,12 +4089,15 @@ pub(crate) fn open_child_for_secure_tree_use(
             ))
         }
     };
-    if file_identity(&typed)? != anchor_identity || opened_child_kind(&typed)? != kind {
+    // Recheck both properties after the typed open using the same snapshot.
+    let info = windows_file_information(&typed)?;
+    let identity = identity_from_information(&info);
+    if identity != child.identity || windows_child_kind(info.dwFileAttributes) != child.kind {
         return Err(io::Error::other(
             "typed child identity differs from its classification anchor",
         ));
     }
-    Ok(typed)
+    Ok((typed, identity))
 }
 
 #[cfg(windows)]
@@ -3857,19 +4111,25 @@ pub enum OpenedChildKind {
 
 #[cfg(windows)]
 pub(crate) fn opened_child_kind(file: &fs::File) -> io::Result<OpenedChildKind> {
+    Ok(windows_child_kind(
+        windows_file_information(file)?.dwFileAttributes,
+    ))
+}
+
+#[cfg(windows)]
+fn windows_child_kind(attributes: u32) -> OpenedChildKind {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     };
 
-    let attributes = windows_file_information(file)?.dwFileAttributes;
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        Ok(OpenedChildKind::ReparsePoint)
+        OpenedChildKind::ReparsePoint
     } else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
-        Ok(OpenedChildKind::Directory)
+        OpenedChildKind::Directory
     } else if attributes & FILE_ATTRIBUTE_DEVICE != 0 {
-        Ok(OpenedChildKind::Unsupported)
+        OpenedChildKind::Unsupported
     } else {
-        Ok(OpenedChildKind::RegularFile)
+        OpenedChildKind::RegularFile
     }
 }
 
@@ -4179,10 +4439,12 @@ pub(crate) fn visit_directory_names<E: From<io::Error>>(
     let buffer_bytes = storage.len() * size_of::<usize>();
     let mut restart = true;
     loop {
-        storage.fill(0);
         let information_class = if restart {
             FileIdBothDirectoryRestartInfo
         } else {
+            // The first page already has a zeroed buffer. Later queries
+            // must not expose the previous page's tail to the parser.
+            storage.fill(0);
             FileIdBothDirectoryInfo
         };
         // SAFETY: storage is writable and pointer-aligned, its byte capacity is supplied exactly,
@@ -6712,6 +6974,34 @@ mod medium_tests {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[cfg(windows)]
+    #[test]
+    fn checked_directory_rejects_junction_and_sharing_violation() {
+        use super::RetainedDirectoryCapability;
+        use std::{ffi::OsStr, os::windows::fs::OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dir = RetainedDirectoryCapability::open(&root).unwrap();
+        let target = root.join("Forms");
+        fs::create_dir(&target).unwrap();
+        crate::platform::testing::create_directory_junction_for_test(&target, &root.join("Link"))
+            .unwrap();
+        assert!(dir.check_directory_child(OsStr::new("Link")).is_err());
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&target)
+            .unwrap();
+        let name = OsStr::new("Forms");
+        let err = dir.check_directory_child(name).unwrap_err();
+        assert!(super::is_file_sharing_violation(&err));
+        drop(lock);
+        dir.check_directory_child(name).unwrap();
+    }
 
     #[cfg(any(unix, windows))]
     #[test]
@@ -9267,6 +9557,251 @@ mod directory_stamp_tests {
     use crate::read::open_source_directory;
     use std::path::Path;
 
+    #[cfg(windows)]
+    #[test]
+    fn retained_stamps_match_independent_queries_on_windows() {
+        use super::{
+            file_identity, file_stamp, windows_retained_stamp, OpenedChildKind,
+            RetainedDirectoryCapability,
+        };
+        use std::{ffi::OsStr, fs};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dir = RetainedDirectoryCapability::open(&root).unwrap();
+        let check = |file: &fs::File, kind| {
+            let id = file_identity(file).unwrap();
+            let stamp = windows_retained_stamp(file, id, kind).expect("single query");
+            assert_eq!(stamp, file_stamp(file).unwrap());
+        };
+        let check_dir = || check(&dir.retained.directory, OpenedChildKind::Directory);
+        check_dir();
+        let path = root.join("Item.xml");
+        fs::write(&path, b"").unwrap();
+        let file = dir.retain_regular_child(OsStr::new("Item.xml")).unwrap();
+        let check_file = || check(&file.file, OpenedChildKind::RegularFile);
+        check_file();
+        check_dir();
+        fs::write(&path, b"abc").unwrap();
+        check_file();
+        let modified = file.file.metadata().unwrap().modified().unwrap();
+        fs::write(&path, b"def").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        check_file();
+        assert!(
+            windows_retained_stamp(&file.file, file.identity, OpenedChildKind::Directory).is_none()
+        );
+        fs::rename(&path, root.join("Moved.xml")).unwrap();
+        check_dir();
+        assert!(file.validate_named_identity_relative().is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retained_stamps_require_a_complete_observation() {
+        use super::{stamp_from_network_info, FileIdentity, OpenedChildKind};
+        use windows_sys::Wdk::Storage::FileSystem::FILE_NETWORK_OPEN_INFORMATION;
+        let mut info = FILE_NETWORK_OPEN_INFORMATION {
+            CreationTime: 0,
+            LastAccessTime: 0,
+            LastWriteTime: 133_000_000_000_000_000,
+            ChangeTime: 133_000_000_000_000_001,
+            AllocationSize: 4096,
+            EndOfFile: 3,
+            FileAttributes: 0,
+        };
+        let stamp = |info: &FILE_NETWORK_OPEN_INFORMATION, len| {
+            stamp_from_network_info(
+                info,
+                len,
+                FileIdentity::from_observation(1, 2),
+                OpenedChildKind::RegularFile,
+            )
+        };
+        let full = std::mem::size_of_val(&info);
+        assert!(stamp(&info, full).is_some());
+        assert!(stamp(&info, full - 1).is_none());
+        info.EndOfFile = -1;
+        assert!(stamp(&info, full).is_none());
+        info.EndOfFile = 0;
+        info.ChangeTime = 0;
+        assert!(stamp(&info, full).is_none());
+    }
+
+    #[test]
+    fn classified_children_keep_the_opened_identity_and_kind() {
+        use super::{
+            file_identity, open_classified_child, OpenedChildKind, RetainedDirectoryCapability,
+        };
+        use std::{ffi::OsStr, fs};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dir = RetainedDirectoryCapability::open(&root).unwrap();
+        fs::create_dir(root.join("Forms")).unwrap();
+        fs::write(root.join("Item.xml"), b"one").unwrap();
+        for (name, kind) in [
+            ("Forms", OpenedChildKind::Directory),
+            ("Item.xml", OpenedChildKind::RegularFile),
+        ] {
+            let name = OsStr::new(name);
+            let child = open_classified_child(&dir.retained.directory, name).unwrap();
+            assert_eq!(child.kind, kind);
+            assert_eq!(child.identity, file_identity(&child.file).unwrap());
+            let retained = match dir.retain_immediate_child_nofollow(name).unwrap() {
+                super::RetainedChildCapability::Directory(folder) => folder.identity(),
+                super::RetainedChildCapability::RegularFile(file) => file.identity(),
+                other => panic!("unexpected child: {other:?}"),
+            };
+            assert_eq!(retained, child.identity);
+        }
+        dir.check_directory_child(OsStr::new("Forms")).unwrap();
+        assert!(dir.check_directory_child(OsStr::new("Item.xml")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn identified_regular_child_rejects_fifo_directory_and_link() {
+        use super::{open_identified_regular_child, RetainedDirectoryCapability};
+        use std::{
+            ffi::{CString, OsStr},
+            fs, io,
+            os::unix::ffi::OsStrExt,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dir = RetainedDirectoryCapability::open(&root).unwrap();
+        let parent = &dir.retained.directory;
+        let fifo = CString::new(root.join("Pipe.xml").as_os_str().as_bytes()).unwrap();
+        // SAFETY: fifo is a live NUL-terminated path in this test directory.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        fs::create_dir(root.join("Folder.xml")).unwrap();
+        for name in ["Folder.xml", "Pipe.xml"] {
+            assert_eq!(
+                open_identified_regular_child(parent, OsStr::new(name))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        fs::write(root.join("Item.xml"), b"one").unwrap();
+        std::os::unix::fs::symlink("Item.xml", root.join("Link.xml")).unwrap();
+        assert!(open_identified_regular_child(parent, OsStr::new("Link.xml")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn checked_directory_falls_back_only_for_unsupported_information() {
+        use super::{validate_checked_directory, RetainedDirectoryCapability};
+        use std::io;
+        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_NOT_SUPPORTED};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = RetainedDirectoryCapability::open(&temp.path().canonicalize().unwrap()).unwrap();
+        let handle = &dir.retained.directory;
+        let error = |code: u32| Err(io::Error::from_raw_os_error(code as i32));
+        validate_checked_directory(handle, error(ERROR_NOT_SUPPORTED)).unwrap();
+        assert_eq!(
+            validate_checked_directory(handle, error(ERROR_ACCESS_DENIED))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(validate_checked_directory(
+            handle,
+            Ok(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+        )
+        .is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retained_child_rejects_replacement_between_classification_and_open() {
+        use super::{
+            open_classified_child, open_identified_child_for_secure_tree_use,
+            RetainedDirectoryCapability,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let dir = RetainedDirectoryCapability::open(&root).unwrap();
+        let parent = &dir.retained.directory;
+        for entry in ["Forms", "Item.xml"] {
+            let name = std::ffi::OsStr::new(entry);
+            let path = root.join(name);
+            let create = || {
+                if entry == "Forms" {
+                    std::fs::create_dir(&path).unwrap();
+                } else {
+                    std::fs::write(&path, b"one").unwrap();
+                }
+            };
+            create();
+            let anchor = open_classified_child(parent, name).unwrap();
+            std::fs::rename(&path, root.join(format!("old-{entry}"))).unwrap();
+            create();
+            let error =
+                open_identified_child_for_secure_tree_use(parent, name, anchor).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::Other);
+            assert!(error.to_string().contains("identity differs"), "{error}");
+        }
+    }
+
+    #[test]
+    fn retained_stamps_track_content_and_still_refuse_a_replaced_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("Item.xml");
+        std::fs::write(&path, b"one").unwrap();
+        let dir = open_source_directory(&root).unwrap();
+        let file = dir
+            .retain_regular_child(std::ffi::OsStr::new("Item.xml"))
+            .unwrap();
+        let opened = || file.try_clone_file().unwrap().stamp().unwrap();
+        let initial = file.stamp().unwrap();
+        assert_eq!(initial, opened());
+        std::fs::write(&path, b"two").unwrap();
+        // Force a distinct modification time even on low resolution filesystems.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
+            .unwrap();
+        let same_length = file.stamp().unwrap();
+        assert_ne!(same_length, initial);
+        assert_eq!(same_length, opened());
+        std::fs::write(&path, b"changed").unwrap();
+        assert_ne!(file.stamp().unwrap(), same_length);
+        assert_eq!(file.stamp().unwrap(), opened());
+        let replacement = root.join("new.xml");
+        std::fs::write(&replacement, b"changed").unwrap();
+        std::fs::rename(replacement, &path).unwrap();
+        assert!(file.validate_named_identity_relative().is_err());
+        let new = dir
+            .retain_regular_child(std::ffi::OsStr::new("Item.xml"))
+            .unwrap();
+        assert_ne!(file.identity(), new.identity());
+        assert_eq!(
+            new.stamp().unwrap(),
+            dir.relative_file_stamp(Path::new("Item.xml"))
+                .unwrap()
+                .unwrap()
+        );
+        let retained = super::RetainedDirectoryCapability::open(&root).unwrap();
+        assert_eq!(
+            dir.directory_stamp().unwrap(),
+            super::file_stamp(&retained.try_clone_directory().unwrap()).unwrap()
+        );
+    }
+
     /// Selecting descriptor names preserves each file's physical stamp and
     /// still excludes links and directories even when they have that suffix.
     /// rule: INV.SOURCE.CONFIGURATION-ROOT-CACHE-REUSE
@@ -9377,5 +9912,20 @@ mod directory_stamp_tests {
             .relative_directory_file_stamps(Path::new("CommonModules"))
             .unwrap()
             .is_none());
+    }
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+#[path = "name_reader.rs"]
+mod name_reader;
+impl RetainedDirectoryCapability {
+    pub(crate) fn name_search_view(&self) -> Option<unica_source_contract::read::SourceDirectory> {
+        #[cfg(all(windows, target_pointer_width = "64"))]
+        if name_reader::supported(self) {
+            return Some(unica_source_contract::read::SourceDirectory::from_port(
+                name_reader::View::root(self),
+            ));
+        }
+        None
     }
 }

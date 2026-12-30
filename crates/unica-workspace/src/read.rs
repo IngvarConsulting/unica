@@ -1,5 +1,7 @@
 //! Read-only access issued by the workspace filesystem owner.
 use crate::platform::filesystem;
+/// Install request cancellation for the duration of a name search.
+pub use crate::platform::name_oplocks::begin_work as begin_name_search;
 use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -142,11 +144,19 @@ struct DirectoryRead {
 }
 
 impl SourceDirectoryReadPort for DirectoryRead {
+    fn name_search_view(&self) -> Option<SourceDirectory> {
+        self.retained.name_search_view()
+    }
     fn path(&self) -> &Path {
         self.retained.path()
     }
     fn identity(&self) -> FileIdentity {
         self.retained.identity()
+    }
+    fn directory_stamp(&self) -> io::Result<FileStamp> {
+        #[cfg(any(test, feature = "test-support"))]
+        filesystem::retained_read_probe::record_validation(self.retained.path());
+        self.retained.stamp()
     }
     fn named_identity_matches(&self) -> io::Result<bool> {
         self.retained.named_identity_matches()
@@ -161,6 +171,9 @@ impl SourceDirectoryReadPort for DirectoryRead {
         self.retained
             .child_name_comparator()
             .map(|retained| SourceNameComparator::from_port(NameComparison { retained }))
+    }
+    fn check_directory_child(&self, name: &OsStr) -> io::Result<()> {
+        self.retained.check_directory_child(name)
     }
     fn retain_directory_child(&self, name: &OsStr) -> io::Result<SourceDirectory> {
         self.retained
@@ -263,6 +276,9 @@ struct FileRead {
     retained: filesystem::RetainedRegularFileCapability,
 }
 impl SourceFileReadPort for FileRead {
+    fn stamp(&self) -> io::Result<FileStamp> {
+        self.retained.stamp()
+    }
     fn identity(&self) -> FileIdentity {
         self.retained.identity()
     }
