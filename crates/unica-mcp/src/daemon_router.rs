@@ -137,8 +137,7 @@ pub fn remaining_invocation_budget(
     own_remaining.min(handoff_budget(host_remaining))
 }
 
-/// What one canonical call produced: the final `CallToolResult` of an
-/// acknowledged Direct terminal, or the durable Task the daemon handed off to.
+/// A direct result, a confirmed task, or a reserved ID after a lost reply.
 #[derive(Debug)]
 pub enum CanonicalCallOutcome {
     Direct(CallToolResult),
@@ -148,10 +147,10 @@ pub enum CanonicalCallOutcome {
         refusal: CallToolResult,
         choice: Box<unica_execution_contract::invocation::HumanChoice>,
     },
-    /// The Task the call continues as: the daemon's handoff, or, when the
-    /// submit answer was lost and could not be recovered, the queued Task
-    /// reserved for the call.
+    /// The daemon confirmed the handoff for this call's receipt key.
     Task(V5DaemonTaskSnapshot),
+    /// The reply was lost. The reserved ID can be queried, but acceptance is unknown.
+    ReservedTask(V5DaemonTaskSnapshot),
 }
 
 /// How recovery of a lost submit answer ended without a daemon answer.
@@ -452,6 +451,7 @@ fn submit_and_settle(
         response_budget_ms,
     )
     .map_err(|message| ErrorData::invalid_params(message, None))?;
+    let invocation = invocation.with_control_budget(budget);
     let receipt_key = receipt_key_for(&invocation, client)?;
     let endpoint = peer.control_endpoint();
     let control_key = receipt_key.clone();
@@ -805,7 +805,7 @@ const LOST_SUBMIT_POLL_INTERVAL_MS: u64 = 100;
 /// ended directly; an id the daemon never took answers `task_not_found`.
 fn lost_submit_task(receipt_key: &ReceiptKey) -> CanonicalCallOutcome {
     let now = epoch_ms_now();
-    CanonicalCallOutcome::Task(V5DaemonTaskSnapshot::Queued {
+    CanonicalCallOutcome::ReservedTask(V5DaemonTaskSnapshot::Queued {
         task_id: receipt_key.reserved_task_id(),
         invocation_id: receipt_key.invocation_id(),
         receipt_key_digest: unica_execution::receipt_ledger::receipt_key_digest(receipt_key),

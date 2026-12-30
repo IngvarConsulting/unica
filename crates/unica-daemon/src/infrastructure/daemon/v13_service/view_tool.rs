@@ -158,6 +158,99 @@ impl CanonicalV13ReadService {
                 )
             }
         };
+        if address
+            .segments()
+            .last()
+            .is_some_and(|part| part.kind() == NodeKind::Relations)
+        {
+            if property.is_some()
+                || operation.is_some()
+                || (request.cursor().is_some() && arguments.contains_key("drafts"))
+                || arguments
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "at" | "limit" | "cursor" | "drafts"))
+            {
+                return error_result(
+                    Some(at.into()),
+                    RefusalCode::BadValue,
+                    "Relations accepts at, limit and either drafts or cursor",
+                );
+            }
+            return self.module_relations(invocation, cancellation, address, request);
+        }
+        if address
+            .segments()
+            .last()
+            .is_some_and(|s| s.kind() == NodeKind::ChangeControl)
+        {
+            let reject =
+                |message: &str| error_result(Some(at.into()), RefusalCode::BadValue, message);
+            if property.is_some() || operation.is_some() || address.segments().len() < 2 {
+                return reject("ChangeControl requires a module or method");
+            }
+            let owner = address.prefix(address.segments().len() - 1);
+            if !owner
+                .segments()
+                .last()
+                .is_some_and(|s| s.kind() == NodeKind::Method)
+            {
+                if arguments
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "at" | "limit" | "drafts" | "cursor"))
+                    || (request.cursor().is_some() && arguments.contains_key("drafts"))
+                {
+                    return reject(
+                        "module ChangeControl accepts at, limit and either drafts or cursor",
+                    );
+                }
+                request = request.with_control_budget(invocation.control_response_bytes());
+                return self.module_relations(invocation, cancellation, address, request);
+            }
+            if arguments
+                .keys()
+                .any(|k| !matches!(k.as_str(), "at" | "drafts" | "edit"))
+            {
+                return reject("method ChangeControl accepts only at, drafts and edit");
+            }
+            let (rev, props) = if arguments.contains_key("drafts") {
+                let module = owner.prefix(owner.segments().len() - 1);
+                let drafts = match module_relations::parse_drafts(arguments) {
+                    Ok(drafts) => drafts,
+                    Err(message) => return reject(message),
+                };
+                if arguments.contains_key("edit") && !drafts.contains_key(&module.to_string()) {
+                    return reject("edit requires the full extension draft");
+                }
+                let document = match self.control_document(
+                    invocation,
+                    cancellation,
+                    &module,
+                    Some(&owner.to_string()),
+                    drafts,
+                ) {
+                    Ok(doc) => doc,
+                    Err(result) => return *result,
+                };
+                let rev = document.rev.clone();
+                match document.method(arguments.get("edit")) {
+                    Ok(props) => (rev, props),
+                    Err(err) => return view_error_result(Some(at.into()), err),
+                }
+            } else {
+                if arguments.contains_key("edit") {
+                    return reject("edit requires drafts");
+                }
+                match self.control_snapshot(invocation, cancellation, &owner) {
+                    Ok(snapshot) => (snapshot.rev.clone(), snapshot.props().clone()),
+                    Err(result) => return *result,
+                }
+            };
+            let mut result = DomainResult::success("controlled method compared");
+            result.at = Some(at.to_owned());
+            result.data = Some(json!({"at":at,"kind":"ChangeControl","props":props}));
+            result.rev = Some(rev);
+            return enforce_view_result_limit(result, at);
+        }
         invocation.open_reference_index(&address);
         let sources = match invocation.read_sources() {
             Ok(sources) => sources,

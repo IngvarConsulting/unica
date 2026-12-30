@@ -318,11 +318,16 @@ class Pruner:
         listed = parse_worktrees(out)
         # The first entry is the main checkout; it is never removed.
         found = []
-        here = normalized(self.repo.resolve(), self.system.system)
         for worktree in listed[1:]:
             path = worktree.path
-            if normalized(path, self.system.system) == here or not path.is_dir() or is_link(path):
+            if not path.is_dir() or is_link(path):
                 continue
+            # Git may list the current directory under its Windows 8.3 name.
+            try:
+                if path.samefile(self.repo):
+                    continue
+            except OSError as error:
+                raise PruneError(f"cannot identify working copy {path}: {error}") from error
             reason = self.finished_worktree(worktree)
             pr = self.pr_for_worktree(worktree)
             open_pr = bool(pr and pr["state"] == "OPEN")

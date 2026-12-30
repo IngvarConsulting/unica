@@ -57,7 +57,7 @@ impl MetaPropertySource for CommonModuleProperties<'_> {
     }
 }
 
-fn container<'d, 'i>(document: &'d Document<'i>) -> Result<Node<'d, 'i>, String> {
+pub(crate) fn container<'d, 'i>(document: &'d Document<'i>) -> Result<Node<'d, 'i>, String> {
     let objects = document
         .root_element()
         .children()

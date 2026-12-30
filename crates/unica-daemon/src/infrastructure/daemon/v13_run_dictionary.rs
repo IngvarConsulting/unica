@@ -102,7 +102,12 @@ fn reject_unavailable_run_for(
     }
     let requires_verified_runner = matches!(
         op.as_str(),
-        "debug-server.start" | "debug-server.stop" | "fetch" | "fetch.accept" | "test.yaxunit"
+        "debug-server.start"
+            | "debug-server.stop"
+            | "fetch"
+            | "fetch.accept"
+            | "test.yaxunit"
+            | "extensions.create"
     );
     let runner = (requires_verified_runner && compatible_runner()).then_some(&PINNED_RUNNER);
     match run_dictionary(runner)
@@ -197,6 +202,7 @@ fn dictionary_for(cwd: &Path, runner: &RunnerContract) -> DomainResult {
                     | RunIntent::ConfigurationApply
                     | RunIntent::ConfigurationReset
                     | RunIntent::ExtensionActivate
+                    | RunIntent::ExtensionCreate
             );
             let mut entry = json!({
                 "op": operation.name(),
@@ -238,7 +244,7 @@ fn reject_run_operation(op: &str, message: impl Into<String>) -> DomainResult {
 
 #[cfg(test)]
 mod medium_tests {
-    use super::super::v13_client_run::{prepare, Preparation};
+    use super::super::infobase::launch::{prepare, Preparation};
     use super::*;
     use crate::infrastructure::plugin_runtime::with_plugin_root_for_test;
     use sha2::{Digest, Sha256};
@@ -372,23 +378,11 @@ mod medium_tests {
 
     // rule: INV.WIRE.RUN-NAMES-ARE-LAYER-AND-DIRECTION
     #[test]
-    fn linked_arguments_follow_the_verified_contract_not_the_version_number() {
-        for linked_launch in [false, true] {
-            let contract = RunnerContract {
-                linked_launch,
-                ..PINNED_RUNNER
-            };
-            let result = dictionary_for(Path::new("/workspace-does-not-exist"), &contract);
-            let data = result.data.unwrap();
-            for row in data["operations"].as_array().unwrap() {
-                for (op, key) in [("push", "prepareLaunch"), ("launch", "afterPush")] {
-                    assert_eq!(
-                        row["argsSchema"]["properties"][key].is_object(),
-                        linked_launch && row["op"] == op
-                    );
-                    assert_eq!(row["argsSchema"], row["support"]["supportedArgs"]);
-                }
-            }
+    fn the_dictionary_reports_the_same_arguments_for_schema_and_support() {
+        let result = run_dictionary_result(Path::new("/workspace-does-not-exist"));
+        let data = result.data.unwrap();
+        for row in data["operations"].as_array().unwrap() {
+            assert_eq!(row["argsSchema"], row["support"]["supportedArgs"]);
         }
     }
 

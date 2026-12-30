@@ -1,0 +1,134 @@
+{
+  "id": "S-3802-reference-source-coverage",
+  "area": "Поиск",
+  "task": "Найди ссылки на справочник «Грядки» и скажи, какие наборы исходников удалось проверить.",
+  "workspace": "tests/fixtures/acceptance/workspace-reference-source-coverage",
+  "journey": {
+    "client": "agent",
+    "request": "Найди ссылки на справочник «Грядки» и скажи, какие наборы исходников удалось проверить.",
+    "outcome": "В основной конфигурации найдены ссылка из реквизита «ОсновнаяГрядка» и обращение в модуле объекта «Растения». Расширение ext и внешняя обработка из набора epf остались вне поиска.",
+    "last": 3
+  },
+  "wire": [
+    {
+      "tool": "unica.search",
+      "args": {
+        "corpus": "names",
+        "query": "Грядки"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/at",
+          "eq": "main:Catalog.Грядки"
+        }
+      ],
+      "captures": {
+        "target": {
+          "pointer": "/data/matches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "corpus": "references",
+        "at": "$capture.target",
+        "limit": 1
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches",
+          "eq": [
+            {
+              "at": "main:Catalog.Растения.Attribute.ОсновнаяГрядка",
+              "property": "Type",
+              "area": "properties"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/sourceCoverage",
+          "eq": {
+            "complete": false,
+            "omittedSourceSets": [
+              "epf",
+              "ext"
+            ]
+          }
+        }
+      ],
+      "captures": {
+        "remaining": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "corpus": "references",
+        "at": "$capture.target",
+        "limit": 1,
+        "cursor": "$capture.remaining"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches",
+          "eq": [
+            {
+              "at": "main:Catalog.Растения.Module.Object",
+              "line": 2,
+              "area": "modules",
+              "kind": "Module"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/sourceCoverage",
+          "eq": {
+            "complete": false,
+            "omittedSourceSets": [
+              "epf",
+              "ext"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "corpus": "references",
+        "at": "main:Catalog.Семена"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches",
+          "eq": []
+        },
+        {
+          "pointer": "/data/sourceCoverage",
+          "eq": {
+            "complete": false,
+            "omittedSourceSets": [
+              "epf",
+              "ext"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

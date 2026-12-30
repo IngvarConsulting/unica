@@ -320,9 +320,39 @@ pub struct V5InvocationRequest {
     /// the caller and is not part of the request identity.
     workspace_origin: unica_bootstrap::WorkspaceOrigin,
     response_budget_ms: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_bytes"
+    )]
+    response_budget_bytes: Option<usize>,
+}
+
+fn present_bytes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
+    usize::deserialize(d).map(Some)
 }
 
 impl V5InvocationRequest {
+    fn is_change_control(&self) -> bool {
+        self.tool == V5ToolIdentity::View
+            && self
+                .arguments
+                .get("at")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.ends_with(".ChangeControl"))
+    }
+    /// This affects delivery only. It is not a public tool argument.
+    pub fn with_control_budget(mut self, budget: unica_bootstrap::ResponseBudget) -> Self {
+        if self.is_change_control() {
+            self.response_budget_bytes = Some(budget.bytes());
+        }
+        self
+    }
+
+    pub fn response_budget_bytes(&self) -> Option<usize> {
+        self.response_budget_bytes
+    }
+
     pub fn new(
         invocation_id: InvocationId,
         reserved_task_id: TaskId,
@@ -339,6 +369,7 @@ impl V5InvocationRequest {
             workspace_hint: workspace.directory,
             workspace_origin: workspace.origin,
             response_budget_ms,
+            response_budget_bytes: None,
         };
         request.validate()?;
         Ok(request)
@@ -373,6 +404,11 @@ impl V5InvocationRequest {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if self.response_budget_bytes.is_some_and(|n| {
+            !self.is_change_control() || !(1024..=unica_bootstrap::MAX_RESPONSE_BUDGET).contains(&n)
+        }) {
+            return Err("invalid ChangeControl response size".into());
+        }
         if self.response_budget_ms > MAX_V5_WAIT_MS {
             return Err("v5 invocation response budget exceeds 7000 ms".to_string());
         }
@@ -2233,3 +2269,31 @@ mod medium_tests {
 #[cfg(test)]
 #[path = "../tests/pure/receipt_wire.rs"]
 mod receipt_wire_tests;
+
+#[cfg(test)]
+mod change_control_protocol_tests {
+    use super::*;
+    /// rule: CTR.WIRE.DAEMON-INVOCATION-PROTOCOL
+    #[test]
+    fn change_control_response_bytes_are_closed_and_bounded() {
+        let make = |address: &str, bytes: Value| {
+            let frame = serde_json::json!({"kind":"submit_invocation","invocation":{
+                "invocationId": InvocationId::new(),"reservedTaskId":TaskId::new(),
+                "workspaceHint":"sample","workspaceOrigin":{"channel":"launchCwd"},
+                "tool":"unica.view","arguments":{"at":address},"responseBudgetMs":7000,
+                "responseBudgetBytes":bytes
+            }});
+            decode_v5_client_request(&serde_json::to_vec(&frame).unwrap())
+        };
+        let address = "demo:CommonModule.Calc.ChangeControl";
+        assert!(make(address, 16384.into()).is_ok());
+        for value in [
+            Value::Null,
+            0.into(),
+            (unica_bootstrap::MAX_RESPONSE_BUDGET + 1).into(),
+        ] {
+            assert!(make(address, value).is_err());
+        }
+        assert!(make("demo:CommonModule.Calc.Relations", 16384.into()).is_err());
+    }
+}

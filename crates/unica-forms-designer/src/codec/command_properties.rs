@@ -156,14 +156,90 @@ pub(super) fn read(command: roxmltree::Node<'_, '_>) -> FormInfoCommand {
             &[("Title", "title"), ("ToolTip", "tooltip")],
         ),
         tooltip: form_child_text(command, "ToolTip"),
-        shortcut: form_child_text(command, "Shortcut"),
+        shortcut: text(command, "Shortcut", FORM_LOGFORM_NS, &mut limits)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
         picture: picture_ref,
-        representation: form_child_text(command, "Representation"),
+        representation: text(command, "Representation", FORM_LOGFORM_NS, &mut limits).and_then(
+            |value| {
+                let value = xml_trim(&value);
+                if crate::dialect::enum_values("DefaultRepresentation")
+                    .is_some_and(|allowed| allowed.contains(&value))
+                {
+                    Some(value.to_string())
+                } else {
+                    damage(&mut limits, "Representation");
+                    None
+                }
+            },
+        ),
         current_row_use,
         modifies_saved_data,
         associated_table_element_id,
         functional_options,
         picture_load_transparent,
         property_limits: limits,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(properties: &str) -> FormInfoCommand {
+        let xml = format!(
+            r#"<Command xmlns="{FORM_LOGFORM_NS}" name="Fill" id="1">{properties}<CurrentRowUse>Use</CurrentRowUse></Command>"#
+        );
+        read(Document::parse(&xml).unwrap().root_element())
+    }
+
+    #[test]
+    fn command_display_reads_full_text_and_preserves_defaults() {
+        let display = command("<Shortcut> Ctrl+<!--split-->F5 </Shortcut><Representation>Text<!--split-->Picture</Representation>");
+        assert_eq!(display.shortcut.as_deref(), Some("Ctrl+F5"));
+        assert_eq!(display.representation.as_deref(), Some("TextPicture"));
+        assert!(display.property_limits.is_empty());
+        let empty = command("<Shortcut/>");
+        assert!(empty.shortcut.is_none());
+        assert!(empty.representation.is_none());
+        assert!(empty.property_limits.is_empty());
+    }
+
+    // rule: INV.SOURCE.INCOMPLETE-METADATA-READ
+    #[test]
+    fn malformed_command_display_preserves_independent_properties() {
+        for (tag, xml) in [
+            ("Shortcut", "<Shortcut xmlns='urn:other'>F1</Shortcut>"),
+            ("Shortcut", "<Shortcut>F1</Shortcut><Shortcut>F2</Shortcut>"),
+            ("Shortcut", "<Shortcut>F1<Extra/></Shortcut>"),
+            (
+                "Representation",
+                "<Representation>PictureAndText</Representation>",
+            ),
+            ("Representation", "<Representation/>"),
+            (
+                "Representation",
+                "<Representation>Text</Representation><Representation>Auto</Representation>",
+            ),
+            (
+                "Representation",
+                "<Representation xmlns='urn:other'>Text</Representation>",
+            ),
+            (
+                "Representation",
+                "<Representation>&#160;Text</Representation>",
+            ),
+        ] {
+            let result = command(xml);
+            assert!(result.shortcut.is_none(), "{xml}");
+            assert!(result.representation.is_none(), "{xml}");
+            assert_eq!(result.current_row_use.as_deref(), Some("Use"));
+            assert_eq!(
+                result.property_limits,
+                [format!(
+                    "{tag} is unreadable: malformed or duplicate command property"
+                )]
+            );
+        }
     }
 }

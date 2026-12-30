@@ -1,6 +1,7 @@
 //! Owned syntax facts for the existing BSL readers and planners.
 
 mod constructs;
+mod controlled;
 pub use constructs::{ConditionalHeader, ConstructPosition, SignPosition};
 mod editor;
 mod expression_facts;
@@ -93,6 +94,8 @@ pub struct AnnotationFact {
     pub is_annotation: bool,
     pub extension_kind: Option<ExtensionAnnotationKind>,
     pub target: Option<String>,
+    /// Byte range of the single string argument, excluding its quotes.
+    pub target_range: Option<Range<usize>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,8 +201,27 @@ impl ParsedModule<'_> {
     }
 }
 
-pub fn parse(text: &str) -> ParsedModule<'_> {
+fn parse_syntax(text: &str) -> bsl_syntax::Parse<SyntaxNode> {
     let parsed = bsl_parser::parse(text);
+    if parsed.errors().is_empty() || !text.contains('#') {
+        return parsed;
+    }
+    controlled::recover(text, &parsed.syntax_node()).unwrap_or(parsed)
+}
+
+pub fn parse(text: &str) -> ParsedModule<'_> {
+    with_diagnostics(text, parse_syntax(text))
+}
+
+/// The ordinary parser can treat a whole insertion or deletion as opaque.
+/// Manual change control needs positions from both projections even then.
+pub fn parse_controlled(text: &str) -> ParsedModule<'_> {
+    let raw = bsl_parser::parse(text);
+    let parsed = controlled::recover(text, &raw.syntax_node()).unwrap_or(raw);
+    with_diagnostics(text, parsed)
+}
+
+fn with_diagnostics(text: &str, parsed: bsl_syntax::Parse<SyntaxNode>) -> ParsedModule<'_> {
     let diagnostics = parsed
         .errors()
         .iter()
@@ -226,10 +248,11 @@ impl ParsedModule<'_> {
     }
 
     pub fn methods(&self) -> Vec<MethodSyntax> {
-        let source = self.source;
-        self.parsed
-            .syntax_node()
-            .descendants()
+        Self::method_facts(self.source, &self.parsed.syntax_node())
+    }
+
+    fn method_facts(source: &str, root: &SyntaxNode) -> Vec<MethodSyntax> {
+        root.descendants()
             .filter_map(|node| {
                 let (name_token, kind, is_export) =
                     if let Some(method) = ProcedureDef::cast(node.clone()) {
@@ -299,12 +322,28 @@ impl ParsedModule<'_> {
                             }
                             _ => None,
                         });
-                        let target = annotation
+                        let mut strings = annotation
                             .syntax()
                             .descendants_with_tokens()
                             .filter_map(|element| element.into_token())
-                            .find(|token| token.kind() == SyntaxKind::STRING)
+                            .filter(|token| token.kind() == SyntaxKind::STRING);
+                        let first = strings.next();
+                        let target = first
+                            .as_ref()
                             .map(|token| token.text().trim_matches('"').to_string());
+                        let target_range = first
+                            .filter(|token| {
+                                let text = token.text();
+                                strings.next().is_none()
+                                    && text.len() > 2
+                                    && text.starts_with('"')
+                                    && text.ends_with('"')
+                                    && !text[1..text.len() - 1].contains('"')
+                            })
+                            .map(|token| {
+                                let bytes = byte_range(token.text_range());
+                                bytes.start + 1..bytes.end - 1
+                            });
                         AnnotationFact {
                             text: source[range.clone()].trim().to_string(),
                             range,
@@ -313,6 +352,7 @@ impl ParsedModule<'_> {
                             is_annotation: annotation.syntax().kind() == SyntaxKind::ANNOTATION,
                             extension_kind,
                             target,
+                            target_range,
                         }
                     })
                     .collect();
@@ -458,6 +498,75 @@ mod tests {
     use super::{parse, CodeOutlineMethodKind, ExtensionAnnotationKind};
 
     #[test]
+    fn control_if_keeps_the_shared_end_and_the_original_positions() {
+        let text = concat!(
+            "&ИзменениеИКонтроль(\"Расчет\")\r\nФункция Своя(Сумма)\r\n",
+            "    #Удаление // старое\n    Если Сумма = 0 Тогда\n    #КонецУдаления\n",
+            "#Вставка\r\n    Если Сумма <= 0 Тогда\r\n#КонецВставки\r\n",
+            "        Возврат 0;\n    КонецЕсли;\n    Возврат Сумма;\nКонецФункции\r\n",
+            "Процедура Далее()\nКонецПроцедуры\n",
+        );
+        let parsed = parse(text);
+        assert!(parsed.errors().is_empty(), "{:?}", parsed.errors());
+        let methods = parsed.methods();
+        assert_eq!(methods.len(), 2);
+        assert_eq!(methods[0].direct_closing_start, text.find("КонецФункции"));
+        assert_eq!(
+            methods[1].name_range.as_ref().unwrap().start,
+            text.find("Далее").unwrap()
+        );
+        assert_eq!(super::outline_module(text).unwrap().0[1].line, 13);
+        let english = text
+            .replace("ИзменениеИКонтроль", "ChangeAndValidate")
+            .replace("#Удаление", "#Delete")
+            .replace("#КонецУдаления", "#EndDelete")
+            .replace("#Вставка", "#Insert")
+            .replace("#КонецВставки", "#EndInsert");
+        assert!(parse(&english).errors().is_empty());
+        assert_eq!(parsed.source_text(), text);
+        // A genuine error belongs to its source line, even when the raw
+        // parser first reports an unmatched shared EndIf.
+        for (broken, fragment) in [
+            (text.replace("Сумма = 0", "Сумма ="), "Сумма = Тогда"),
+            (text.replace("Сумма <= 0", "Сумма <="), "Сумма <= Тогда"),
+            (text.replace("Возврат 0;", "А = ;"), "А = ;"),
+            (text.replace("Далее()", "Далее()\nА = ;"), "А = ;"),
+        ] {
+            let result = parse(&broken);
+            let offset = broken.find(fragment).unwrap();
+            let end = offset + fragment.len();
+            assert!(!result.errors().is_empty());
+            assert!(
+                result
+                    .errors()
+                    .iter()
+                    .all(|e| e.range.start >= offset && e.range.end <= end),
+                "{fragment}: {:?}",
+                result.errors()
+            );
+            assert!(super::outline_module(&broken).is_err());
+        }
+        let both = text
+            .replace("Сумма = 0", "Сумма =")
+            .replace("Сумма <= 0", "Сумма <=");
+        let parsed = parse(&both);
+        assert!(parsed
+            .errors()
+            .iter()
+            .any(|e| e.range.start < both.find("#Вставка").unwrap()));
+        assert!(parsed
+            .errors()
+            .iter()
+            .any(|e| e.range.start >= both.find("Сумма <=").unwrap()));
+        for broken in [
+            text.replace("ИзменениеИКонтроль", "Вместо"),
+            text.replace("#Вставка", "#Вставка\n#Вставка"),
+        ] {
+            assert!(!parse(&broken).errors().is_empty(), "{broken}");
+        }
+    }
+
+    #[test]
     fn method_facts_preserve_annotations_parameters_and_exact_patch_body_bounds() {
         let source = "&Before(\"Original\")\n&AtServer\nProcedure Обработать(Val Value = -1) Export\n    Return;\nEndProcedure\n";
         let parsed = parse(source);
@@ -466,6 +575,10 @@ mod tests {
         assert_eq!(methods.len(), 1);
         let method = &methods[0];
         assert_eq!(method.name.as_deref(), Some("Обработать"));
+        assert_eq!(
+            &source[method.annotations[0].target_range.clone().unwrap()],
+            "Original"
+        );
         assert_eq!(&source[method.name_range.clone().unwrap()], "Обработать");
         assert_eq!(method.kind, CodeOutlineMethodKind::Procedure);
         assert!(method.is_export);
