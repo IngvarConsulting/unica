@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20">
+    <Constant uuid="8461f147-83ed-40c1-a7ab-4ce39d8b89a0">
+        <Properties>
+            <Name>Prefix</Name>
+        </Properties>
+        <ChildObjects></ChildObjects>
+    </Constant>
+</MetaDataObject>

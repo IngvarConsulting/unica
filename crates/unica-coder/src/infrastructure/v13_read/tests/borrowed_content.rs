@@ -444,10 +444,18 @@ fn a_borrowed_exchange_plan_without_its_own_content_does_not_read_as_empty() {
     let limits = |at: &str| {
         let view = service.view(ViewRequest::new(at).unwrap());
         assert!(view.ok, "{at}");
-        view.data.unwrap()["limits"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
+        let data = view.data.unwrap();
+        if !at.ends_with(".Relation") {
+            assert!(
+                data["branches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|branch| branch["at"] == format!("{at}.Relation") && branch["count"] == 0),
+                "{at}"
+            );
+        }
+        data["limits"].as_array().cloned().unwrap_or_default()
     };
     for at in ["main:ExchangePlan.Узлы", "main:ExchangePlan.Узлы.Relation"] {
         assert!(limits(at).contains(&json!(content_limit)), "{at}");
