@@ -13,7 +13,9 @@ Dependabot, а не GitHub) и маркеры, которых в файле бы
 
 from __future__ import annotations
 
+import copy
 import fnmatch
+import functools
 import json
 import os
 import re
@@ -51,8 +53,15 @@ def load_gate_module():
     return module
 
 
+@functools.lru_cache(maxsize=None)
+def parsed(text: str) -> dict:
+    # Разбор тот же, что у `safe_load`, но на C: `release.yml` читает каждый тест.
+    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+
+
 def load(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    """Workflow файла; каждому вызову своя копия, чтобы тест не менял её остальным."""
+    return copy.deepcopy(parsed(path.read_text(encoding="utf-8")))
 
 
 def triggers(workflow: dict) -> dict:

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import bisect
 import functools
 import json
 import re
@@ -166,11 +167,25 @@ def is_test_attribute(node) -> bool:
     return predicate is not None and test_only(predicate)
 
 
-def test_items(root_node):
+def has_word(data: bytes, pattern: bytes):
+    """Есть ли слово внутри узла. Поддерево без него обход пропускает: искать там нечего."""
+    starts = [match.start() for match in re.finditer(pattern, data)]
+
+    def inside(node) -> bool:
+        position = bisect.bisect_left(starts, node.start_byte)
+        return position < len(starts) and starts[position] < node.end_byte
+
+    return inside
+
+
+def test_items(root_node, data: bytes):
     """Узлы, помеченные `#[cfg(test)]`: атрибут относится к следующему элементу."""
     found = []
+    has_cfg = has_word(data, rb"\bcfg\b")
 
     def walk(node):
+        if not has_cfg(node):
+            return
         pending = False
         for child in node.children:
             if child.type == "attribute_item":
@@ -214,7 +229,7 @@ def parse(root: Path, path: Path, test_files: set[Path]) -> Source:
     data = path.read_bytes()
     tree = rust_parser().parse(data)
     blank = bytearray(data)
-    tests = test_items(tree.root_node)
+    tests = test_items(tree.root_node, data)
     skipped = {(item.start_byte, item.end_byte) for item in tests}
     for item in tests:
         if item.type == "mod_item" and item.child_by_field_name("body") is None:
@@ -227,9 +242,10 @@ def parse(root: Path, path: Path, test_files: set[Path]) -> Source:
     text = blank.decode("utf-8")
     rel = path.relative_to(root).as_posix()
     items = []
+    has_item = has_word(data, rb"\b(?:const|static)\b")
 
     def walk(node):
-        if (node.start_byte, node.end_byte) in skipped:
+        if not has_item(node) or (node.start_byte, node.end_byte) in skipped:
             return
         if node.type in ITEM_KINDS:
             value = node.child_by_field_name("value")

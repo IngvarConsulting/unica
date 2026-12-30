@@ -823,6 +823,14 @@ class RustPlatformBoundaryTests(unittest.TestCase):
             ],
         )
 
+    def test_the_quick_exit_for_host_names_covers_every_marker(self) -> None:
+        """A marker without a host name in it would be skipped before the search."""
+        checker = load_checker_module()
+        for marker in (*checker.HOST_ENVIRONMENT_VARIABLES, *checker.HOST_MANIFEST_DIRECTORIES):
+            with self.subTest(marker=marker):
+                self.assertTrue(any(name in marker.lower() for name in checker.HOST_NAMES))
+                self.assertEqual(len(checker.check_source("crates/unica-coder/src/x.rs", f'const X: &str = "{marker}";\n')), 1)
+
     def test_repository_currently_complies_with_platform_boundary(self) -> None:
         """
         rule: INV.APP.DEPENDENCY-DIRECTION
