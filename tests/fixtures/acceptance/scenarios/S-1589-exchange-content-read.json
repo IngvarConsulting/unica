@@ -420,6 +420,10 @@
         {
           "pointer": "/data/limits/0",
           "contains": "relations.content"
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "AutoRecord"
         }
       ],
       "captures": {
@@ -469,6 +473,10 @@
         {
           "pointer": "/cursor",
           "absent": true
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "AutoRecord"
         }
       ]
     },
