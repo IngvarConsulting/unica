@@ -126,7 +126,7 @@ fn corpus_from_pages(
         // У глобального метода может не быть владельца, а у владельца —
         // английского имени. Для запроса по одному имени нужны оба варианта.
         let name = &page.header.name;
-        if name.ru.is_empty() {
+        if name.ru.is_empty() || name.en.as_deref().is_none_or(str::is_empty) {
             method_names_complete = false;
         }
         for alias in std::iter::once(&name.ru)
@@ -1350,6 +1350,37 @@ mod tests {
             assert_eq!(other.has_exact_name, None);
             assert!(other.hits.iter().all(|hit| hit.name_match.is_none()));
         }
+    }
+
+    #[test]
+    fn english_signature_with_only_a_russian_method_heading() {
+        let mut page = method_page("objects/A/methods/Find.html", "СтрНайти", "");
+        page.signature = Some(Signature {
+            ru: None,
+            en: Some("StrFind(<String>, <Substring>)".into()),
+        });
+        let corpus = corpus_from_pages(vec![page], "ru", vec![]);
+        let search = |query: &str| {
+            rank_pages(
+                &corpus,
+                query,
+                1,
+                LocatorScope {
+                    version: "8.3",
+                    corpus: "syntax-context",
+                },
+                "ru",
+            )
+        };
+
+        let english = search("StrFind");
+        assert_eq!(english.hits.len(), 1);
+        assert_eq!(english.has_exact_name, None);
+
+        let russian = search("СтрНайти");
+        assert_eq!(russian.has_exact_name, Some(true));
+        assert_eq!(russian.hits[0].name_match, Some(NameMatch::Exact));
+        assert_eq!(russian.hits[0].document_id, english.hits[0].document_id);
     }
 
     #[test]
