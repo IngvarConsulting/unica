@@ -265,7 +265,10 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
         if x["answer"] == y["answer"]:
             continue
         answers.append({"tool": y["tool"], "args": y["args"], "stand": y.get("stand", ""), "old": x["answer"][:2500], "new": y["answer"][:2500], "delta": delta(x["answer"], y["answer"])})
-    out.update(schema=schema, vanished=vanished, fields=lost_fields(old, new), answers=answers)
+    # Проверка, которая есть, только пока есть ошибка, вместе с ней и пропадает. По неполному отчёту этого не понять.
+    healed = [{k: c.get(k) for k in ("id", "title", "tool", "table")} for i, c in a.items()
+              if failed(c) and i not in b and c.get("unit") not in torn and not (c.get("tool") or "").startswith(apart) and c.get("tool") not in whole and (c.get("tool"), c.get("param")) not in changed]
+    out.update(schema=schema, vanished=vanished, healed=[] if cut(new) or blocked(new) else healed, fields=lost_fields(old, new), answers=answers)
     return out
 
 
@@ -298,7 +301,7 @@ def summary(rep: dict[str, Any], diff: dict[str, Any] | None) -> str:
     by = {c["id"]: c for c in rep["checks"]}
     verdict = rep.get("verdict") or {"down": [], "stops": {}, "accepted": {}}
     if diff:
-        lines.append(f"По сравнению с {diff['old']}: отвалилось {len(diff['regressed'])}, новые сбои {len(diff['appeared'])}, исправлено {len(diff['fixed'])}, "
+        lines.append(f"По сравнению с {diff['old']}: отвалилось {len(diff['regressed'])}, новые сбои {len(diff['appeared'])}, исправлено {len(diff['fixed']) + len(diff['healed'])}, "
                      f"изменений в схеме {len(diff['schema'])}, изменившихся ответов {len(diff['answers'])}.")
         tools: dict[str, int] = {}
         for i in (i for i in diff["regressed"] if i not in SERVER):

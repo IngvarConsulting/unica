@@ -61,13 +61,6 @@
     ]
   },
   {
-    "url": "https://github.com/IngvarConsulting/unica/issues/3812",
-    "title": "search corpus: references пишет «metadata UUID is also declared by this object» о самом объекте: бот, критерий отбора, последовательность, сервис интеграции",
-    "checks": [
-      "search.refs.Bot.Помощник.Bot.Помощник"
-    ]
-  },
-  {
     "url": "https://github.com/IngvarConsulting/unica/issues/3775",
     "title": "search, role symbol: при расширении методы основной конфигурации не находятся",
     "checks": [
@@ -85,16 +78,6 @@
       "resolve.file.*/Ext/Rights.xml",
       "resolve.file.*/Ext/Template.*",
       "resolve.file.FilterCriteria/*/Ext/Form.xml"
-    ]
-  },
-  {
-    "url": "https://github.com/IngvarConsulting/unica/issues/3103",
-    "title": "dataSet.add повторяет объявления xmlns на каждом дочернем элементе",
-    "checks": [
-      "write.parameter.*.undo",
-      "write.data*.undo",
-      "write.query.*.undo",
-      "write.field.*.undo"
     ]
   },
   {

@@ -616,7 +616,7 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
         self.assertLessEqual({item.get("name") for item in downloads(found)}, uploaded)
 
     def test_the_release_scan_runs_on_a_clean_checkout(self) -> None:
-        """Шаг исполняется в пустой папке: у кнопки её никто не создаёт до журнала."""
+        """Шаг исполняется в пустой папке: у кнопки её никто не создаёт."""
         scan = step_by_id(job(load(WORKFLOWS_DIR / "release-scan.yml"), "scan"), "scan")
         # Код сканера и код шага: 3 - проверено не всё, это предупреждение.
         for built in ("false", "true"):
@@ -629,10 +629,30 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
                         folder.mkdir(parents=True)
                         tarfile.open(folder / "unica-runtime-linux-x64.tar.gz", "w:gz").close()
                     env = {"BUILT": built, "PUBLISH": "false", "RELEASE": "", "BASELINE": ""}
-                    result = bash(scan["run"], cwd=root, env=env, prelude=f"python() {{ echo scanned; return {code}; }}\n")
+                    result = bash(scan["run"], cwd=root, env=env, prelude=f'python() {{ echo "$1 $2"; return {code}; }}\n')
                     self.assertEqual(result.returncode, expected, result.stderr)
-                    log = root / ".build" / "release-scan" / "scan.log"
-                    self.assertEqual(log.read_text(encoding="utf-8").strip(), "scanned")
+                    ran, *rest = result.stdout.splitlines()
+                    self.assertEqual(ran, "tests/release_scan/public.py .build/release-scan/public/release-scan.md")
+                    self.assertEqual([line.partition("::Сверка")[0] for line in rest], ["::warning"] if code == 3 else [])
+
+    def test_the_release_scan_shows_only_the_outcome(self) -> None:
+        """Отчёт с ответами unica не выходит из прогона: ни журналом, ни сводкой, ни артефактом."""
+        scan = job(load(WORKFLOWS_DIR / "release-scan.yml"), "scan")
+        self.assertEqual([(item["name"], item["path"]) for item in uploads(scan)], [("release-scan", ".build/release-scan/public")])
+        runs = {step["name"]: step["run"] for step in steps(scan) if "run" in step}
+        self.assertEqual(set(runs), {"Test the stop rules", "Scan", "Show the summary"})
+        self.assertNotIn("scan.py", "\n".join(runs.values()))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / ".build" / "release-scan" / "public"
+            env = {"GITHUB_STEP_SUMMARY": "summary.md"}
+            self.assertEqual(bash(runs["Show the summary"], cwd=root, env=env).returncode, 0)
+            folder.mkdir(parents=True)
+            (folder / "release-scan.md").write_text("outcome\n", encoding="utf-8")
+            (folder.parent / "scan.log").write_text("details\n", encoding="utf-8")
+            result = bash(runs["Show the summary"], cwd=root, env=env)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            self.assertEqual((root / "summary.md").read_text(encoding="utf-8"), "outcome\n")
 
     def test_wire_probes_embed_the_matrix_target_in_their_evidence(self) -> None:
         build = job(self.release, "build-tools")

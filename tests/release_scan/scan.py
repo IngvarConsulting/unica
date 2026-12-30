@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 import traceback
+from collections import Counter
 from pathlib import Path
 
 if sys.version_info < (3, 10):
@@ -155,7 +156,7 @@ def save(rep: dict, diff: dict | None, folder: Path) -> list[Path]:
 
 def stops(rep: dict, base: dict | None, diff: dict | None, accept: list[dict]) -> tuple[list[str], dict[str, str]]:
     """Из-за чего выпуск нельзя публиковать: (сервер упал, {id: что не так}). Итог остаётся в rep["verdict"]."""
-    was = {c["id"] for c in base["checks"]} if base else set()
+    was = {c["id"]: c for c in base["checks"]} if base else {}
     by = {c["id"]: c for c in rep["checks"]}
     down = [i for i in report.SERVER if by.get(i, {}).get("status") == "fail"]    # и если прошлая версия упала так же: проверить сборку не вышло
     # Сломалась на ответе и раньше её не было. Без прошлой версии не понять: сломаться она могла и там.
@@ -172,7 +173,9 @@ def stops(rep: dict, base: dict | None, diff: dict | None, accept: list[dict]) -
         why[i] = f"{why[i]}; {text}" if i in why else text
     fine = {e["id"]: e["reason"] for e in accept if diff and e["baseline"] == diff["old"].removesuffix("-local") and e["id"] in why}
     why = {i: text for i, text in why.items() if i not in fine}
-    rep["verdict"] = {"down": down, "stops": why, "accepted": fine}
+    # По разделам, для итога в GitHub Actions. Инструмент, параметр и поле ответа своей проверки не имеют.
+    areas = Counter((by.get(i) or was.get(i) or {"area": "contract"})["area"] for i in (*down, *why))
+    rep["verdict"] = {"down": down, "stops": why, "accepted": fine, "areas": dict(areas)}
     return down, why
 
 
@@ -269,7 +272,7 @@ def main() -> int:
         gaps.append(f"В одном прогоне из двух не прошло то, без чего часть проверок ничего не значит: {'; '.join(once)}")
     if base and not down and not broken and (same := report.blocked(rep)):    # новый сбой остановил бы выпуск сам
         gaps.append(f"Не прошло и в прошлой версии, поэтому часть проверок ничего не значит: {'; '.join(same)}")
-    rep["gaps"] = gaps
+    rep["gaps"], rep["against"] = gaps, base["version"] if base else None
     new = save(rep, diff, args.out / version)
     print()
     print(report.summary(rep, diff))

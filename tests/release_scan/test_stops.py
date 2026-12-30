@@ -26,6 +26,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import public  # noqa: E402
 import scan  # noqa: E402
 from unicamap import bench, cli, extras, finds, integrity, params, reads, release, report, selftest, server, static_rs, sweep, units, writes  # noqa: E402
 from unicamap.lab import FOUND, ROWS, Call, Lab, fields, hide, label, misnamed, norm, plain, shape, show  # noqa: E402
@@ -319,6 +320,15 @@ class TwoRuns(unittest.TestCase):
         for first, second in ((broken, other), (other, broken)):
             self.assertEqual(twice(first, second, old)[0], {"scanner.crash.x", "scanner.crash.y"})
 
+    def test_check_gone_with_its_defect_is_fixed(self) -> None:
+        old = rep("1.0.0", check("a", "fail"), check("b", "fail"), check("c", "fail", unit="u"))
+        self.assertEqual([c["id"] for c in report.compare(rep("1.1.0", check("a")), old)["healed"]], ["b", "c"])
+        self.assertIn("исправлено 3", report.summary(new := rep("1.1.0", check("a")), report.compare(new, old)))
+        for name, found in (("шаг сорвался", check("d", "skip", cause="no-answer", unit="u")), ("раздел не открылся", check("graph.ready", "fail")), ("сервер упал", check("server.start", "fail"))):
+            with self.subTest(name):
+                left = [c["id"] for c in report.compare(rep("1.1.0", check("a"), found), old)["healed"]]
+                self.assertEqual(left, ["b"] if name == "шаг сорвался" else [])
+
     def test_flaky_is_not_fixed(self) -> None:
         one = rep("1.1.0", check("a", "fail"))
         self.assertEqual(report.confirm(one, rep("1.1.0", check("a")), rep("1.0.0", check("a", "fail")))["fixed"], [])
@@ -429,6 +439,124 @@ class Codes(unittest.TestCase):
     def test_wrong_key_is_not_a_crash(self) -> None:
         for argv in (["--source", str(HERE)], ["--нет-такого"], ["--release", "1.0.0", "--plugin", "x"], ["--baseline", "нет.json"]):
             self.assertEqual(subprocess.run([sys.executable, scan.__file__, *argv], capture_output=True, timeout=60).returncode, 4, argv)
+
+
+class Public(unittest.TestCase):
+    """Что видно в журнале, сводке и артефакте GitHub Actions: текст сверяется целиком."""
+
+    SECRET = "СЕКРЕТ"
+    LINK = "https://github.com/IngvarConsulting/unica/issues/3804"
+    TAIL = "\n" + public.LOCAL + "\n"
+
+    def secret(self, cid: str, status: str = "pass", **kw: Any) -> dict:
+        s = self.SECRET
+        return check(f"{cid}.{s}", status, **{"title": s, "tool": s, "param": s, "actual": s, "expected": s, "note": s, "table": s, "at": s, "call": {"tool": s, "args": {s: s}}, **kw})
+
+    def report(self, code: int, new: list[dict], old: list[dict] | None, version: str = "1.1.0") -> dict:
+        """Отчёт таким, каким его сохраняет scan.py, со словом СЕКРЕТ во всех свободных полях."""
+        one, base = rep(version, *new), rep("1.0.0", *old) if old is not None else None
+        scan.stops(one, base, report.compare(one, base) if base else None, [])
+        self.assertEqual(bool(one["verdict"]["down"] or one["verdict"]["stops"]), code in (1, 2), "образец не про этот код")
+        return {**one, "gaps": [self.SECRET] if code == 3 else [], "against": base["version"] if base else None, "static": {self.SECRET: self.SECRET}, "answers": {self.SECRET: {"answer": self.SECRET}}}
+
+    def seen(self, code: int, text: str | None, *argv: str, script: str = "") -> tuple[int, str]:
+        """Прогнать public.py с подставным сканером: (код, итог). Наружу, кроме итога, не вышло ничего."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fake, out = Path(tmp) / "fake.py", Path(tmp) / "new" / "итог.md"
+            (Path(tmp) / "report.json").write_text(text or "", encoding="utf-8")
+            fake.write_text(script or f"""
+import pathlib, shutil, sys
+print({self.SECRET!r}); print({self.SECRET!r}, file=sys.stderr)
+folder = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])
+for name, source in (("1.0.0", None), ("1.1.0", {str(Path(tmp) / "report.json")!r})):
+    if {text is not None}:
+        (folder / name).mkdir(parents=True)
+        shutil.copy(source, folder / name / "report.json") if source else (folder / name / "report.json").write_text('{{"version": "1.0.0"}}')
+if {code} == 4:
+    raise RuntimeError({self.SECRET!r})    # выход с кодом 1, как при регрессии
+sys.exit({code})
+""", encoding="utf-8")
+            start = f"import pathlib, sys; sys.path.insert(0, {str(HERE)!r}); import public; public.SCAN = pathlib.Path({str(fake)!r}) if {script != 'scan.py'} else public.SCAN; sys.exit(public.main())"
+            r = subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", start, str(out), *argv], capture_output=True, timeout=60)
+            result = out.read_text(encoding="utf-8")
+        self.assertEqual((r.stdout.decode().replace("\r\n", "\n"), r.stderr.decode()), ("Сверка идёт, итог появится в конце.\n" + result + "\n", ""))
+        self.assertNotIn(self.SECRET, result)
+        return r.returncode, result
+
+    def table(self, *rows: str, against: str = "1.0.0") -> str:
+        return "\n".join((f"\nПроверена версия: 1.1.0. Прошлый выпуск: {against}.\n", "| Сценарий | Статус | Проверок | Отвалилось | Без проверки |", "| --- | --- | ---: | ---: | ---: |", *rows)) + "\n"
+
+    def expect(self, code: int, new: list[dict], old: list[dict] | None, body: str) -> None:
+        got, text = self.seen(code, json.dumps(self.report(code, new, old), ensure_ascii=False))
+        self.assertEqual((got, text), (code, f"## Сверка с прошлым выпуском\n\n{public.STATUS[code]}\n{body}{self.TAIL}"))
+
+    def test_nothing_is_lost(self) -> None:
+        """Ошибка, которая была и раньше: видна ссылка, если issue уже открыт, иначе не видно ничего."""
+        ran = [self.secret("a"), self.secret("w", area="write"), self.secret("b", "fail", known={"url": self.LINK, "title": self.SECRET}), self.secret("c", "fail"), self.secret("d", "skip", cause="no-boot")]
+        self.expect(0, ran, ran, self.table("| Чтение | ничего не отвалилось | 4 | 0 | 1 |", "| Запись | ничего не отвалилось | 1 | 0 | 0 |") + f"\nУже описанные ошибки, которые встретились:\n\n- {self.LINK}\n")
+
+    def test_regression(self) -> None:
+        old = [self.secret("a"), self.secret("w", area="write"), self.secret("gone", area="index")]
+        new = [self.secret("a"), self.secret("w", "fail", area="write")]
+        self.expect(1, new, old, self.table("| Чтение | ничего не отвалилось | 2 | 0 | 0 |", "| Запись | отвалилось | 1 | 1 | 0 |", "| Поиск и связи | отвалилось | 0 | 1 | 0 |"))
+
+    def test_schema_break(self) -> None:
+        text = self.report(0, [self.secret("a")], [self.secret("a")])
+        old = rep("1.0.0", self.secret("a"))
+        text["schema"]["t"]["params"].pop("tz")
+        scan.stops(text, old, report.compare(text, old), [])
+        got = self.seen(1, json.dumps(text))
+        self.assertIn("| Запуск, протокол и схема | отвалилось | 0 | 1 | 0 |", got[1])
+
+    def test_server_is_down(self) -> None:
+        new = [self.secret("a"), check("server.start", "fail", area="contract", title=self.SECRET, actual=self.SECRET, cause="server-down")]
+        self.expect(2, new, [self.secret("a")], self.table("| Чтение | проверено не всё | 2 | 0 | 0 |", "| Запуск, протокол и схема | отвалилось | 1 | 1 | 0 |"))
+
+    def test_incomplete(self) -> None:
+        old = [self.secret("a"), self.secret("g", area="index")]
+        new = [self.secret("a"), self.secret("g", "skip", area="index", cause="no-engine")]
+        self.expect(3, new, old, self.table("| Чтение | ничего не отвалилось | 2 | 0 | 0 |", "| Поиск и связи | проверено не всё | 0 | 0 | 1 |"))
+
+    def test_no_previous_release(self) -> None:
+        self.expect(3, [self.secret("a", "fail")], None, self.table("| Чтение | не с чем сравнить | 2 | 0 | 0 |", against="нет данных"))
+
+    def test_scanner_failed(self) -> None:
+        """Сканер упал, вышел с чужим кодом, не оставил отчёта или оставил нечитаемый."""
+        fine = json.dumps(self.report(0, [self.secret("a")], [self.secret("a")]), ensure_ascii=False)
+        want = 4, f"## Сверка с прошлым выпуском\n\n{public.STATUS[4]}\n{self.TAIL}"
+        for name, code, text in (("исключение", 4, fine), ("чужой код", 139, fine), ("отчёта нет", 0, None), ("отчёт оборван", 0, fine[:-40]), ("в отчёте не то", 0, '{"verdict": [], "checks": "' + self.SECRET + '"}'),
+                                 ("отчёт пуст", 1, ""), ("вердикт без проверок", 1, '{"verdict": {}}')):
+            with self.subTest(name):
+                self.assertEqual(self.seen(code, text), want)
+        with self.subTest("настоящий сканер, неверный ключ"):
+            self.assertEqual(self.seen(4, None, f"--{self.SECRET}", script="scan.py"), want)
+
+    def test_every_value_is_checked(self) -> None:
+        """Ответ unica на месте версии, раздела, статуса, причины или ссылки наружу не выходит."""
+        whole = self.report(1, [self.secret("a", "fail", known={"url": self.LINK, "title": ""}), self.secret("w", "skip", area="write")], [self.secret("a")])
+
+        def spoiled(node: Any) -> Any:
+            if isinstance(node, dict):
+                return {k: spoiled(v) for k, v in node.items()}
+            return [spoiled(v) for v in node] if isinstance(node, list) else self.SECRET if isinstance(node, str) else node
+        for code in public.STATUS:
+            self.assertNotIn(self.SECRET, public.render(code, spoiled(whole)))
+            for url in ("https://github.com/a/b/issues/1", "https://github.com/itrous/bsl-analyzer"):    # чужой issue; ошибка движка, issue для неё нет
+                self.assertNotIn(url, public.render(code, {**whole, "checks": [check("a", "fail", known={"url": url, "title": ""})]}))
+        self.assertIn(self.LINK, public.render(1, whole))
+
+    @unittest.skipIf(os.name == "nt", "в Windows процесс снимают без сигнала")
+    def test_cancelled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake, mark = Path(tmp) / "fake.py", Path(tmp) / "mark"
+            fake.write_text(f"import pathlib, signal, sys, time\nm = pathlib.Path({str(mark)!r})\nsignal.signal(signal.SIGTERM, lambda *_: (m.write_text('снят'), sys.exit(143)))\nm.write_text('идёт')\ntime.sleep(60)\n", encoding="utf-8")
+            start = f"import pathlib, sys; sys.path.insert(0, {str(HERE)!r}); import public; public.SCAN = pathlib.Path({str(fake)!r}); sys.exit(public.main())"
+            p = subprocess.Popen([sys.executable, "-B", "-X", "utf8", "-c", start, str(Path(tmp) / "итог.md")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            until = time.monotonic() + 30
+            while not mark.exists() and time.monotonic() < until:
+                time.sleep(0.05)
+            p.terminate()
+            self.assertEqual((p.wait(30), mark.read_text(encoding="utf-8")), (143, "снят"))
 
 
 class Shape(unittest.TestCase):

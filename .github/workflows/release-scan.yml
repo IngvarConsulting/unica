@@ -2,8 +2,11 @@ name: Release scan
 
 # Один и тот же прогон для двух случаев. Выпуск (`release.yml`) вызывает его после
 # сборки, и до каталога маркетплейса доходит только сборка, у которой не отвалилось
-# то, что работало в прошлом выпуске. Кнопка строит карту любого выпуска. Карта
-# прикладывается к прогону и тогда, когда нашлась поломка.
+# то, что работало в прошлом выпуске. Кнопка сверяет любые два выпуска.
+#
+# Наружу выходит только итог: сценарий, версии, статус, число проверок и ссылки на
+# уже открытые issue. Отчёт с вызовами и ответами остаётся на машине прогона, его
+# строят у себя: tests/release_scan/README.md, «Что видно в GitHub Actions».
 #
 # Выбор ветки у кнопки задаёт версию самого сканера, а не проверяемой программы.
 on:
@@ -72,9 +75,7 @@ jobs:
       - id: scan
         name: Scan
         run: |
-          # У кнопки артефактов нет, и до журнала папку никто не создал.
-          mkdir -p .build/release-scan
-          args=(--out .build/release-scan/out --cache .build/release-scan/cache)
+          args=(--cache .build/release-scan/cache)
           if [ "$BUILT" = true ]; then
             # Тонкое ядро движков не несёт: рядом с ним ложатся файлы той же сборки.
             mkdir -p .build/release-scan/plugin
@@ -92,24 +93,24 @@ jobs:
             args+=(--baseline "$BASELINE")
           fi
           code=0
-          python tests/release_scan/scan.py "${args[@]}" 2>&1 | tee .build/release-scan/scan.log || code=$?
+          python tests/release_scan/public.py .build/release-scan/public/release-scan.md "${args[@]}" || code=$?
           # 3 - ничего не отвалилось, но проверено не всё: например, прошлый
           # выпуск не скачался. Все причины перечислены в README сканера.
           if [ "$code" = 3 ]; then
-            echo "::warning::Проверено не всё: причина в журнале шага"
+            echo "::warning::Сверка с прошлым выпуском неполная: какие сценарии проверены не полностью, сказано в сводке"
             code=0
           fi
           exit "$code"
       - name: Show the summary
         if: ${{ always() }}
         run: |
-          log=.build/release-scan/scan.log
-          [ ! -f "$log" ] || { echo '```text'; cat "$log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload the map
+          outcome=.build/release-scan/public/release-scan.md
+          [ ! -f "$outcome" ] || cat "$outcome" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the outcome
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-map
-          path: .build/release-scan/out
+          name: release-scan
+          path: .build/release-scan/public
           if-no-files-found: ignore
           retention-days: 30
