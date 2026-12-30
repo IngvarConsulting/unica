@@ -4618,11 +4618,21 @@ class GateAndReportTests(unittest.TestCase):
                 process.communicate.side_effect = (
                     timeout if cleanup_refused else [timeout, (b"", b"")]
                 )
-                with mock.patch.object(verifier.subprocess, "Popen", return_value=process), mock.patch.object(
-                    verifier.os, "killpg", side_effect=(
-                        PermissionError(errno.EPERM, "controlled cleanup refusal")
-                        if cleanup_refused else None
-                    )
+                # The simulated process needs named signals even on hosts without process groups.
+                with (
+                    mock.patch.object(verifier.subprocess, "Popen", return_value=process),
+                    mock.patch.object(
+                        verifier.signal, "SIGKILL",
+                        getattr(verifier.signal, "SIGKILL", mock.sentinel.SIGKILL),
+                        create=True,
+                    ),
+                    mock.patch.object(
+                        verifier.os, "killpg", create=True,
+                        side_effect=(
+                            PermissionError(errno.EPERM, "controlled cleanup refusal")
+                            if cleanup_refused else None
+                        ),
+                    ),
                 ):
                     return verifier.CommandRunner(timeout_seconds=0.1).run(
                         argv, cwd=cwd, redactions=redactions
