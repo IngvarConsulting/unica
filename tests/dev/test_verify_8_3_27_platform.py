@@ -2572,8 +2572,7 @@ class RegularFileIdentityTests(unittest.TestCase):
 
 
 class PlatformInstallInventoryTests(unittest.TestCase):
-    def fake_install(self, root: Path):
-        verifier = load_verifier()
+    def write_install_files(self, root: Path):
         install = root / "8.3.27.2074"
         install.mkdir()
         ibcmd = install / "ibcmd"
@@ -2583,6 +2582,11 @@ class PlatformInstallInventoryTests(unittest.TestCase):
         (install / "runtime/dynamic.dylib").write_bytes(b"dynamic-one")
         (install / "locale").mkdir()
         (install / "locale/messages.res").write_bytes(b"resource-one")
+        return install, ibcmd
+
+    def fake_install(self, root: Path):
+        verifier = load_verifier()
+        install, ibcmd = self.write_install_files(root)
         snapshot = verifier.capture_platform_install_inventory(ibcmd)
         return verifier, install, ibcmd, snapshot
 
@@ -2719,27 +2723,28 @@ class PlatformInstallInventoryTests(unittest.TestCase):
                         expected_file_count=expected["fileCount"],
                     )
 
-    def test_symlink_special_entry_and_noncanonical_ibcmd_path_are_rejected(self):
+    def test_install_inventory_rejects_symlinks(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _module, install, ibcmd, _snapshot = self.fake_install(root)
+            install, ibcmd = self.write_install_files(root)
             outside = write(root / "outside.dylib", "outside")
-            (install / "escaped-link.dylib").symlink_to(outside)
+            symlink_or_skip(install / "escaped-link.dylib", outside)
             with self.assertRaisesRegex(verifier.SourceError, "symlink"):
                 verifier.capture_platform_install_inventory(ibcmd)
 
-        if hasattr(os, "mkfifo"):
-            with tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                _module, install, ibcmd, _snapshot = self.fake_install(root)
-                os.mkfifo(install / "runtime.pipe")
-                with self.assertRaisesRegex(verifier.SourceError, "non-regular|special"):
-                    verifier.capture_platform_install_inventory(ibcmd)
-
+    def test_install_inventory_rejects_fifo(self):
+        verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _module, install, ibcmd, _snapshot = self.fake_install(root)
+            install, ibcmd = self.write_install_files(Path(tmp))
+            fifo_or_skip(install / "runtime.pipe")
+            with self.assertRaisesRegex(verifier.SourceError, "non-regular|special"):
+                verifier.capture_platform_install_inventory(ibcmd)
+
+    def test_install_inventory_rejects_noncanonical_ibcmd_path(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            install, ibcmd = self.write_install_files(Path(tmp))
             noncanonical = install / "runtime" / ".." / ibcmd.name
             with self.assertRaisesRegex(verifier.SourceError, "canonical|escape"):
                 verifier.capture_platform_install_inventory(noncanonical)
@@ -4011,7 +4016,7 @@ class GateAndReportTests(unittest.TestCase):
         fake = prepare_gate_ibcmd(self, verifier, root, fake_mode)
         return verifier, manifest, evidence, report, fake
 
-    def test_full_tree_snapshot_covers_non_xml_and_rejects_symlinks(self):
+    def test_full_tree_snapshot_covers_non_xml_and_empty_directories(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -4030,7 +4035,12 @@ class GateAndReportTests(unittest.TestCase):
             self.assertEqual(with_empty["emptyDirectoryPaths"], ["empty"])
             self.assertNotEqual(with_empty, second)
 
-            (root / "link").symlink_to(root / "a.xml")
+    def test_full_tree_snapshot_rejects_symlinks(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = write(root / "a.xml", "<a/>")
+            symlink_or_skip(root / "link", target)
             with self.assertRaisesRegex(verifier.SourceError, "symlink"):
                 verifier.snapshot_regular_tree(root)
 
@@ -4750,8 +4760,9 @@ class GateAndReportTests(unittest.TestCase):
                         "stderr": "",
                         "durationMs": 1,
                     }
-                (self.corpus_root / "unsafe-link").symlink_to(
-                    self.corpus_root / "corpus-manifest.json"
+                symlink_or_skip(
+                    self.corpus_root / "unsafe-link",
+                    self.corpus_root / "corpus-manifest.json",
                 )
                 raise verifier.SourceError("synthetic infrastructure failure")
 
