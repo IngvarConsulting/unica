@@ -3451,6 +3451,12 @@ class CheckpointExecutionTests(unittest.TestCase):
                 self.assertEqual(result["failedStage"], "private-input-snapshot", result)
                 self.assertEqual(result["commandCount"], 0, result)
 
+    def assert_path_option(self, argv, option: str, expected: Path):
+        self.assertEqual(
+            [arg for arg in argv if arg.partition("=")[0] == option],
+            [f"{option}={expected}"],
+        )
+
     def test_round_two_cannot_mutate_away_round_one_evidence(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
@@ -3492,9 +3498,10 @@ class CheckpointExecutionTests(unittest.TestCase):
                 for command in result["commands"]
                 if command["round"] == 2 and command["stage"] == "import-apply"
             )
-            self.assertIn(
-                "--import=$EVIDENCE/round2/input/source", round_two_import["argv"]
+            self.assert_path_option(
+                round_two_import["argv"], "--import", Path("$EVIDENCE") / "round2/input/source"
             )
+            self.assertNotIn(str(root), " ".join(round_two_import["argv"]))
 
     def test_late_mutation_of_retained_round_one_input_is_rejected(self):
         verifier = load_verifier()
@@ -3680,50 +3687,29 @@ class CheckpointExecutionTests(unittest.TestCase):
 
                 self.assertEqual(result["verdict"], "pass")
                 self.assertEqual(result["commandCount"], command_count)
-                round1_db = "$EVIDENCE/round1/ib/db"
-                round2_db = "$EVIDENCE/round2/ib/db"
-                argv_text = json.dumps(result["commands"])
-                self.assertIn(round1_db, argv_text)
-                self.assertIn(round2_db, argv_text)
-                round1_import = next(
-                    command
-                    for command in result["commands"]
-                    if command["round"] == 1
-                    and command["stage"]
-                    in {"base-import-apply", "empty-infobase-create"}
-                )
-                if kind == "extension":
-                    self.assertIn(
-                        "--import=$EVIDENCE/round1/input/base", round1_import["argv"]
-                    )
-                    extension_import = next(
-                        command
+                self.assertEqual(len(result["commands"]), command_count)
+                for number in (1, 2):
+                    round_root = Path("$EVIDENCE") / f"round{number}"
+                    by_stage = {
+                        command["stage"]: command["argv"]
                         for command in result["commands"]
-                        if command["round"] == 1
-                        and command["stage"] == "extension-import"
-                    )
-                    self.assertEqual(
-                        extension_import["argv"][-1], "$EVIDENCE/round1/input/source"
-                    )
+                        if command["round"] == number
+                    }
+                    self.assertEqual(len(by_stage), command_count // 2)
+                    for argv in by_stage.values():
+                        self.assert_path_option(argv, "--db-path", round_root / "ib/db")
+                        self.assertNotIn(str(root), " ".join(argv))
+                    if kind == "extension":
+                        self.assert_path_option(
+                            by_stage["base-import-apply"], "--import", round_root / "input/base"
+                        )
+                        source_argv = by_stage["extension-import"]
+                    else:
+                        self.assertIn("empty-infobase-create", by_stage)
+                        source_argv = by_stage["artifact-import"]
+                    self.assertEqual(source_argv[-1], str(round_root / "input/source"))
+
                 if kind in {"epf", "erf"}:
-                    artifact_import = next(
-                        command
-                        for command in result["commands"]
-                        if command["round"] == 1
-                        and command["stage"] == "artifact-import"
-                    )
-                    self.assertEqual(
-                        artifact_import["argv"][-1], "$EVIDENCE/round1/input/source"
-                    )
-                    round2_import = next(
-                        command
-                        for command in result["commands"]
-                        if command["round"] == 2
-                        and command["stage"] == "artifact-import"
-                    )
-                    self.assertEqual(
-                        round2_import["argv"][-1], "$EVIDENCE/round2/input/source"
-                    )
                     self.assertTrue(
                         (evidence / "round2/input/source/export.xml").is_file()
                     )
