@@ -21,11 +21,16 @@ allowed-tools:
   с `executionToken` из `data.executionToken` успешного плана.
 - Словарь операций узла даёт `unica.view {at}` в словаре `can`.
 
-## Шаг 1 — завести форму
+## Шаг 1 — создать форму элемента
 
-Форму создаёт операция владельца: адрес — объект `<набор>:<Вид>.<Имя>`,
-элемент `items` называет новую форму (`name`) и её назначение (`type`).
-До создания прочитай `Can.form.add` на владельце и выбери доступное назначение.
+Работай на одной учебной копии. В доступном для записи наборе `main`
+нужны русский язык (`ru`) и справочник `Валюты` с наименованием.
+Имя `УчебнаяФорма` должно быть свободно. Для `unica.view` ниже указаны аргументы,
+для планов — вызовы MCP.
+
+Прочитай `unica.view` с аргументами
+`{"at":"main:Catalog.Валюты.Can.form.add"}`. Убедись, что доступно
+назначение `ObjectForm`. Подготовь план через `unica.apply` на владельце.
 
 ```json
 {
@@ -36,20 +41,34 @@ allowed-tools:
     "arguments": {
       "at": "main:Catalog.Валюты",
       "ops": [
-        {"op": "form.add", "args": {"items": [{"name": "ФормаЭлемента", "type": "ObjectForm"}]}}
+        {"op": "form.add", "args": {"items": [{"name": "УчебнаяФорма", "type": "ObjectForm"}]}}
       ]
     }
   }
 }
 ```
 
-## Шаг 2 — наполнить
+Проверь, что `data.mode` равно `preview`, а `data.executable` равно
+`true`. Подтверди план через `unica.apply`. Передай только
+`executionToken` со значением из `data.executionToken` этого ответа.
+Дождись `data.mode = published`. Операция регистрирует форму, создаёт
+описание, `Form.xml` и `Module.bsl`. Если назначение по умолчанию
+свободно, операция заполняет его.
 
-После подтверждения `form.add` регистрирует форму у владельца, создаёт
-описание, `Form.xml` и `Module.bsl`. Если соответствующее назначение формы
-по умолчанию свободно, операция заполняет его. Проверь результат через
-`unica.view` на владельце и возьми адрес созданной формы из ответа.
-На этом адресе подготовь следующий план и примени его по новому `executionToken`.
+## Шаг 2 — найти форму и наполнить её
+
+Выполни по порядку три вызова `unica.view`.
+
+1. `{"at":"main:Catalog.Валюты"}` — найди в `data.branches` адрес коллекции форм.
+2. `{"at":"main:Catalog.Валюты.Form"}` — в `data.items` найди
+   `УчебнаяФорма` и возьми её `at`. В этом примере это
+   `main:Catalog.Валюты.Form.УчебнаяФорма`.
+3. `{"at":"main:Catalog.Валюты.Form.УчебнаяФорма.Attribute"}` — проверь,
+   что у реквизита `Объект` в `props` указаны `isMain: true` и
+   `type: "CatalogObject.Валюты"`. Форма элемента уже содержит этот
+   реквизит. Используй его для привязки поля.
+
+На полученном адресе формы подготовь второй план через `unica.apply`.
 
 ```json
 {
@@ -58,10 +77,9 @@ allowed-tools:
   "params": {
     "name": "unica.apply",
     "arguments": {
-      "at": "main:Catalog.Валюты.Form.ФормаЭлемента",
+      "at": "main:Catalog.Валюты.Form.УчебнаяФорма",
       "ops": [
-        {"op": "props.set", "args": {"values": {"Title": "Валюта", "AutoTitle": false, "Width": 60}}},
-        {"op": "attribute.add", "args": {"items": [{"name": "Объект", "type": "CatalogObject.Валюты", "main": true}]}},
+        {"op": "props.set", "args": {"values": {"Title": "ru = 'Валюта'", "AutoTitle": false, "Width": 60}}},
         {"op": "item.add", "args": {"items": [{"name": "Наименование", "type": "InputField", "path": "Объект.Наименование"}]}}
       ]
     }
@@ -69,14 +87,25 @@ allowed-tools:
 }
 ```
 
+Проверь второй план так же, как первый. Подтверди его через `unica.apply`
+только с новым `executionToken` из второго ответа. После `published`
+проверь результат.
+
+- `unica.view {"at":"main:Catalog.Валюты.Form.УчебнаяФорма"}` — в
+  `data.props.title` ожидается `ru = 'Валюта'`, в `data.props.properties`
+  — `Width: 60` и `AutoTitle: false`.
+- `unica.view {"at":"main:Catalog.Валюты.Form.УчебнаяФорма.Item.Наименование"}`
+  — проверь, что `data.props.DataPath` равно `Объект.Наименование`.
+- `unica.check {"at":"main:Catalog.Валюты.Form.УчебнаяФорма"}` — ожидаются
+  `data.status = passed` и `data.diagnosticCount = 0`.
+
 Заголовок, размеры и поведение самой формы пишет `props.set` на адресе
-формы. Ключи — имена, которые `unica.view` формы показывает в
-`props.properties`: `Title`, `AutoTitle`, `Width`, `Height`, `Scale`,
-`WindowOpeningMode` и другие из `….Form.<Форма>.Can.props.set`. Заголовок
+формы. Допустимые ключи, включая `Title`, `AutoTitle`, `Width`, `Height`,
+`Scale` и `WindowOpeningMode`, возьми из `….Form.<Форма>.Can.props.set`. Заголовок
 без `AutoTitle: false` платформа показывает вместе с представлением объекта.
 
 Элементы внутрь группы добавляет `item.add` на адресе группы
-(`….Form.ФормаЭлемента.Item.<Группа>`), обработчик события — `event.bind`
+(`….Form.УчебнаяФорма.Item.<Группа>`), обработчик события — `event.bind`
 на адресе события (`….Item.<Поле>.Event.OnChange`). Группа, созданная
 в том же вызове, принимает элементы следующей операции с этим `args.at`.
 
@@ -87,10 +116,10 @@ allowed-tools:
 готовой формы используй [form-edit](../form-edit/SKILL.md).
 
 В таблице `F` обозначает полный адрес формы, например
-`main:Catalog.Валюты.Form.ФормаЭлемента`. Заглавные буквы после имени
+`main:Catalog.Валюты.Form.УчебнаяФорма`. Заглавные буквы после имени
 ветви замени именами из `unica.view`. Перед записью проверь `can` на цели
 и прочитай `<адрес>.Can.<операция>`. Например, для поля внутри группы
-запроси `main:Catalog.Валюты.Form.ФормаЭлемента.Item.Группа.Can.item.add`.
+запроси `main:Catalog.Валюты.Form.УчебнаяФорма.Item.Группа.Can.item.add`.
 
 | Раздел DSL | Адрес и действие | Ограничение |
 |---|---|---|
@@ -313,6 +342,16 @@ allowed-tools:
 
 ### Реквизиты (attributes)
 
+Если форме нужен дополнительный реквизит и его ещё нет в коллекции
+`Attribute`, добавь операцию в `ops` на адресе формы. Например, для суммы
+`Итого` используй такой объект операции.
+
+```json
+{"op": "attribute.add", "args": {"items": [{"name": "Итого", "type": "decimal(15,2)"}]}}
+```
+
+Примеры описаний реквизитов в DSL
+
 ```json
 { "name": "Объект", "type": "DataProcessorObject.Загрузка", "main": true }
 { "name": "Список", "type": "DynamicList", "main": true, "settings": {
@@ -531,7 +570,7 @@ allowed-tools:
   "params": {
     "name": "unica.check",
     "arguments": {
-      "at": "main:Catalog.Валюты.Form.ФормаЭлемента"
+      "at": "main:Catalog.Валюты.Form.УчебнаяФорма"
     }
   }
 }
@@ -546,7 +585,7 @@ allowed-tools:
   "params": {
     "name": "unica.view",
     "arguments": {
-      "at": "main:Catalog.Валюты.Form.ФормаЭлемента"
+      "at": "main:Catalog.Валюты.Form.УчебнаяФорма"
     }
   }
 }
