@@ -22,6 +22,14 @@ pub struct BslDiagnosticModel {
     pub configuration: std::path::PathBuf,
     pub configuration_identity: unica_source_contract::read::FileIdentity,
     pub extensions: Vec<BslDiagnosticExtension>,
+    pub external: Option<BslDiagnosticExternal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BslDiagnosticExternal {
+    pub name: String,
+    pub root: std::path::PathBuf,
+    pub identity: unica_source_contract::read::FileIdentity,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

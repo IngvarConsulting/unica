@@ -2069,6 +2069,7 @@ pub fn plan_hidden_v13_apply(
         },
         None,
         None,
+        None,
     )
 }
 
@@ -2099,6 +2100,7 @@ pub fn plan_hidden_v13_apply_with_person_chosen_support(
             support: vec![change],
             remove_support: false,
         },
+        None,
         None,
         None,
     )
@@ -2134,6 +2136,7 @@ pub fn plan_hidden_v13_apply_with_person_choices(
     chosen: PersonChosenChanges<'_>,
     observe_removal_scan: Option<&dyn Fn(usize, usize)>,
     cache: Option<&crate::infrastructure::v13_large_configuration::RegistrationCache>,
+    control: Option<&unica_bsl::change_control::Prepared>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
     plan_apply(
         request,
@@ -2142,6 +2145,7 @@ pub fn plan_hidden_v13_apply_with_person_choices(
         chosen,
         observe_removal_scan,
         cache,
+        control,
     )
 }
 
@@ -2152,6 +2156,7 @@ fn plan_apply(
     chosen: PersonChosenChanges<'_>,
     observe_removal_scan: Option<&dyn Fn(usize, usize)>,
     cache: Option<&crate::infrastructure::v13_large_configuration::RegistrationCache>,
+    control: Option<&unica_bsl::change_control::Prepared>,
 ) -> Result<(ApplyStagedState, PlannedApplyEffects), ApplyPlanError> {
     let PersonChosenChanges {
         mode_raise,
@@ -2474,6 +2479,7 @@ fn plan_apply(
                     &authority,
                     &operations,
                     cursor,
+                    control,
                 )?;
                 code_support_warnings.extend(planned.support_warnings);
                 provisional.extend(batch_effects_as_provisional(
@@ -2551,6 +2557,18 @@ fn plan_apply(
                         "object.remove",
                         &format!("ops[{}].args.at", operations[0].index()),
                     )?;
+                    let refuse = |message: &str| {
+                        ApplyPlanError::new(ApplyPlanErrorKind::InvalidState, message)
+                            .at_path(format!("ops[{}].args.at", operations[0].index()))
+                    };
+                    let descriptor = std::path::Path::new(layout.directory)
+                        .join(name)
+                        .with_extension("xml");
+                    if !snapshot.entries().contains_key(&descriptor) {
+                        return Err(refuse(
+                            "The object is missing from the Git index. Check the target and use git add to stage the object and its registration before retrying removal.",
+                        ));
+                    }
                     let local_index = GitReferences::default();
                     let index = cache.map_or(&local_index, |cache| &cache.git_references);
                     let candidates = index
@@ -2576,6 +2594,11 @@ fn plan_apply(
                         &code_type_plan,
                     )?;
                     let conflicts = proposal.into_conflicts();
+                    if conflicts.contains(std::path::Path::new("Configuration.xml")) {
+                        return Err(refuse(
+                            "The working configuration differs from the Git index. Review and stage the intended changes with git add before retrying removal.",
+                        ));
+                    }
                     staged
                         .bind_reference_projection(std::sync::Arc::new(GitRemovalFence::new(
                             binding, snapshot, conflicts,

@@ -13,6 +13,16 @@ pub(crate) mod retained_tree_removal;
 #[cfg(windows)]
 pub(crate) mod windows_history;
 
+/// The runner treats repository control files as reserved on Windows
+/// regardless of the individual directory's case policy.
+pub(crate) fn matches_control_file(name: &str, reserved: &str) -> bool {
+    if cfg!(windows) {
+        name.eq_ignore_ascii_case(reserved)
+    } else {
+        name == reserved
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos_acl;
 

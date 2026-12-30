@@ -1,4 +1,5 @@
 use crate::cache::CacheAccess;
+use crate::project_history::{ProjectHistory, Publications};
 use unica_source_contract::events::DomainEvent;
 use unica_source_contract::portable_path::PortablePathExt;
 use unica_source_contract::{SourceFormat, SourceProfile, SourceSetKind};
@@ -1905,7 +1906,8 @@ pub struct WorkspaceActor<R = (), C = ()> {
     context: WorkspaceContext,
     source_roots: HashMap<WorkspaceSourceSetIdentity, Arc<RetainedDirectoryCapability>>,
     state_scope: WorkspaceStateScope,
-    mutation_lane: Arc<DeadlineLock<FailClosed>>,
+    mutation_lane: Arc<SharedSourceLane>,
+    project: Mutex<Option<Arc<ProjectHistory>>>,
     saved_apply_plans: Mutex<SavedApplyPlans>,
     /// Open editor buffers read in place of their files by the sessions
     /// that opened them.
@@ -2032,6 +2034,7 @@ impl<R, C> WorkspaceActor<R, C> {
             source_roots,
             state_scope,
             mutation_lane: Arc::new(new_source_write_lane()),
+            project: Default::default(),
             saved_apply_plans: Mutex::new(SavedApplyPlans::default()),
             documents: crate::documents::DocumentOverlay::default(),
             source_artifacts: Mutex::new(HashMap::new()),
@@ -2051,6 +2054,29 @@ impl<R, C> WorkspaceActor<R, C> {
     fn with_source_write_lane(mut self, lane: SourceWriteLane) -> Self {
         self.mutation_lane = lane.lane;
         self
+    }
+
+    /// Saved state is scoped by the complete actor identity and retained roots.
+    pub fn project_history(&self) -> Arc<ProjectHistory> {
+        self.project_history_for(None)
+    }
+
+    pub fn project_history_for(&self, profile: Option<&str>) -> Arc<ProjectHistory> {
+        let mut slot = self.project.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(current) = slot.as_ref() {
+            if current.available() && !current.is_outdated(profile) {
+                return current.clone();
+            }
+        }
+        let history = Arc::new(ProjectHistory::new(
+            self.identity.workspace_root.clone(),
+            self.source_roots
+                .iter()
+                .map(|(s, d)| (s.name.clone(), d.clone())),
+        ));
+        self.mutation_lane.publications.subscribe(&history);
+        *slot = Some(history.clone());
+        history
     }
 
     pub fn identity(&self) -> &WorkspaceIdentity {
@@ -2819,6 +2845,11 @@ impl<R, C> WorkspaceActor<R, C> {
             );
         }
 
+        let changed = prepared
+            .source_artifact_paths
+            .iter()
+            .map(|p| binding.source_root().join(p))
+            .collect::<Vec<_>>();
         let plan_identity = prepared.plan_identity;
         let final_gate = RetainedApplyFinalGate {
             actor: self,
@@ -2834,7 +2865,9 @@ impl<R, C> WorkspaceActor<R, C> {
         };
         let report = prepared
             .transaction
-            .commit_retained_apply(prepared.writer_authority, final_gate)?;
+            .commit_retained_apply(prepared.writer_authority, final_gate);
+        self.mutation_lane.publications.published(Some(&changed));
+        let report = report?;
         debug_assert_eq!(
             report.cleanup_warnings.len(),
             report.retained_apply_cleanup_diagnostics.len(),
@@ -3306,14 +3339,27 @@ fn digest_index_component(digest: &mut Sha256, bytes: &[u8]) -> Result<(), Strin
     Ok(())
 }
 
-fn new_source_write_lane() -> DeadlineLock<FailClosed> {
-    DeadlineLock::fail_closed("workspace actor mutation lane is poisoned")
+struct SharedSourceLane {
+    gate: DeadlineLock<FailClosed>,
+    publications: Publications,
+}
+impl std::ops::Deref for SharedSourceLane {
+    type Target = DeadlineLock<FailClosed>;
+    fn deref(&self) -> &Self::Target {
+        &self.gate
+    }
+}
+fn new_source_write_lane() -> SharedSourceLane {
+    SharedSourceLane {
+        gate: DeadlineLock::fail_closed("workspace actor mutation lane is poisoned"),
+        publications: Default::default(),
+    }
 }
 
 /// The shared lane of source writes of one workspace root.
 #[derive(Clone)]
 pub struct SourceWriteLane {
-    lane: Arc<DeadlineLock<FailClosed>>,
+    lane: Arc<SharedSourceLane>,
 }
 
 /// Why a runtime writer did not get the lane of source writes.
@@ -3339,6 +3385,10 @@ impl std::fmt::Display for SourceWriteLaneError {
 impl std::error::Error for SourceWriteLaneError {}
 
 impl SourceWriteLane {
+    pub fn invalidate_sources(&self) {
+        self.lane.publications.published(None);
+    }
+
     /// Runs `operation` while no actor of this workspace publishes sources.
     /// Waits for a running publication until `deadline` or cancellation.
     pub fn hold<T>(
@@ -3400,7 +3450,7 @@ pub struct WorkspaceActorRegistry<C = ()> {
     actors: Mutex<HashMap<WorkspaceIdentity, Weak<WorkspaceActor<(), C>>>>,
     /// One lane of source writes per normalized workspace root: actors of
     /// that root publish under it and runtime writers hold it for a call.
-    source_write_lanes: Mutex<HashMap<PathBuf, Weak<DeadlineLock<FailClosed>>>>,
+    source_write_lanes: Mutex<HashMap<PathBuf, Weak<SharedSourceLane>>>,
     /// Strong ownership between invocations. Open buffers and shared index
     /// work keep their actor alive for the daemon lifetime; promised plans
     /// and their terminal replay keep it for `saved_plan_term`. Only unowned
@@ -3583,6 +3633,29 @@ impl<C> WorkspaceActorRegistry<C> {
         let root = normalize_path_identity(workspace_root)
             .map_err(WorkspaceActorRegistryError::InvalidIdentity)?;
         self.lane_for_root(root)
+    }
+
+    /// Only return an exact, unambiguous and still retained admission.
+    pub fn observed_project(&self, root: &Path, profile: &str) -> Option<Arc<ProjectHistory>> {
+        let root = normalize_path_identity(root).ok()?;
+        let (actor, model) = {
+            let actors = self.actors.lock().ok()?;
+            let mut matching = actors
+                .iter()
+                .filter(|(id, _)| id.workspace_root == root)
+                .filter_map(|(_, a)| a.upgrade())
+                .filter_map(|a| {
+                    let h = a.project.lock().ok()?.as_ref()?.clone();
+                    (h.matches(profile) && h.available()).then_some((a, h))
+                });
+            let first = matching.next()?;
+            if matching.next().is_some() {
+                return None;
+            }
+            first
+        };
+        self.touch_warm(&actor, actor_retention_now()).ok()?;
+        Some(model)
     }
 
     fn lane_for_root(&self, root: PathBuf) -> Result<SourceWriteLane, WorkspaceActorRegistryError> {

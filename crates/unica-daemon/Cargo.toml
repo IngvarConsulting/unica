@@ -15,6 +15,7 @@ receipt-ledger-test-support = ["unica-execution/receipt-ledger-test-support", "u
 
 [dependencies]
 url.workspace = true
+notify.workspace = true
 unica-coder = { path = "../unica-coder" }
 unica-daemon-protocol = { path = "../unica-daemon-protocol" }
 unica-lsp-contract = { path = "../unica-lsp-contract" }

@@ -25,10 +25,12 @@ import unittest
 from unittest import mock
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/ci"))
+import cargo_target  # noqa: E402
 import ci_rust_lanes as lanes  # noqa: E402
 
 
@@ -963,8 +965,7 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
             nextest = next(step for step in steps_using(found, "$/.github/actions/install-nextest"))
             self.assertLess(order.index(nextest), order.index(cache[0]))
         # CI sets no `CARGO_TARGET_DIR`: the archive goes to `<root>/target`.
-        with mock.patch.dict(os.environ):
-            os.environ.pop("CARGO_TARGET_DIR", None)
+        with mock.patch.object(cargo_target, "os", SimpleNamespace(environ={})):
             for lane in lanes.LANES:
                 archive = lanes.archive_command(lane, Path("tests.tar.zst"))
                 self.assertEqual(Path(archive[archive.index("--target-dir") + 1]), lanes.ROOT / "target")

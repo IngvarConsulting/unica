@@ -319,7 +319,7 @@ fn medium_workspace_alias_keeps_the_profile_but_refuses_a_linked_source_root() {
         &alias,
         &runtime.workspace_actors,
         &mut |_| false,
-        |_| false,
+        |_, _| false,
         |_| {},
     );
     assert!(matches!(
@@ -330,4 +330,66 @@ fn medium_workspace_alias_keeps_the_profile_but_refuses_a_linked_source_root() {
         }) if source_set == "main"
     ));
     assert_eq!(fs::read(&configuration).unwrap(), original);
+}
+
+#[test]
+fn only_opening_an_editor_or_requesting_history_starts_a_tree_scan() {
+    let workspace = configuration_with_extension();
+    for editor in [false, true] {
+        let actors = crate::infrastructure::source_workspace::actor_registry();
+        let root = workspace.path();
+        let admitted = if editor {
+            admit_editor_folder(root, &actors, soon()).unwrap()
+        } else {
+            admit_workspace_actor(root, &actors, &mut |_| false, |_, _| false, |_| {}).unwrap()
+        };
+        let mut vacant = false;
+        admitted.actor.project_history().observe(|| {
+            vacant = true;
+            None
+        });
+        assert_eq!(vacant, !editor);
+    }
+}
+
+#[test]
+fn partial_admission_does_not_publish_a_project_for_push() {
+    let workspace = extension_without_parent();
+    let actors = Arc::new(crate::infrastructure::source_workspace::actor_registry());
+    let root = workspace.path();
+    let partial =
+        admit_workspace_actor(root, &actors, &mut |_| false, |_, _| true, |_| {}).unwrap();
+    assert_eq!(partial.bindings.len(), 1);
+    partial.connect_history(None);
+    // Subscription registration is synchronous even when the initial scan is not.
+    let mut vacant = false;
+    partial.actor.project_history().observe(|| {
+        vacant = true;
+        None
+    });
+    assert!(vacant, "partial admission already started a watcher");
+
+    let restored = configuration_with_extension();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::copy(
+        restored.path().join("src/Configuration.xml"),
+        root.join("src/Configuration.xml"),
+    )
+    .unwrap();
+    let full = admit_editor_folder(root, &actors, soon()).unwrap();
+    assert_eq!(full.bindings.len(), 2);
+    let projects = crate::infrastructure::daemon::live_project::Projects(Some(actors));
+    let deadline = soon();
+    loop {
+        let cut = projects.capture(root, None);
+        if cut.tree("main").is_some() {
+            assert!(cut.tree("ext").is_some());
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "project did not become available"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
