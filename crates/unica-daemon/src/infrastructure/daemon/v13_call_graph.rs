@@ -314,6 +314,18 @@ pub(super) fn branch_owner(at: &QualifiedAddress) -> Option<QualifiedAddress> {
     QualifiedAddress::parse(owner).ok()
 }
 
+/// Одна область анализа для обзора и соседей метода.
+pub(super) fn graph_context(
+    ports: &dyn crate::application::ports::ApplicationPorts,
+    workspace: &unica_source_contract::workspace::WorkspaceContext,
+    source_set: &str,
+) -> Result<unica_code_intelligence::model::CodeIntelligenceContext, String> {
+    let args = Map::from_iter([("sourceSet".to_string(), json!(source_set))]);
+    ports
+        .resolve_code_search_context(workspace, &args)
+        .map(|(context, _)| context)
+}
+
 /// Спросить у анализатора оба направления для одного метода.
 ///
 /// Провайдер выбирается по возможности, а не по имени: `CallGraph` объявлен
@@ -328,9 +340,7 @@ pub(super) fn fetch_summary(
     budget: std::time::Duration,
     cancellation: &unica_work_control::cancellation::CancellationToken,
 ) -> Result<CallGraphSummary, CallGraphFetchError> {
-    let mut args = Map::new();
-    args.insert("sourceSet".to_string(), json!(source_set));
-    let (context, _scope) = ports.resolve_code_search_context(workspace, &args)?;
+    let context = graph_context(ports, workspace, source_set)?;
     let registry = ports.code_intelligence_registry()?;
     let id = identity.to_analyzer_id();
     let mut answers = Vec::with_capacity(2);

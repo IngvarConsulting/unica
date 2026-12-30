@@ -740,7 +740,8 @@ fn normalize_code_intelligence_read_request(
             *path = normalize_code_intelligence_path(path, context)?;
         }
         // Личность узла графа путём не является и нормализации не требует.
-        CodeIntelligenceReadRequest::CallGraph { .. } => {}
+        CodeIntelligenceReadRequest::GraphOverview
+        | CodeIntelligenceReadRequest::CallGraph { .. } => {}
     }
     Ok(request)
 }

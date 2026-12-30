@@ -15,6 +15,7 @@ const BSL_ANALYZER_CAPABILITIES: &[ProviderCapability] = &[
     ProviderCapability::Search,
     ProviderCapability::Outline,
     ProviderCapability::CallGraph,
+    ProviderCapability::GraphOverview,
 ];
 
 /// Канал к MCP анализатора.
@@ -278,6 +279,29 @@ impl CodeIntelligenceProvider for BslAnalyzerProvider<'_> {
         deadline: ProviderDeadline,
         cancellation: &CancellationToken,
     ) -> Result<ProviderReadOutcome, String> {
+        if matches!(request, CodeIntelligenceReadRequest::GraphOverview) {
+            let output = self.client.call(
+                "graph",
+                context,
+                json!({"action":"overview","top":0}),
+                deadline.finite_remaining().map_err(|e| e.to_string())?,
+                cancellation,
+            )?;
+            let value: Value = serde_json::from_str(&output.result_text)
+                .map_err(|_| "invalid graph overview JSON")?;
+            let overview = parse_overview(&value)?;
+            return Ok(ProviderReadOutcome {
+                provider: ProviderId::BslAnalyzer.identity(),
+                ok: true,
+                summary: String::new(),
+                warnings: Vec::new(),
+                errors: Vec::new(),
+                artifacts: Vec::new(),
+                stdout: None,
+                stderr: None,
+                data: Some(CodeIntelligenceReadData::GraphOverview(overview)),
+            });
+        }
         if let CodeIntelligenceReadRequest::CallGraph {
             id,
             direction,
@@ -1054,4 +1078,95 @@ pub fn parse_call_graph_answer(
         stale,
         complete,
     })
+}
+
+fn parse_overview(value: &Value) -> Result<GraphOverview, String> {
+    if value["status"] == "loading" {
+        return Ok(GraphOverview::Indexing);
+    }
+    if value["status"] == "failed"
+        || value["status"] == "disabled"
+        || matches!(
+            value["reason"].as_str(),
+            Some("graph_busy" | "graph_unavailable" | "owner_changed")
+        )
+    {
+        return Ok(GraphOverview::Unavailable);
+    }
+    let freshness = &value["freshness"];
+    let revision = freshness["revision"]
+        .as_u64()
+        .ok_or("missing graph revision")?;
+    let stale = freshness["stale"]
+        .as_bool()
+        .ok_or("missing graph freshness")?;
+    if freshness["source"] != "graph"
+        || !value["result"]["error"].is_null()
+        || !value["result"].is_object()
+    {
+        return Err("invalid graph overview response".into());
+    }
+    let result = &value["result"];
+    let count = |k: &str| {
+        result[k]
+            .as_u64()
+            .ok_or_else(|| format!("invalid graph count {k}"))
+    };
+    let facts = GraphOverviewFacts {
+        modules: count("modules")?,
+        methods: count("methods")?,
+        nodes: count("nodes")?,
+        edges: count("edges")?,
+        client_to_server_edges: count("client_to_server_edges")?,
+    };
+    if facts.methods > facts.nodes || facts.client_to_server_edges > facts.edges {
+        return Err("inconsistent graph counts".into());
+    }
+    let complete = match freshness["completeness"]["status"].as_str() {
+        Some("complete") => true,
+        Some("partial" | "incomplete") => false,
+        _ => return Err("invalid graph completeness".into()),
+    };
+    if !stale && (!complete || result["incomplete"] == true) {
+        return Ok(GraphOverview::Unavailable);
+    }
+    Ok(GraphOverview::Ready {
+        revision,
+        stale,
+        facts: (!stale).then_some(facts),
+    })
+}
+
+#[test]
+fn overview_requires_proven_counts_and_freshness() {
+    let answer = json!({"freshness":{"source":"graph","revision":4,"stale":false,"completeness":{"status":"complete"}},"result":{"modules":2,"methods":3,"nodes":4,"edges":0,"client_to_server_edges":0}});
+    assert!(matches!(
+        parse_overview(&answer),
+        Ok(GraphOverview::Ready {
+            facts: Some(GraphOverviewFacts {
+                methods: 3,
+                edges: 0,
+                ..
+            }),
+            ..
+        })
+    ));
+    assert_eq!(
+        parse_overview(&json!({"status":"loading"})),
+        Ok(GraphOverview::Indexing)
+    );
+    for invalid in [json!(null), json!(-1), json!("0"), json!(5)] {
+        let mut bad = answer.clone();
+        bad["result"]["methods"] = invalid;
+        assert!(parse_overview(&bad).is_err());
+    }
+    let mut stale = answer.clone();
+    stale["freshness"]["stale"] = json!(true);
+    assert!(matches!(
+        parse_overview(&stale),
+        Ok(GraphOverview::Ready { facts: None, .. })
+    ));
+    let mut partial = answer;
+    partial["freshness"]["completeness"]["status"] = json!("partial");
+    assert_eq!(parse_overview(&partial), Ok(GraphOverview::Unavailable));
 }

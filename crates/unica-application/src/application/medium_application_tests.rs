@@ -689,7 +689,8 @@ impl unica_code_intelligence::model::CodeIntelligenceProvider for FullRangeReadP
             // Этот двойник отвечает за навигацию индекса; граф вызовов —
             // предмет анализатора BSL, и подставлять за него пустоту
             // значило бы учить проверку неправде.
-            CodeIntelligenceReadRequest::CallGraph { .. } => {
+            CodeIntelligenceReadRequest::GraphOverview
+            | CodeIntelligenceReadRequest::CallGraph { .. } => {
                 return Err("the navigation stub answers no call graph".to_string())
             }
         };

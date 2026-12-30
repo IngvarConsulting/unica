@@ -37,7 +37,8 @@ pub fn classify_route(address: &QualifiedAddress, profile: PlatformProfile) -> O
     if any(NodeKind::Module) {
         return None;
     }
-    if address.is_configuration_relation()
+    if address.is_configuration_overview()
+        || address.is_configuration_relation()
         || matches!(segments, [root] if root.kind() == NodeKind::Configuration && root.name().is_none())
     {
         return Some(RouteClass::Configuration);
