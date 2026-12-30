@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
 import importlib.util
+import io
+import os
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -55,6 +59,37 @@ class SelectionTests(unittest.TestCase):
         suite = unittest.TestSuite([renamed(Heavy("test_one"), "test_x"), renamed(Light("test_two"), "test_x")])
         kept = list(static.small_tests(suite, sizes))
         self.assertEqual([case._testMethodName for case in kept], ["test_two"])
+
+
+def active_commands(text: str) -> list[str]:
+    """Команды, которые исполнит раннер GitHub: `::stop-commands::слово` выключает разбор до `::слово::`."""
+    found, token = [], None
+    for line in text.splitlines():
+        if token is not None:
+            token = None if line == f"::{token}::" else token
+        elif line.startswith("::stop-commands::"):
+            token = line.removeprefix("::stop-commands::")
+        elif line.startswith("::"):
+            found.append(line)
+    return found
+
+
+class OutputTests(unittest.TestCase):
+    def test_printed_commands_of_a_red_module_are_text_and_its_own_verdict_is_a_command(self) -> None:
+        output = "::error::сломано\n::endgroup::\n::warning::из теста\nFAILED (failures=1)"
+        for actions in ("true", ""):
+            with self.subTest(actions=actions), mock.patch.dict(os.environ, {"GITHUB_ACTIONS": actions}), \
+                    mock.patch.object(static, "modules", return_value=["tests.ci.test_x"]), \
+                    mock.patch.object(static, "worker", return_value=("tests.ci.test_x", 1, 1.0, output)), \
+                    redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(static.main([]), 1)
+            # Вывод модуля остаётся в логе целиком.
+            self.assertIn(output, printed.getvalue())
+            if actions:
+                self.assertEqual(active_commands(printed.getvalue()),
+                                 ["::group::tests.ci.test_x", "::endgroup::", "::error::tests.ci.test_x: тесты не проходят"])
+            else:
+                self.assertNotIn("::stop-commands::", printed.getvalue())
 
 
 class PullRequestLevelTests(unittest.TestCase):

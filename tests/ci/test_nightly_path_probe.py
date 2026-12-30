@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -73,9 +75,11 @@ class ScopeTests(unittest.TestCase):
     def test_an_unread_diff_walks_the_path(self) -> None:
         for paths in (None, [".github/workflows/ci.yml"]):
             with self.subTest(paths=paths), mock.patch.object(probe, "changed_paths", return_value=paths), \
-                 mock.patch.object(probe, "probe", return_value=["сломано"]) as walked:
+                 mock.patch.object(probe, "probe", return_value=["сломано"]) as walked, \
+                 redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(probe.main(["--base", "b", "--head", "h"]), 1)
                 walked.assert_called_once()
+                self.assertIn("::error::сломано", printed.getvalue().splitlines())
 
     def test_the_probed_lane_is_one_the_night_builds_on_linux(self) -> None:
         planned = probe.plan()
