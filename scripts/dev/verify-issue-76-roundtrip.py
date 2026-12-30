@@ -652,8 +652,48 @@ def _regular_file_stat_signature(path: Path) -> tuple[int, int, int, int, int, i
     )
 
 
+def _input_file_digest(path: Path, metadata: os.stat_result) -> bytes:
+    """Hash the inspected regular file without following a replacement."""
+
+    def check_file(current: os.stat_result) -> None:
+        if (
+            not stat.S_ISREG(current.st_mode)
+            or not os.path.samestat(expected, current)
+            or current.st_size != metadata.st_size
+            or current.st_mtime_ns != metadata.st_mtime_ns
+        ):
+            raise SourceError(f"input file changed while hashing: {path}")
+        if current.st_nlink != 1:
+            raise SourceError(f"input hardlink alias is forbidden: {path}")
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        # Windows DirEntry.stat() can omit the file identity and link count.
+        expected = metadata if metadata.st_ino else path.lstat()
+        check_file(expected)
+        fd = os.open(path, flags)
+        try:
+            check_file(os.fstat(fd))
+            check_file(path.lstat())
+            digest = hashlib.sha256()
+            total = 0
+            while block := os.read(fd, 1024 * 1024):
+                digest.update(block)
+                total += len(block)
+            check_file(os.fstat(fd))
+            check_file(path.lstat())
+            if total != metadata.st_size:
+                raise SourceError(f"input file changed while hashing: {path}")
+            return digest.digest()
+        finally:
+            os.close(fd)
+    except OSError as error:
+        raise SourceError(f"cannot hash input file {path}: {error}") from error
+
+
 def _stat_tree_digest(root: Path) -> str:
-    """Bind input identities and timestamps without reading all bytes again."""
+    """Bind input paths, identities, metadata and regular file contents."""
 
     digest = hashlib.sha256()
     identities: set[tuple[int, int]] = set()
@@ -718,6 +758,8 @@ def _stat_tree_digest(root: Path) -> str:
             digest.update(record)
             if kind == b"D":
                 visit(path, child)
+            else:
+                digest.update(_input_file_digest(path, metadata))
 
     visit(root, Path())
     return digest.hexdigest()

@@ -5,7 +5,6 @@ import json
 import os
 import subprocess
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -582,14 +581,22 @@ class Issue76RoundTripTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "input.bin").write_bytes(b"payload")
-            original_mode = root.stat().st_mode & 0o777
+            original = root.stat()
             before = verifier._stat_tree_digest(root)
-            changed_mode = 0o750 if original_mode != 0o750 else 0o700
-            root.chmod(changed_mode)
-            try:
+            if os.name == "nt":
+                # chmod does not change directory permission bits on Windows.
+                os.utime(root, ns=(original.st_atime_ns, original.st_mtime_ns - 5_000_000_000))
+                self.assertNotEqual(root.stat().st_mtime_ns, original.st_mtime_ns)
                 after = verifier._stat_tree_digest(root)
-            finally:
-                root.chmod(original_mode)
+            else:
+                original_mode = original.st_mode & 0o777
+                changed_mode = 0o750 if original_mode != 0o750 else 0o700
+                root.chmod(changed_mode)
+                try:
+                    self.assertEqual(root.stat().st_mode & 0o777, changed_mode)
+                    after = verifier._stat_tree_digest(root)
+                finally:
+                    root.chmod(original_mode)
 
         self.assertNotEqual(before, after)
 
@@ -598,19 +605,65 @@ class Issue76RoundTripTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             payload = root / "input.bin"
-            payload.write_bytes(b"AAAA")
+            prefix = b"\r\n\x1a\x00" + b"x" * (1024 * 1024)
+            payload.write_bytes(prefix + b"AAAA")
             metadata = payload.stat()
             before = verifier._stat_tree_digest(root)
-            time.sleep(0.01)
 
-            payload.write_bytes(b"BBBB")
-            os.utime(
-                payload,
-                ns=(metadata.st_atime_ns, metadata.st_mtime_ns),
-            )
+            payload.write_bytes(prefix + b"BBBB")
+            os.utime(payload, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+            current = payload.stat()
+            self.assertEqual(current.st_size, metadata.st_size)
+            self.assertEqual(current.st_mtime_ns, metadata.st_mtime_ns)
             after = verifier._stat_tree_digest(root)
 
         self.assertNotEqual(before, after)
+
+    def test_input_state_digest_is_stable_for_unchanged_files(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = root / "input.bin"
+            payload.write_bytes(b"\x00\x1a\r\n")
+            before = verifier._stat_tree_digest(root)
+            self.assertEqual(verifier._stat_tree_digest(root), before)
+            # Vary only the bytes read, keeping even POSIX ctime unchanged.
+            with mock.patch.object(os, "read", side_effect=[b"\x00\x1a\rX", b""]):
+                self.assertNotEqual(verifier._stat_tree_digest(root), before)
+            self.assertEqual(payload.read_bytes(), b"\x00\x1a\r\n")
+
+    def test_input_state_digest_rejects_a_replaced_file_before_reading(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "input"
+            root.mkdir()
+            payload = root / "file.bin"
+            payload.write_bytes(b"first")
+            other = root.parent / "other.bin"
+            other.write_bytes(b"other")
+            metadata = payload.stat()
+            os.utime(other, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+            original_open = os.open
+
+            def replace_before_open(path, flags):
+                other.replace(payload)
+                return original_open(path, flags)
+
+            with mock.patch.object(os, "open", side_effect=replace_before_open), mock.patch.object(
+                os, "read", side_effect=AssertionError("replacement must not be read")
+            ):
+                with self.assertRaisesRegex(verifier.SourceError, "changed"):
+                    verifier._stat_tree_digest(root)
+            self.assertEqual(payload.read_bytes(), b"other")
+
+    def test_input_state_digest_rejects_incomplete_reads(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "input.bin").write_bytes(b"payload")
+            with mock.patch.object(os, "read", side_effect=[b"pay", b""]):
+                with self.assertRaisesRegex(verifier.SourceError, "changed"):
+                    verifier._stat_tree_digest(root)
 
     @unittest.skipUnless(os.name == "posix", "the IBCMD isolation wrapper is POSIX-only")
     def test_ibcmd_builds_use_private_data_then_full_dump_restores_trusted_platform(self):
