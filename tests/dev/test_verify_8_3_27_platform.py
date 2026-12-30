@@ -2536,6 +2536,41 @@ class CommandRunnerTests(unittest.TestCase):
             self.assertEqual(error.exception.ibcmd_sha256, sha256(fake.read_bytes()))
 
 
+class RegularFileIdentityTests(unittest.TestCase):
+    def test_inventory_and_capture_accept_unchanged_executables(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("sample.bin", "sample.exe", "upper.EXE", "tool.com", "run.bat", "run.cmd"):
+                path = root / name
+                path.write_bytes(b"plain")
+                before = path.lstat()
+                with self.subTest(name=name, operation="inventory"):
+                    entry = verifier._platform_file_entry(root, path, before)
+                    self.assertEqual(entry["size"], 5)
+                    self.assertEqual(entry["sha256"], sha256(b"plain"))
+                with self.subTest(name=name, operation="capture"):
+                    self.assertEqual(verifier._read_regular_payload(path, before, "sample"), b"plain")
+
+    def test_executable_suffix_does_not_hide_a_mode_change(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "sample.exe"
+            path.write_bytes(b"plain")
+            before = path.lstat()
+            mode = stat.S_IMODE(before.st_mode)
+            try:
+                path.chmod(stat.S_IREAD if os.name == "nt" else mode ^ stat.S_IXUSR)
+                self.assertNotEqual(path.lstat().st_mode, before.st_mode)
+                with self.assertRaisesRegex(verifier.SourceError, "changed before hashing"):
+                    verifier._platform_file_entry(root, path, before)
+                with self.assertRaisesRegex(verifier.SourceError, "changed before capture"):
+                    verifier._read_regular_payload(path, before, "sample")
+            finally:
+                path.chmod(mode)
+
+
 class PlatformInstallInventoryTests(unittest.TestCase):
     def fake_install(self, root: Path):
         verifier = load_verifier()

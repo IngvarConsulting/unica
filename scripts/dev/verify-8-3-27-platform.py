@@ -502,6 +502,18 @@ def compare_dcs_retention(source_snapshot: dict, export_snapshot: dict) -> dict:
     return {"preserved": all(case["preserved"] for case in cases), "files": cases}
 
 
+def _path_mode_for_descriptor(path: Path, path_mode: int, descriptor_mode: int) -> int:
+    # On Windows lstat infers execute bits from the name, which fstat cannot see.
+    if (
+        os.name == "nt"
+        and path.name.lower().endswith((".exe", ".com", ".bat", ".cmd"))
+        and (path_mode & 0o111) == 0o111
+        and not (descriptor_mode & 0o111)
+    ):
+        return path_mode & ~0o111
+    return path_mode
+
+
 def _read_regular_payload(path: Path, metadata, label: str) -> bytes:
     """Read one immutable regular file without following a replaced symlink."""
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
@@ -514,7 +526,7 @@ def _read_regular_payload(path: Path, metadata, label: str) -> bytes:
         expected_identity = (
             metadata.st_dev,
             metadata.st_ino,
-            metadata.st_mode,
+            _path_mode_for_descriptor(path, metadata.st_mode, opened.st_mode),
             metadata.st_nlink,
             metadata.st_size,
             metadata.st_mtime_ns,
@@ -1283,7 +1295,7 @@ def _platform_file_entry(root: Path, path: Path, metadata) -> dict:
         expected_identity = (
             metadata.st_dev,
             metadata.st_ino,
-            metadata.st_mode,
+            _path_mode_for_descriptor(path, metadata.st_mode, opened.st_mode),
             metadata.st_nlink,
             metadata.st_size,
             metadata.st_mtime_ns,
