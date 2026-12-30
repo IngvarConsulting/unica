@@ -152,7 +152,8 @@ class InventoryBaselineTests(unittest.TestCase):
              self.assertRaises(baseline.NotFound):
             baseline.gh("api", "repos/owner/unica/pulls/1")
         for stderr in ("gh: Bad Gateway (HTTP 502)", "gh: Resource not accessible by integration (HTTP 403)"):
-            with self.subTest(stderr=stderr), patch.object(baseline.subprocess, "run", return_value=failed(stderr)):
+            with self.subTest(stderr=stderr), patch.object(baseline.github_api.time, "sleep"), \
+                    patch.object(baseline.subprocess, "run", return_value=failed(stderr)):
                 with self.assertRaises(RuntimeError) as raised:
                     baseline.gh("api", "repos/owner/unica/pulls/1")
                 self.assertNotIsInstance(raised.exception, baseline.NotFound)

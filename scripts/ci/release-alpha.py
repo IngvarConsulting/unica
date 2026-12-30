@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import github_api  # noqa: E402
 import tag_push  # noqa: E402
 
 ALPHA = re.compile(r"\Av(?P<core>\d+\.\d+\.\d+)-alpha\.(?P<number>0|[1-9]\d*)\Z")
@@ -58,10 +59,12 @@ def run(command: list[str], *, cwd: Path | None = None, env: dict[str, str] | No
 def gh_api(path: str, *, method: str = "GET") -> object:
     """Один запрос к GitHub; ответ со списком собирается со всех страниц."""
 
-    command = ["gh", "api", "--method", method, path]
+    command = ["api", "--method", method, path]
     if method == "GET":
-        command.append("--paginate")
-    completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", check=False)
+        completed = github_api.read([*command, "--paginate"])
+    else:
+        # Запись не повторяется: сбой ответа не значит, что она не выполнена.
+        completed = subprocess.run(["gh", *command], capture_output=True, text=True, encoding="utf-8", check=False)
     if completed.returncode != 0:
         detail = f"{completed.stdout} {completed.stderr}".strip()
         if "Repository rule violations" in detail:
