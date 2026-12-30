@@ -1867,4 +1867,5 @@ class VerifierContractTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
     unittest.main()
