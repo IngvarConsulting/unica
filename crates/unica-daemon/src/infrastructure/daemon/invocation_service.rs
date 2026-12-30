@@ -684,6 +684,12 @@ impl ActorBoundExecution {
         self.invocation.relation_sources.as_deref()
     }
 
+    pub(in crate::infrastructure::daemon) fn project_source_set_names(
+        &self,
+    ) -> impl Iterator<Item = &str> {
+        self.invocation.parent_source_selection.source_set_names()
+    }
+
     pub(in crate::infrastructure::daemon) fn source_is_declared(&self, name: &str) -> bool {
         self.invocation
             .declared_source_names

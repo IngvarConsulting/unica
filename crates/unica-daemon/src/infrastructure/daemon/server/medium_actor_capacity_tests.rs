@@ -3247,7 +3247,8 @@ fn every_route_refuses_a_missing_engine_with_one_typed_refusal() {
         return;
     }
 
-    let root = tempfile::tempdir().unwrap();
+    let parent = unica_workspace::paths::normalize_path_identity(&std::env::temp_dir()).unwrap();
+    let root = tempfile::tempdir_in(parent).unwrap();
     let workspace = root.path().join("workspace");
     let plugin = root.path().join("plugin");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3528,9 +3529,11 @@ fn main() {
     }
     if args.iter().any(|argument| argument == "push") {
         assert!(args.iter().any(|argument| argument == "--dry-run"));
+        assert!(args.iter().any(|argument| argument == "--source-history-stdio"));
         assert!(args.iter().any(|argument| argument == "main"));
         std::fs::write(marker.join("push"), "v8-runner push preview invoked").unwrap();
-        println!("{}", r#"{"ok":true,"command":"push","data":{"ok":true,"provider_dispatched":false,"steps":[{"source_set":"main","mode":"full","ok":true,"applied":false}]}}"#);
+        let result = r#"{"ok":true,"command":"push","data":{"ok":true,"provider_dispatched":false,"steps":[{"source_set":"main","mode":"full","ok":true,"applied":false}]}}"#;
+        println!(r#"{{"version":2,"phase":"terminal","analyses":[],"result":{result}}}"#);
         return;
     }
     if args.iter().any(|argument| argument == "extensions") {
@@ -3795,8 +3798,15 @@ fn main() {
             .execute(CancellationToken::new())
             .unwrap();
         assert!(push.ok, "{push:?}");
-        assert_eq!(push.data.as_ref().unwrap()["op"], "push");
-        assert_eq!(push.data.as_ref().unwrap()["dryRun"], true);
+        let data = push.data.as_ref().unwrap();
+        assert_eq!(data["op"], "push");
+        assert_eq!(data["dryRun"], true);
+        assert_eq!(data["providerDispatched"], false);
+        assert!(push.changed.is_empty());
+        assert_eq!(
+            data["plan"]["steps"],
+            serde_json::json!([{"sourceSet": "main", "mode": "full"}])
+        );
         assert_eq!(
             std::fs::read_to_string(root.join("push")).unwrap(),
             "v8-runner push preview invoked"
@@ -3903,7 +3913,8 @@ fn main() {
         );
         return;
     };
-    let root = tempfile::tempdir().unwrap();
+    let parent = unica_workspace::paths::normalize_path_identity(&std::env::temp_dir()).unwrap();
+    let root = tempfile::tempdir_in(parent).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -14387,6 +14398,7 @@ fn v5_run_dictionary_returns_directly_before_workspace_actor_admission() {
         "fetch",
         "fetch.accept",
         "test.yaxunit",
+        "extensions.create",
     ] {
         assert!(
             expected.remove(conditional).is_some(),

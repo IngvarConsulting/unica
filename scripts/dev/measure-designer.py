@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from contextlib import contextmanager
 
 FIXTURE = (Path(__file__).resolve().parents[2] / "tests/fixtures/formats"
@@ -113,6 +114,7 @@ class Designer:
         self.process = process
         self.project = project
         self.seq = 0
+        self.requests = Counter()
         self.inbox = queue.Queue()
         threading.Thread(target=self.read, daemon=True).start()
         self.request("initialize", {
@@ -152,7 +154,17 @@ class Designer:
                 require("result" in reply, "MCP request failed")
                 return reply["result"]
 
+    def take_requests(self):
+        observed = dict(self.requests)
+        self.requests.clear()
+        return observed
+
     def call(self, tool, args):
+        label = tool
+        if tool == "run":
+            phase = "preview" if args["dryRun"] else "execute"
+            label = f"{args['op']}.{phase}"
+        self.requests["mcp." + label] += 1
         response = self.request("tools/call", {"name": "unica." + tool, "arguments": args})
         value = response.get("structuredContent") or json.loads(response["content"][0]["text"])
         require(value.get("ok") is True, f"{tool} refused")
@@ -189,7 +201,8 @@ def identity(data, attached):
     matches = [a for a in data["agents"] if a.get("this_project") is True]
     require(len(matches) == 1, "expected one project agent")
     a = matches[0]
-    require(a.get("attached") is attached and a.get("connected") is False
+    require(type(a.get("attached")) is bool and (attached is None or a["attached"] is attached)
+            and a.get("connected") is False
             and a.get("closing") is False and not a.get("busy"), "unexpected agent state")
     require(len(a.get("holders", [])) == 1, "expected one daemon holder")
     holder = a["holders"][0]
@@ -205,7 +218,9 @@ def status(runner, project, env, attached):
         cwd=project, env=env, capture_output=True, timeout=20, check=True)
     value = json.loads(result.stdout)
     require(value.get("ok"), "agent status failed")
-    return identity(value["data"], attached)
+    data = value["data"]
+    key = identity(data, attached)
+    return key, next(a["attached"] for a in data["agents"] if a.get("this_project") is True)
 
 
 def partial(data):
@@ -288,17 +303,17 @@ def cycle(host, work, read_status, index):
     launched = host.run("launch", args)
     returned = CLOCK()
     with thin_client(launched["pid"]):
-        read_status(False)
+        attached = read_status(None)
         checked = CLOCK()
         require(not enter.exists() and not answer.exists(), "client entered before status check")
         entered = observe(enter, marker, start + LIMIT)
         ready = observe(answer, marker, start + LIMIT)
     exited = CLOCK()
-    read_status(False)
+    read_status(attached)
     edit(work, f"F5{2 * index + 1:06d}")
     next_preview, next_push = update(host)
     read_status(True)
-    return dict(index=index, preview=preview, push=push,
+    return dict(index=index, attached=attached, preview=preview, push=push,
                 launch=ms(start, returned), status=ms(returned, checked),
                 enter=ms(start, entered), tail=ms(returned, ready), ready=ms(start, ready),
                 exit=ms(ready, exited), next_preview=next_preview, next_push=next_push,
@@ -333,26 +348,37 @@ def measure(plugin, work, platform, blocks):
         print("Creating synthetic database", file=sys.stderr, flush=True)
         host.run("infobase.create", {}, dry=True)
         host.run("infobase.create", {})
+        preparation = {"create": host.take_requests()}
+
+        def observe_agent(attached):
+            host.requests["runner.agent.status"] += 1
+            return status(runner, project, env, attached)
+
         edit(work, "F5000001")
-        update(host, warm=True)
+        preview, push = update(host, warm=True)
+        preparation["firstUpdate"] = dict(preview=preview, push=push, requests=host.take_requests())
         # The first retained command schedules the daemon's hold asynchronously.
         edit(work, "F5000002")
-        update(host)
-        original = status(runner, project, env, True)
+        preview, push = update(host)
+        original, _ = observe_agent(True)
+        preparation["retainedUpdate"] = dict(preview=preview, push=push, requests=host.take_requests())
 
         def read_status(attached):
-            require(status(runner, project, env, attached) == original,
-                    "agent, keeper or holder changed")
+            current, actual = observe_agent(attached)
+            require(current == original, "agent, keeper or holder changed")
+            return actual
 
         with (work / "cycles.jsonl").open("x", encoding="utf8") as stream:
             for index in range(2, 3 + 2 * blocks):
                 row = cycle(host, work, read_status, index)
+                row["requests"] = host.take_requests()
                 row["warmup"] = index == 2
                 rows.append(row)
                 print(json.dumps(row), file=stream, flush=True)
                 print(index, row["ready"], row["next_push"], file=sys.stderr, flush=True)
     return dict(platform=platform, sha256=hashes, cycles=blocks * 2,
-                warmups=1, milliseconds=summary(rows))
+                warmups=1, milliseconds=summary(rows), preparation=preparation,
+                unobserved=["runnerPushProcesses", "sourceFileReads"])
 
 
 def main():

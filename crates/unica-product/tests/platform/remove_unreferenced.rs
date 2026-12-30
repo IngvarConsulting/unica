@@ -18,7 +18,11 @@ const ROOTS: &[(&str, &str)] = &[
 ];
 
 fn create(mcp: &mut McpProcess, kind: &str, id: u64) {
-    let mut values = json!({"name":NAME});
+    create_named(mcp, kind, NAME, id);
+}
+
+fn create_named(mcp: &mut McpProcess, kind: &str, name: &str, id: u64) {
+    let mut values = json!({"name":name});
     let op = if kind == "Subsystem" {
         "subsystem.create"
     } else {
@@ -218,6 +222,10 @@ fn root_subsystem_requires_verified_empty_content_and_children() {
 }
 
 fn git(root: &Path, args: &[&str]) {
+    git_output(root, args);
+}
+
+fn git_output(root: &Path, args: &[&str]) -> Vec<u8> {
     let output = std::process::Command::new("git")
         .current_dir(root)
         .env_remove("GIT_DIR")
@@ -231,6 +239,73 @@ fn git(root: &Path, args: &[&str]) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    output.stdout
+}
+
+/// rule: INV.SOURCE.STAGED-REFERENCE-SNAPSHOT
+#[test]
+fn git_catalog_removal_after_creation_checks_the_new_catalog() {
+    check_catalog_removal(NAME, "Existing", "object is missing from the Git index");
+}
+
+/// rule: INV.SOURCE.STAGED-REFERENCE-SNAPSHOT
+#[test]
+fn git_catalog_removal_after_creation_checks_the_existing_catalog() {
+    check_catalog_removal("Existing", NAME, "configuration differs from the Git index");
+}
+
+fn check_catalog_removal(target: &str, neighbor: &str, reason: &str) {
+    let root = fixture();
+    let source = root.path().join("src");
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+    create_named(&mut mcp, "Catalog", "Existing", 2);
+    git(root.path(), &["init", "--quiet"]);
+    git(root.path(), &["add", "--", "src"]);
+    let index = || git_output(root.path(), &["ls-files", "--stage"]);
+    let initial = index();
+    create(&mut mcp, "Catalog", 4);
+    let at = format!("main:Catalog.{target}");
+    let view = mcp.completed_tool_call(call_tool(6, "unica.view", json!({"at":at})));
+    assert_eq!(view["data"]["at"], at, "{view:#}");
+    let at = view["data"]["at"].as_str().unwrap();
+    let can = mcp.completed_tool_call(call_tool(
+        7,
+        "unica.view",
+        json!({"at":format!("{at}.Can.object.remove")}),
+    ));
+    assert_eq!(can["data"]["props"]["op"], "object.remove", "{can:#}");
+    let before = snapshot(&source);
+    let blocked = mcp.completed_tool_call(call_tool(8, "unica.apply", request(at)));
+    assert_eq!(blocked["ok"], false, "{blocked:#}");
+    assert_refused(&blocked, "invalid_state", "git add");
+    assert!(
+        blocked["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(reason),
+        "{blocked:#}"
+    );
+    assert_eq!(snapshot(&source), before);
+    assert_eq!(index(), initial);
+
+    git(root.path(), &["add", "--", "src"]);
+    let staged = index();
+    assert_ne!(staged, initial);
+    let plan = mcp.completed_tool_call(call_tool(9, "unica.apply", request(at)));
+    let result = execute(&mut mcp, 10, &plan);
+    assert_eq!(result["data"]["mode"], "published", "{result:#}");
+    let missing = mcp.completed_tool_call(call_tool(11, "unica.view", json!({"at":at})));
+    assert_eq!(
+        missing["diagnostics"][0]["code"], "not_found",
+        "{missing:#}"
+    );
+    let other = format!("main:Catalog.{neighbor}");
+    let kept = mcp.completed_tool_call(call_tool(12, "unica.view", json!({"at":other})));
+    assert_eq!(kept["data"]["at"], other, "{kept:#}");
+    let path = PathBuf::from(format!("Catalogs/{neighbor}.xml"));
+    assert_eq!(snapshot(&source)[&path], before[&path]);
+    assert_eq!(index(), staged);
 }
 
 /// rule: INV.SOURCE.STAGED-REFERENCE-SNAPSHOT
