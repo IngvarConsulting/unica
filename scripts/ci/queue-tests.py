@@ -36,9 +36,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from typing import Callable
 
@@ -60,6 +62,11 @@ ACCEPTANCE = re.compile(
 # Крейт, который собирает путь к данным из частей, читает любой их каталог.
 ASSEMBLED_FIXTURES = '"tests/fixtures"'
 MEMORY_TEMP_ROOT = Path("/dev/shm")
+MEMORY_TEMP_PREFIX = "unica-queue-"
+# Каталог создан, но ещё не заперт: соседний прогон не должен принять его за брошенный.
+MEMORY_TEMP_GRACE_SECONDS = 60
+# Дескрипторы запертых каталогов: блокировку держит жизнь процесса, поэтому их не закрывают.
+_HELD: list[int] = []
 # Свободного места в памяти не меньше: пик временных каталогов пяти самых
 # тяжёлых крейтов (unica-product, unica-coder, unica-workspace,
 # unica-project-health, unica-metadata-integration-tests) в четыре потока —
@@ -186,6 +193,47 @@ def needs_acceptance(paths: list[str], directories: dict[str, str], dependents: 
     return any(ACCEPTANCE.match(path) or crate_of(path, directories) in product for path in paths)
 
 
+def hold(directory: Path) -> bool:
+    """Запереть каталог до конца процесса; `False`, если его держит живой прогон.
+
+    Блокировку снимает ядро при любой смерти владельца, и при SIGKILL тоже.
+    """
+    import fcntl  # только POSIX: вызывается на Linux
+
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(descriptor)
+        return False
+    _HELD.append(descriptor)
+    return True
+
+
+def sweep_memory_temp(root: Path, now: float | None = None) -> list[Path]:
+    """Убрать каталоги прогонов, которых уже нет.
+
+    Запись, снятую с очереди, раннер убивает, и `finally` не исполняется. На постоянном
+    раннере каталог остался бы в памяти ВМ до перезагрузки, а накопившись, вытеснил бы
+    тесты очереди на диск.
+    """
+    now = time.time() if now is None else now
+    swept = []
+    for directory in sorted(root.glob(f"{MEMORY_TEMP_PREFIX}*")):
+        try:
+            status = directory.lstat()
+            if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid():
+                continue
+            if now - status.st_mtime < MEMORY_TEMP_GRACE_SECONDS or not hold(directory):
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(directory, ignore_errors=True)
+        os.close(_HELD.pop())
+        swept.append(directory)
+    return swept
+
+
 def memory_temp(root: Path = MEMORY_TEMP_ROOT, min_free: int = MEMORY_TEMP_MIN_FREE_BYTES,
                 platform: str = sys.platform) -> tuple[Path | None, str]:
     """Каталог для `TMPDIR` тестов очереди в памяти и почему он выбран или нет."""
@@ -193,6 +241,8 @@ def memory_temp(root: Path = MEMORY_TEMP_ROOT, min_free: int = MEMORY_TEMP_MIN_F
         return None, "не Linux"
     if not root.is_dir():
         return None, f"нет {root}"
+    for abandoned in sweep_memory_temp(root):
+        print(f"убран каталог прерванного прогона: {abandoned}", flush=True)
     try:
         status = os.statvfs(root)
     except OSError as error:
@@ -201,7 +251,8 @@ def memory_temp(root: Path = MEMORY_TEMP_ROOT, min_free: int = MEMORY_TEMP_MIN_F
     if free < min_free:
         return None, f"в {root} свободно {free >> 20} МиБ, нужно {min_free >> 20}"
     try:
-        directory = Path(tempfile.mkdtemp(prefix="unica-queue-", dir=root))
+        directory = Path(tempfile.mkdtemp(prefix=MEMORY_TEMP_PREFIX, dir=root))
+        hold(directory)
     except OSError as error:
         return None, f"в {root} нельзя создать каталог: {error}"
     # Тесты исполняют заглушки из временного каталога: том с `noexec` не годится.
