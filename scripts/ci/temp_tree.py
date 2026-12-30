@@ -67,8 +67,14 @@ def stop_holders(path: Path | str) -> list[int]:
     return stopped
 
 
-def _writable_and_retry(function, path, _error) -> None:
-    """Windows не удаляет файл только для чтения (`.git`, бинарь движка): снять атрибут и повторить."""
+def _writable_and_retry(function, path, error) -> None:
+    """Windows не удаляет файл только для чтения (`.git`, бинарь движка): снять атрибут и повторить.
+
+    На других системах это не помогает: `S_IWRITE` закрывает папку для чтения,
+    и её уже не обойти. Там удаление повторяет `remove_tree`.
+    """
+    if os.name != "nt":
+        raise error
     os.chmod(path, stat.S_IWRITE)
     function(path)
 
@@ -81,9 +87,10 @@ def remove_tree(path: Path | str, timeout: float = 30.0) -> None:
         try:
             shutil.rmtree(path, onexc=_writable_and_retry)
             return
-        except FileNotFoundError:
-            return
         except OSError as error:
+            # Уйти мог и файл внутри: его удалил сам держатель, а каталог ещё на месте.
+            if isinstance(error, FileNotFoundError) and not os.path.lexists(path):
+                return
             if time.monotonic() >= deadline:
                 raise OSError(f"временный каталог {path} не удалён за {timeout:g} с: {error}") from error
             time.sleep(0.25)

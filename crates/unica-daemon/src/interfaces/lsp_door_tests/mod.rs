@@ -1059,6 +1059,39 @@ fn a_timed_out_lsp_request_returns_the_terminal_deadline_code() {
     );
 }
 
+/// rule: INV.LSP.ERROR-CODES
+#[test]
+fn typing_cancels_pending_completion_and_allows_the_next_request() {
+    let host = Arc::new(HeldHost {
+        hold_completion: true,
+        ..Default::default()
+    });
+    let daemon = LiveV5Daemon::start_with_lsp_host(
+        canonical_v13_service(),
+        Arc::clone(&host) as Arc<dyn LspHost>,
+    );
+    let mut editor = Editor::start(&daemon);
+    editor.initialize();
+    let uri = "file:///work/a.bsl";
+    editor.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"languageId":"bsl","version":1,"text":"С"}}),
+    );
+    let params = |character: u32| json!({"textDocument":{"uri":uri},"position":{"line":0,"character":character}});
+    let pending = editor.send_request("textDocument/completion", params(1));
+    wait_until(|| host.started.load(Ordering::Acquire) == 1);
+    editor.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":"Су"}]}),
+    );
+    assert_eq!(error_code(&editor.response(&pending)), CONTENT_MODIFIED);
+    wait_until(|| host.saw_cancellation.load(Ordering::Acquire) == 1);
+
+    host.release();
+    let next = editor.request("textDocument/completion", params(2));
+    assert_eq!(next["result"]["items"][0]["label"], "Сумма", "{next}");
+}
+
 /// Устаревший запрос отменяется и его результат не выдаётся.
 #[test]
 fn a_stale_lsp_request_is_cancelled_and_its_answer_withheld() {
@@ -1160,6 +1193,7 @@ fn a_vanished_lsp_client_leaves_the_daemon_and_mcp_serving() {
 /// Служба LSP, чей hover держит исполнителя, пока тест его не отпустит.
 #[derive(Default)]
 struct HeldHost {
+    hold_completion: bool,
     folders: Mutex<Vec<V5LspWorkspaceFolder>>,
     client: Mutex<Option<LspClientChannel>>,
     notified: Mutex<Vec<String>>,
@@ -1172,6 +1206,18 @@ struct HeldHost {
 }
 
 impl HeldHost {
+    fn wait_for_release(&self, context: &LspCallContext) -> bool {
+        self.started.fetch_add(1, Ordering::AcqRel);
+        while !self.released.load(Ordering::Acquire) {
+            if context.is_cancelled() {
+                self.saw_cancellation.fetch_add(1, Ordering::AcqRel);
+                return false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
     fn release(&self) {
         self.released.store(true, Ordering::Release);
     }
@@ -1288,6 +1334,9 @@ impl LspHost for HeldHost {
                 use unica_lsp_contract::protocol::{
                     V5LspCompletionRecommendation, V5LspLocale, V5LspTextEdit,
                 };
+                if self.hold_completion && !self.wait_for_release(context) {
+                    return V5LspOutcome::Cancelled {};
+                }
                 let mut items = vec![V5LspCompletionItem {
                     filter_text: None,
                     label: "Сумма".into(),
@@ -1408,13 +1457,8 @@ impl LspHost for HeldHost {
             }
             V5LspCall::Hover { .. } => {}
         }
-        self.started.fetch_add(1, Ordering::AcqRel);
-        while !self.released.load(Ordering::Acquire) {
-            if context.is_cancelled() {
-                self.saw_cancellation.fetch_add(1, Ordering::AcqRel);
-                return V5LspOutcome::Cancelled {};
-            }
-            thread::sleep(Duration::from_millis(1));
+        if !self.wait_for_release(context) {
+            return V5LspOutcome::Cancelled {};
         }
         // A hover that costs processor time, as analysis does.
         let spin = Duration::from_millis(self.spin_ms.load(Ordering::Acquire));

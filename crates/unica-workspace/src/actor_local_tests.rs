@@ -1334,3 +1334,430 @@ fn a_panicking_runtime_writer_releases_the_lane_without_poisoning_the_actor() {
     drop(actor);
     let _ = std::fs::remove_dir_all(root);
 }
+
+// U36–38, U44, U47. File notifications and publication use a different
+// lock from the write lane held by push.
+#[test]
+fn project_history_keeps_one_cut_and_replays_only_changed_paths() {
+    let fixture = actor_fixture("project-history", &["A", "B"]);
+    let root = &fixture.roots[0];
+    let other = &fixture.roots[1];
+    let local = root.join("Local");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(root.join(".gitignore"), "Local/").unwrap();
+    let old = local.join("Module.bsl");
+    std::fs::write(&old, b"").unwrap();
+    let model = fixture.actor.project_history();
+    model.initialize();
+    let _lane = fixture.actor.hold_mutation_lane_for_test();
+    let before = model.capture();
+    let a = before.tree("A").unwrap();
+    assert_eq!(
+        a.hash("Local/Module.bsl").unwrap(),
+        "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    );
+    assert!(a.hash(".gitignore").is_none());
+    let target = other.join("Moved.bsl");
+    std::fs::rename(&old, &target).unwrap();
+    model.changed(&[old.clone(), target.clone()]);
+    let moved = model.capture();
+    assert!(before.tree("B").unwrap().hash("Moved.bsl").is_none());
+    assert!(moved.tree("A").unwrap().hash("Local/Module.bsl").is_none());
+    assert!(moved.tree("B").unwrap().hash("Moved.bsl").is_some());
+    assert_eq!(
+        moved
+            .tree("A")
+            .unwrap()
+            .changes_since(&a.position)
+            .unwrap()
+            .next(),
+        Some(("Local/Module.bsl", None))
+    );
+    std::fs::write(&target, b"one").unwrap();
+    model.changed(std::slice::from_ref(&target));
+    std::fs::write(&target, b"two").unwrap();
+    model.changed(std::slice::from_ref(&target));
+    let saved = model.capture();
+    assert_eq!(
+        saved.tree("B").unwrap().hash("Moved.bsl").unwrap(),
+        "64c5e5885a4b06010b3a0c20edb7900dd0311025"
+    );
+    assert_eq!(
+        saved.tree("B").unwrap().position,
+        model.capture().tree("B").unwrap().position
+    );
+    model.lost();
+    assert!(model.capture().tree("A").is_none());
+    model.initialize();
+    assert_ne!(
+        a.position.epoch,
+        model.capture().tree("A").unwrap().position.epoch
+    );
+}
+
+// U40–41: count actual I/O under retained handles, not just the delta length.
+#[test]
+fn project_history_does_not_reopen_siblings_for_a_save_or_an_expired_cursor() {
+    use crate::platform::filesystem::retained_read_probe::{RetainedRead, RetainedReadProbe};
+    for size in [3, 96] {
+        let fixture = actor_fixture("history-io", &["A"]);
+        let root = &fixture.roots[0];
+        let nested = root.join("Subsystem");
+        std::fs::create_dir_all(&nested).unwrap();
+        for n in 0..size {
+            std::fs::write(nested.join(format!("{n}.xml")), b"one").unwrap();
+        }
+        let history = fixture.actor.project_history();
+        let probe = RetainedReadProbe::watch(root);
+        history.initialize();
+        let initial = history.capture();
+        let first = initial.tree("A").unwrap();
+        let entries = probe.take();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| matches!(e, RetainedRead::Opened(_)))
+                .count(),
+            size
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| matches!(e, RetainedRead::Listed(_)))
+                .count(),
+            2
+        );
+        for _ in 0..3 {
+            let same = history.capture();
+            assert!(same
+                .tree("A")
+                .unwrap()
+                .changes_since(&first.position)
+                .unwrap()
+                .next()
+                .is_none());
+        }
+        assert!(probe.take().is_empty());
+        let path = nested.join("1.xml");
+        std::fs::write(&path, b"two").unwrap();
+        // An event which has not arrived cannot be part of the cut.
+        assert_eq!(
+            history.capture().tree("A").unwrap().position,
+            first.position
+        );
+        history.changed(&[path.clone(), path.clone()]);
+        let next = history.capture();
+        let change = next
+            .tree("A")
+            .unwrap()
+            .changes_since(&first.position)
+            .unwrap();
+        assert_eq!(change.count(), 1);
+        assert_eq!(
+            probe.take(),
+            [RetainedRead::Opened("Subsystem/1.xml".into())]
+        );
+        let mut expired = first.position.clone();
+        expired.number = 0;
+        assert!(next.tree("A").unwrap().changes_since(&expired).is_none());
+        assert_eq!(next.tree("A").unwrap().entries().count(), size);
+        assert!(probe.take().is_empty());
+        history.changed(std::slice::from_ref(&nested));
+        history.initialize();
+        assert_eq!(
+            probe
+                .take()
+                .iter()
+                .filter(|e| matches!(e, RetainedRead::Listed(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            history.capture().tree("A").unwrap().position,
+            next.tree("A").unwrap().position
+        );
+    }
+}
+
+#[test]
+fn project_history_handles_late_atomic_replacement_and_recovers_after_loss() {
+    use crate::platform::filesystem::retained_read_probe::{RetainedRead, RetainedReadProbe};
+    let fixture = actor_fixture("history-replace", &["A", "B"]);
+    let root = &fixture.roots[0];
+    let path = root.join("Module.bsl");
+    std::fs::write(&path, b"one").unwrap();
+    let history = fixture.actor.project_history();
+    history.initialize();
+    let before = history.capture();
+    let first = before.tree("A").unwrap();
+    let probe = RetainedReadProbe::watch(root);
+    let temp = root.join("Saved.bsl");
+    std::fs::write(&temp, b"two").unwrap();
+    std::fs::rename(&temp, &path).unwrap();
+    // No watcher here. Delivery is controlled independently of the disk.
+    assert_eq!(
+        history.capture().tree("A").unwrap().position,
+        first.position
+    );
+    assert!(probe.take().is_empty());
+    history.changed(&[temp, path.clone()]);
+    let after = history.capture();
+    let next = after.tree("A").unwrap();
+    assert_ne!(first.hash("Module.bsl"), next.hash("Module.bsl"));
+    assert_eq!(next.changes_since(&first.position).unwrap().count(), 1);
+    assert_eq!(probe.take(), [RetainedRead::Opened("Module.bsl".into())]);
+    std::fs::write(&path, b"one").unwrap();
+    assert_eq!(history.capture().tree("A").unwrap().position, next.position);
+    history.lost();
+    let lost = history.capture();
+    assert!(lost.tree("A").is_none() && lost.tree("B").is_none());
+    history.initialize();
+    let restored = history.capture();
+    assert_eq!(
+        restored.tree("A").unwrap().hash("Module.bsl"),
+        first.hash("Module.bsl")
+    );
+    for name in ["A", "B"] {
+        assert_ne!(
+            restored.tree(name).unwrap().position.epoch,
+            after.tree(name).unwrap().position.epoch
+        );
+    }
+}
+
+#[test]
+fn project_history_rejects_foreign_roots_and_excludes_service_files() {
+    let fixture = actor_fixture("history-scope", &["src"]);
+    let root = &fixture.roots[0];
+    for file in [
+        "Local/.gitignore",
+        "Local/.gitattributes",
+        ".git",
+        "ConfigDumpInfo.xml",
+        "Local/ConfigDumpInfo.xml.candidate-123",
+        "Local/.v8-runner-dump-start-1",
+        "tmp/Module.bsl",
+        "Local/Ext/Module.bsl",
+        "custom/Output.xml",
+    ] {
+        std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        std::fs::write(root.join(file), b"one").unwrap();
+    }
+    let model = fixture.actor.project_history();
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    model.start("profile".into(), tx, vec![root.join("custom")]);
+    model.initialize();
+    let cut = model.capture();
+    assert_eq!(
+        cut.tree("src")
+            .unwrap()
+            .entries()
+            .map(|(k, _)| k)
+            .collect::<Vec<_>>(),
+        ["Local/Ext/Module.bsl"]
+    );
+    assert!(cut.resolve("src", "C:/foreign", "Push").is_err());
+    assert!(cut.resolve("different", "C:/foreign", "Push").is_err());
+}
+
+#[test]
+fn project_history_rechecks_a_replaced_root_even_without_a_notification() {
+    let fixture = actor_fixture("history-replaced", &["src"]);
+    let root = &fixture.roots[0];
+    let model = fixture.actor.project_history();
+    model.initialize();
+    assert!(model.capture().tree("src").is_some());
+    std::fs::rename(root, root.with_file_name("displaced")).unwrap();
+    std::fs::create_dir_all(root).unwrap();
+    assert!(model.capture().tree("src").is_none());
+    assert!(
+        !model.available(),
+        "stale root can still retain this observer"
+    );
+}
+
+#[test]
+fn project_history_a_half_rename_never_publishes_a_half_move() {
+    let fixture = actor_fixture("history-rename", &["A", "B"]);
+    let old = fixture.roots[0].join("old.bsl");
+    let new = fixture.roots[1].join("new.bsl");
+    std::fs::write(&old, b"one").unwrap();
+    let model = fixture.actor.project_history();
+    model.initialize();
+    let before = model.capture();
+    let count = before.tree("A").unwrap().len();
+    std::fs::rename(&old, &new).unwrap();
+    model.rename_half(&[old], true);
+    model.initialize();
+    let during = model.capture();
+    assert!(during.tree("A").is_none() && during.tree("B").is_none());
+    model.rename_half(&[new], false);
+    model.initialize();
+    let after = model.capture();
+    assert_eq!(after.tree("A").unwrap().len(), count - 1);
+    assert!(after.tree("B").unwrap().hash("new.bsl").is_some());
+    assert!(before.tree("A").unwrap().hash("old.bsl").is_some());
+}
+
+#[test]
+fn project_history_replaces_an_expired_profile_and_a_failed_watcher() {
+    let fixture = actor_fixture("history-rearm", &["src"]);
+    let first = fixture.actor.project_history();
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    first.start("a".into(), tx, vec![]);
+    first.initialize();
+    let next = fixture.actor.project_history_for(Some("b"));
+    assert!(!Arc::ptr_eq(&first, &next));
+    assert!(next.capture().tree("src").is_none());
+    next.observe(|| None);
+    let again = fixture.actor.project_history_for(Some("b"));
+    assert!(!Arc::ptr_eq(&next, &again));
+    again.initialize();
+    assert_ne!(
+        again.capture().tree("src").unwrap().position.epoch,
+        first.capture().tree("src").unwrap().position.epoch
+    );
+    again.stop_observing();
+    assert!(again.capture().tree("src").is_none());
+}
+
+#[test]
+fn project_history_case_only_rename_has_one_spelling() {
+    let fixture = actor_fixture("history-case", &["src"]);
+    let old = fixture.roots[0].join("Old.bsl");
+    let new = fixture.roots[0].join("old.bsl");
+    std::fs::write(&old, b"one").unwrap();
+    let model = fixture.actor.project_history();
+    model.initialize();
+    std::fs::rename(&old, &new).unwrap();
+    model.rename_half(&[old], true);
+    model.rename_half(&[new], false);
+    let cut = model.capture();
+    let tree = cut.tree("src").unwrap();
+    assert!(tree.hash("Old.bsl").is_none());
+    assert!(tree.hash("old.bsl").is_some());
+}
+
+#[test]
+fn project_history_rename_absorbs_old_events_inside_moved_directory() {
+    let fixture = actor_fixture("history-case-dir", &["src"]);
+    let old = fixture.roots[0].join("Old");
+    let new = fixture.roots[0].join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    let model = fixture.actor.project_history();
+    model.initialize();
+    let child = old.join("x.bsl");
+    std::fs::write(&child, b"one").unwrap();
+    model.changed(&[child]);
+    std::fs::rename(&old, &new).unwrap();
+    model.rename_half(&[old], true);
+    model.rename_half(&[new], false);
+    let cut = model.capture();
+    let tree = cut.tree("src").unwrap();
+    assert!(tree.hash("Old/x.bsl").is_none());
+    assert!(tree.hash("old/x.bsl").is_some());
+}
+
+#[test]
+fn project_history_does_not_split_a_move_arriving_while_refreshing() {
+    let f = actor_fixture("mid-refresh", &["A", "B"]);
+    let a = f.roots[0].join("source.bsl");
+    let b = f.roots[1].join("target.bsl");
+    let neighbor = f.roots[0].join("other.bsl");
+    std::fs::write(&a, b"first").unwrap();
+    let h = f.actor.project_history();
+    h.initialize();
+    std::fs::write(&a, b"new").unwrap();
+    std::fs::write(&neighbor, b"other").unwrap();
+    h.changed(&[a.clone(), neighbor]);
+    let during = h.capture_during(|| {
+        std::fs::rename(&a, &b).unwrap();
+        h.rename_half(&[a], true);
+        h.rename_half(&[b], false);
+    });
+    if let Some(cut) = during {
+        assert_ne!(
+            cut.tree("A").unwrap().hash("source.bsl").is_some(),
+            cut.tree("B").unwrap().hash("target.bsl").is_some()
+        );
+    }
+    let after = h.capture();
+    assert!(after.tree("A").unwrap().hash("other.bsl").is_some());
+    assert!(after.tree("A").unwrap().hash("source.bsl").is_none());
+    assert!(after.tree("B").unwrap().hash("target.bsl").is_some());
+}
+
+#[test]
+fn project_history_unready_cut_still_checks_the_admitted_roots() {
+    let f = actor_fixture("cold", &["A"]);
+    let root = f.roots[0].to_string_lossy().replace('\\', "/");
+    let h = f.actor.project_history();
+    let check = |cut: crate::project_history::Cut| {
+        assert!(matches!(cut.resolve("A", &root, "Push"), Ok(None)));
+        assert!(cut.resolve("B", &root, "Push").is_err());
+        assert!(cut.resolve("A", "other", "Push").is_err());
+        assert!(cut.resolve("A", &root, "Build").is_err());
+    };
+    check(h.capture());
+    h.initialize();
+    h.capture_during(|| check(h.capture()));
+    h.lost();
+    check(h.capture());
+}
+
+#[test]
+fn project_history_rebuilds_after_a_failed_scan_on_demand_without_a_new_event() {
+    let f = actor_fixture("failed-scan", &["A"]);
+    let h = f.actor.project_history();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    h.start("profile".into(), tx, vec![]);
+    rx.try_recv().unwrap();
+    h.initialize();
+    assert!(h.capture().tree("A").is_some());
+
+    // An unresolvable relative name makes the incremental scan fail on all hosts.
+    h.changed(&[f.roots[0].join("bad/../Module.bsl")]);
+    rx.try_recv().unwrap();
+    h.initialize();
+    assert!(rx.try_recv().is_err(), "a failure must not spin the worker");
+    assert!(h.capture().tree("A").is_none());
+    rx.try_recv().expect("one request for a background rebuild");
+    h.initialize();
+    assert!(h.capture().tree("A").is_some());
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn project_history_requeues_a_second_event_for_the_same_path_during_refresh() {
+    let f = actor_fixture("same-path-refresh", &["A"]);
+    let path = f.roots[0].join("Module.bsl");
+    let h = f.actor.project_history();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    h.start("profile".into(), tx, vec![]);
+    rx.try_recv().unwrap();
+    h.initialize();
+    let before = h.capture();
+    std::fs::write(&path, b"one").unwrap();
+    h.changed(std::slice::from_ref(&path));
+    rx.try_recv().unwrap();
+    let during = h.capture_during(|| {
+        std::fs::write(&path, b"two").unwrap();
+        h.changed(std::slice::from_ref(&path));
+    });
+    assert!(during.is_none());
+    rx.try_recv().unwrap();
+    let after = h.capture();
+    let mut delta = after
+        .tree("A")
+        .unwrap()
+        .changes_since(&before.tree("A").unwrap().position)
+        .unwrap();
+    assert_eq!(
+        delta.next(),
+        Some((
+            "Module.bsl",
+            Some("64c5e5885a4b06010b3a0c20edb7900dd0311025")
+        ))
+    );
+    assert_eq!(delta.next(), None);
+}

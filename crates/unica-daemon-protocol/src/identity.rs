@@ -770,6 +770,41 @@ fn parse_startup_failure(bytes: &[u8], pid: u32) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// rule: INV.APP.HIDDEN-SERVICES
+    #[test]
+    fn official_predecessors_match_the_published_archive_and_executable_for_each_host() {
+        use crate::retained_archive::official_predecessor_for_test;
+        use unica_artifact_delivery::HostTarget;
+
+        // v0.18.0, unica-runtime-<target>.json: asset.sha256 and the entrypoint's sha256.
+        for (target, archive, executable) in [
+            (
+                HostTarget::LinuxX64,
+                "cdf3340c25fbb87e88d02905469f5d7cb9802c657f5193a1cfb73d4f2a3daf18",
+                "0e7902e5011269ea964be12f3a6494f1a4ca344a6e6e73efe08983bb884606c6",
+            ),
+            (
+                HostTarget::DarwinArm64,
+                "0b5fc4061aac29e41a43defbeb35497da6926049879659ec43bf524c3bcf1a90",
+                "ffc233c8c45d5f61a30f68ece1e8cb487de6191f4953ad9f6c3da91404e9b5ad",
+            ),
+            (
+                HostTarget::WinX64,
+                "699fc87c51b93f0fd3b93b2d7598954152523620f079ea9a09efba87736e4508",
+                "53e7f64e83a5cd71858bf38b26a05a2db6af5c937620d6d5d4c16d26951503fb",
+            ),
+        ] {
+            assert_eq!(
+                official_predecessor_for_test(target, true),
+                Some(CoreIdentity::for_build(&format!("release:{archive}")))
+            );
+            assert_eq!(
+                official_predecessor_for_test(target, false),
+                Some(CoreIdentity::for_build(&format!("executable:{executable}")))
+            );
+        }
+    }
+
     #[test]
     fn startup_failure_record_is_bounded_single_line_and_bound_to_its_pid() {
         let root = tempfile::tempdir().unwrap();

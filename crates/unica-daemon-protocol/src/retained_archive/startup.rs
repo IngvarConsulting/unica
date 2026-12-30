@@ -10,17 +10,17 @@ use unica_artifact_delivery::HostTarget;
 use unica_execution::retained_history::V5ArchiveReadError;
 use unica_workspace::state_fs::{self, HistoryNamespaceFence, StateDirectory, StateFile};
 
-/// The immutable v0.17.0 artifacts from b5c5547f. Only the matching launch
+/// The immutable v0.18.0 artifacts from be83f80a. Only the matching launch
 /// form on the current host can nominate a predecessor for automatic archival.
 fn predecessor(target: HostTarget, packaged: bool) -> Option<CoreIdentity> {
     use HostTarget::*;
     let core = match (target, packaged) {
-        (LinuxX64, true) => "bdd5d9d5cc39208e8ad648364c9303dfdbb52b79e3bc70c99c16234866a7cf18",
-        (LinuxX64, false) => "c6c84d393730bf5c4111231a50fc625b079ffbfdb653497c8511ded0e5de2da8",
-        (DarwinArm64, true) => "5d038e22f2e64283daa3ca5198dbda11b357471a637d16f897a90f851a009b9e",
-        (DarwinArm64, false) => "f3d7f079411679709269c89318a59a5e89940764b0ff30c62b0c6132b0b3bc93",
-        (WinX64, true) => "1c64be9ff32acc14a86f9de0cd8e3bc0a52d3676330ca4ce58cc3ff61b398d4b",
-        (WinX64, false) => "06b129813a97d46dab0bdbda2c083464eee5eaf7208a0f1cb86f447586e3e4d2",
+        (LinuxX64, true) => "d1494f9ef097f3ef48a381390fd7f910d9631e8c712c8cb30a4cfb2925ac48ba",
+        (LinuxX64, false) => "b309f61d5dd5d04ae33492041e7ea02e465b55e3be3c22b31558a2e28d44294e",
+        (DarwinArm64, true) => "86abba2224b27440a8c23df0c3a66747bc5cbb795b0b1a6984e35ba6418d86ef",
+        (DarwinArm64, false) => "2ad1019fdbe6e12c1da8b0eeab00098df6c14f7925329bf069a98f2980cce2fb",
+        (WinX64, true) => "69575df5d85e943bfa70640625e36da3d364eb3e3ae303b7e7ca6c1fe0aad7ca",
+        (WinX64, false) => "9bc4289a49bd9107f367056297d155df15536afedf7e25a015cfc081fff85a46",
     };
     core.parse().ok()
 }
@@ -31,7 +31,7 @@ pub fn official_predecessor_for_test(target: HostTarget, packaged: bool) -> Opti
 }
 
 pub(super) fn official_predecessor(own: &CoreIdentity) -> Option<CoreIdentity> {
-    if env!("CARGO_PKG_VERSION_MAJOR") != "0" || env!("CARGO_PKG_VERSION_MINOR") != "18" {
+    if env!("CARGO_PKG_VERSION_MAJOR") != "0" || env!("CARGO_PKG_VERSION_MINOR") != "19" {
         return None;
     }
     let target = HostTarget::current().ok()?;
