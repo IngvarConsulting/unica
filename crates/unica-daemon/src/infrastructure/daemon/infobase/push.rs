@@ -1338,6 +1338,7 @@ pub(in super::super) mod tests {
     use unica_refusal::Outcome;
 
     struct SequenceRunner {
+        before_reply: Option<fn(&ProcessCommand)>,
         outputs: Mutex<Vec<ProcessOutput>>,
         calls: Mutex<Vec<ProcessCommand>>,
     }
@@ -1345,6 +1346,7 @@ pub(in super::super) mod tests {
     impl SequenceRunner {
         fn new(outputs: Vec<ProcessOutput>) -> Self {
             Self {
+                before_reply: None,
                 outputs: Mutex::new(outputs.into_iter().rev().collect()),
                 calls: Mutex::new(Vec::new()),
             }
@@ -1383,6 +1385,9 @@ pub(in super::super) mod tests {
 
         fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
             self.calls.lock().unwrap().push(command.clone());
+            if let Some(before_reply) = self.before_reply {
+                before_reply(command);
+            }
             Ok(self.outputs.lock().unwrap().pop().expect("runner output"))
         }
     }
@@ -2079,6 +2084,33 @@ source-set:
 
     fn run(root: &Path, prepared: &PreparedSourceImport, runner: &SequenceRunner) -> DomainResult {
         execute_with_resolved_runner(prepared, runner, CancellationToken::new(), &tool(root))
+    }
+
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
+    #[test]
+    fn push_preview_rejects_a_plan_if_the_connection_changed_while_planning() {
+        let root = workspace();
+        let mut runner = SequenceRunner::new(vec![process(
+            envelope(&[("main", full()), ("ext-sales", partial(3))], false),
+            true,
+        )]);
+        runner.before_reply = Some(|command| {
+            assert!(command.args.iter().any(|arg| arg == "--dry-run"));
+            let path = command.cwd.join(CONFIG_NAME);
+            let old = fs::read_to_string(&path).unwrap();
+            fs::write(path, old.replace("File=build/ib", "File=build/db")).unwrap();
+        });
+        let result = run(
+            root.path(),
+            &prepared(root.path(), None, false, true),
+            &runner,
+        );
+        assert_eq!(
+            result.diagnostics[0]["code"], "concurrent_change",
+            "{result:?}"
+        );
+        assert!(result.data.is_none() && result.changed.is_empty());
+        assert_eq!(runner.call_count(), 1);
     }
 
     /// Перед вызовом раннера рабочая копия подготовлена: приватной копии

@@ -285,12 +285,13 @@ fn execute_with_resolved_runner(
         Ok(envelope) => envelope,
         Err(result) => return result,
     };
-    if let Err(mut result) = validate_preview(&preview) {
-        if !prepared.dry_run && refuses_an_existing_file_infobase(&preview, &contents) {
-            result.human_choice = Some(Box::new(recreate_choice(&prepared.call)));
-        }
-        return result;
-    }
+    // Вопрос о пересоздании относится к подключению, которое проверил раннер.
+    // Сначала исключаем ошибку ответа, затем сверяем входы до вопроса.
+    let existing = match validate_preview(&preview) {
+        Ok(()) => None,
+        Err(result) if refuses_an_existing_file_infobase(&preview, &contents) => Some(result),
+        Err(result) => return result,
+    };
     let after = match capture_inputs(prepared) {
         Ok(inputs) => inputs,
         Err(result) => return result,
@@ -300,6 +301,13 @@ fn execute_with_resolved_runner(
             RefusalCode::ConcurrentChange,
             "infobase.create inputs changed during preview; run dryRun: true again",
         );
+    }
+
+    if let Some(mut result) = existing {
+        if !prepared.dry_run {
+            result.human_choice = Some(Box::new(recreate_choice(&prepared.call)));
+        }
+        return result;
     }
 
     if prepared.dry_run {
@@ -805,6 +813,99 @@ mod tests {
             self.calls.lock().unwrap().push(command.clone());
             Ok(self.outputs.lock().unwrap().pop().expect("runner output"))
         }
+    }
+
+    const PROJECT_A: &str = "format: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n";
+    const PROJECT_B: &str = "format: DESIGNER\ninfobase:\n  connection: 'File=build/db'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n";
+
+    struct ChangeDuringPreview<R> {
+        runner: R,
+        path: PathBuf,
+        replacement: Option<&'static str>,
+    }
+
+    impl<R: ProcessRunner> ProcessRunner for ChangeDuringPreview<R> {
+        fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
+            assert!(command.args.iter().any(|arg| arg == "--dry-run"));
+            let reply = self.runner.run(command)?;
+            match self.replacement {
+                Some(text) => fs::write(&self.path, text).unwrap(),
+                None => fs::remove_file(&self.path).unwrap(),
+            }
+            Ok(reply)
+        }
+    }
+
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+    #[test]
+    fn changed_create_inputs_stop_before_writing_or_asking_to_recreate() {
+        let local_a = "infobases:\n  origin:\n    connection: 'File=build/ib'\n";
+        let local_b = "infobases:\n  origin:\n    connection: 'File=build/db'\n";
+        for existing in [false, true] {
+            for (name, local, replacement) in [
+                (CONFIG_NAME, None, Some(PROJECT_B)),
+                (LOCAL_CONFIG_NAME, Some(local_a), Some(local_b)),
+                (LOCAL_CONFIG_NAME, None, Some(local_b)),
+                (LOCAL_CONFIG_NAME, Some(local_a), None),
+            ] {
+                let root = workspace();
+                let root = root.path();
+                fs::write(root.join(CONFIG_NAME), PROJECT_A).unwrap();
+                if let Some(text) = local {
+                    fs::write(root.join(LOCAL_CONFIG_NAME), text).unwrap();
+                }
+                let reply = if existing {
+                    process(captured("infobase-create-receipt-preview.json"), false)
+                } else {
+                    process(envelope(root, "planned", "skipped", false), true)
+                };
+                let runner = ChangeDuringPreview {
+                    runner: SequenceRunner::new(vec![reply]),
+                    path: root.join(name),
+                    replacement,
+                };
+                let mut request = prepared(root, false);
+                request.call = call(false);
+                let result = execute_with_resolved_runner(
+                    &request,
+                    &runner,
+                    CancellationToken::new(),
+                    &tool(root),
+                    super::super::runner::VERSION,
+                );
+                assert_eq!(result.diagnostics[0]["code"], "concurrent_change",
+                    "{name} existing={existing} local={local:?} replacement={replacement:?}: {result:?}");
+                assert!(result.human_choice.is_none());
+                assert!(result.changed.is_empty());
+                assert_eq!(runner.runner.call_count(), 1);
+            }
+        }
+    }
+
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+    #[test]
+    fn invalid_create_preview_is_not_hidden_by_a_changed_project() {
+        let root = workspace();
+        let root = root.path();
+        fs::write(root.join(CONFIG_NAME), PROJECT_A).unwrap();
+        let runner = ChangeDuringPreview {
+            runner: SequenceRunner::new(vec![process(envelope(root, "ok", "skipped", true), true)]),
+            path: root.join(CONFIG_NAME),
+            replacement: Some(PROJECT_B),
+        };
+        let result = execute_with_resolved_runner(
+            &prepared(root, false),
+            &runner,
+            CancellationToken::new(),
+            &tool(root),
+            super::super::runner::VERSION,
+        );
+        assert_eq!(
+            result.diagnostics[0]["code"], "invalid_result",
+            "{result:?}"
+        );
+        assert!(result.human_choice.is_none());
+        assert_eq!(runner.runner.call_count(), 1);
     }
 
     fn process(envelope: Value, success: bool) -> ProcessOutput {
