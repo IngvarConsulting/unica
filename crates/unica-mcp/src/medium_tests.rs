@@ -1066,6 +1066,65 @@ async fn compatibility_wait_zero_and_one_bound_only_the_daemon_wait() {
     compatibility_wait_single_deadline_case().await;
 }
 
+/// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
+#[tokio::test]
+async fn compatibility_wait_leaves_time_to_deliver_working_then_read_the_same_result() {
+    use unica_daemon_protocol::protocol_v5::V5ServerResponse;
+    use unica_execution_contract::invocation::{DomainResult, InvocationStatus, TaskId};
+
+    let task_id = TaskId::new();
+    let fake = FakeDaemon::start(Box::new(move |_, request| {
+        let V5ClientRequest::WaitTask {
+            task_id: asked,
+            wait_ms,
+        } = request
+        else {
+            panic!("unexpected request {request:?}");
+        };
+        assert_eq!(*asked, task_id);
+        let snapshot = if *wait_ms > 0 {
+            // После ожидания демон ещё сверяет состояние и отправляет ответ (#3728).
+            std::thread::sleep(Duration::from_millis(*wait_ms + 400));
+            canonical_snapshot(task_id, InvocationStatus::Working, None)
+        } else {
+            canonical_snapshot(
+                task_id,
+                InvocationStatus::Completed,
+                Some(DomainResult::success("ready-result")),
+            )
+        };
+        Step::Reply(V5ServerResponse::Task { snapshot })
+    }));
+    let (mut client, _) = spawn_unica_server(UnicaServer::with_canonical_daemon(
+        fake.owner(),
+        "/workspace".into(),
+    ));
+    client.initialize().await;
+    for (id, wait_ms) in [(1, 7_000), (2, 4_000), (3, 2_000), (4, 0)] {
+        client
+            .send(json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {
+                    "name": "unica.task.result",
+                    "arguments": {"taskId": task_id.to_string(), "waitMs": wait_ms}
+                }
+            }))
+            .await;
+        let response = client.receive().await;
+        let result = &response["result"]["structuredContent"];
+        assert_eq!(result["ok"], true, "{response}");
+        if wait_ms > 0 {
+            let task = &result["data"]["task"];
+            assert_eq!(task["status"], "working");
+            assert_eq!(task["taskId"], task_id.to_string());
+        } else {
+            assert_eq!(result["summary"], "ready-result");
+        }
+    }
+    assert_eq!(fake.seen().len(), 4);
+    client.shutdown().await;
+}
+
 /// A ready result read with `waitMs: 0` on a slow host arrives as the
 /// result: connect and exchange spend the frontend transport cutoff, not
 /// `waitMs + 125 ms` (#2063).
@@ -1219,9 +1278,8 @@ fn compatibility_wait_post_parse_expiry_wins_for_valid_and_malformed_near_limit_
 
 #[test]
 fn compatibility_wait_authenticated_transport_bounds_7000_and_earlier_host_cutoff() {
-    // 7000 + 125 ms cutoff, minus the 60 ms handshake and the 125 ms margin;
-    // a loaded runner only lowers the value, never raises it above 6940.
-    compatibility_wait_authenticated_long_and_host_cutoff_case(7_000, None, 6_000..=6_940, true);
+    // Из 5000 мс на ожидание рукопожатие уже заняло не менее 60 мс.
+    compatibility_wait_authenticated_long_and_host_cutoff_case(7_000, None, 4_000..=4_940, true);
     // An earlier host cutoff consumes the wait entirely.
     compatibility_wait_authenticated_long_and_host_cutoff_case(
         7_000,

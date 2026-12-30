@@ -223,7 +223,7 @@ async fn v13_compatibility_task_tools_are_profile_gated_durable_and_replay_free(
     compatibility_wait_frontend_cutoff_is_not_rebased_case();
     compatibility_wait_late_payload_case(true);
     compatibility_wait_late_payload_case(false);
-    compatibility_wait_authenticated_long_and_host_cutoff_case(7_000, None, 6_000..=6_940, true);
+    compatibility_wait_authenticated_long_and_host_cutoff_case(7_000, None, 4_000..=4_940, true);
     compatibility_wait_authenticated_long_and_host_cutoff_case(
         7_000,
         Some(Duration::from_millis(180)),
