@@ -118,8 +118,10 @@ fn tool_annotations_match_runtime_behavior_in_both_profiles() {
             // (readOnly, destructive, idempotent, openWorld). The apply
             // idempotency hint is deliberately left to the separate #3530 work.
             let expected = match tool.name.as_ref() {
-                "unica.view" | "unica.resolve" | "unica.search" | "unica.check"
-                | "unica.diff" | "unica.task.get" => (Some(true), None, None, Some(false)),
+                "unica.view" | "unica.search" => (Some(true), None, None, Some(true)),
+                "unica.resolve" | "unica.check" | "unica.diff" | "unica.task.get" => {
+                    (Some(true), None, None, Some(false))
+                },
                 "unica.docs" => (Some(true), None, None, Some(true)),
                 "unica.apply" => (Some(false), Some(true), None, Some(false)),
                 "unica.run" => (Some(false), Some(true), Some(false), Some(true)),
