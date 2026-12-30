@@ -13,6 +13,7 @@ from tests.ci.test_acceptance_scenarios import AcceptanceServer, REPO_ROOT
 
 MEDIUM = ("SectionFilterTests",)
 FIXTURE = REPO_ROOT / "tests/fixtures/acceptance/workspace-role-filter"
+SECOND_DEFAULT_TRUE = REPO_ROOT / "tests/fixtures/role-filter/SecondDefaultTrue.xml"
 
 
 def files(root: Path):
@@ -20,17 +21,24 @@ def files(root: Path):
 
 
 class SectionFilterTests(unittest.TestCase):
-    def test_sections_match_configurator(self):
-        """rule: INV.SOURCE.INTERFACE-ORDER-MEMBERSHIP"""
+    def read_sections(self, *, alternate_second=False):
         ensure_binary(REPO_ROOT)
         root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(remove_tree, root, 30)
         workspace = shutil.copytree(FIXTURE, root / "workspace")
+        if alternate_second:
+            # Повторная выгрузка из Конфигуратора с другой настройкой той же роли.
+            shutil.copyfile(
+                SECOND_DEFAULT_TRUE,
+                workspace / "src/Roles/Second/Ext/Rights.xml",
+            )
         before = files(workspace)
         interface = ET.fromstring(before[Path("src/Ext/CommandInterface.xml")])
         alpha = interface.find(".//{*}Subsystem[@name='Subsystem.Alpha']/{*}Visibility/{*}Common")
         self.assertIsNotNone(alpha)
         self.assertEqual(alpha.text, "false")
+        for name in ("Delta", "Beta"):
+            self.assertIsNone(interface.find(f".//{{*}}Subsystem[@name='Subsystem.{name}']"))
         state = root / "state"
         state.mkdir()
         server = AcceptanceServer(
@@ -56,19 +64,29 @@ class SectionFilterTests(unittest.TestCase):
         branches = {b["at"].split(":")[-1]: b["at"] for b in config["branches"]}
         top = {row["title"]: row["at"] for row in rows(branches["Subsystem"])}
         order = config["props"]["interface"]["subsystemOrder"]
+        self.assertEqual(order[:2], [top["Delta"], top["Beta"]])
         self.assertNotIn(top["Extra"], order)
         ordered = dict.fromkeys([*order, *top.values()])
         included = [at for at in ordered if view(at=at)["data"]["props"]["IncludeInCommandInterface"] == "true"]
-        grants = {}
+        explicit = {}
         for role in rows(branches["Role"]):
             rights = view(at=role["at"])["data"]["branches"]
             branch = next(b["at"] for b in rights if b["at"].endswith(".Right"))
-            grants[role["title"]] = {
-                top[r["title"]] for r in rows(branch)
+            explicit[role["title"]] = {
+                top[r["title"]]: (r["props"]["allowedCount"], r["props"]["deniedCount"])
+                for r in rows(branch)
                 if r["props"]["objectKind"] == "Subsystem" and r["title"] in top
-                and r["props"]["allowedCount"] == 1
             }
+        self.assertEqual(files(workspace), before)
+        return top, included, explicit
 
+    def test_sections_match_configurator(self):
+        """rule: INV.SOURCE.INTERFACE-ORDER-MEMBERSHIP"""
+        top, included, explicit = self.read_sections()
+        grants = {
+            role: {at for at, counts in entries.items() if counts == (1, 0)}
+            for role, entries in explicit.items()
+        }
         # Эталон снят в редакторе командного интерфейса. У Alpha снята видимость,
         # у Hidden есть View, но отключено включение в командный интерфейс.
         self.assertIn(top["Hidden"], grants["First"])
@@ -82,4 +100,17 @@ class SectionFilterTests(unittest.TestCase):
             with self.subTest(roles=selected):
                 actual = [at for at in included if not selected or any(at in grants[r] for r in selected)]
                 self.assertEqual(actual, [top[name] for name in expected])
-        self.assertEqual(files(workspace), before)
+
+    def test_missing_view_and_explicit_denial_with_new_object_rights(self):
+        top, included, explicit = self.read_sections(alternate_second=True)
+        delta, beta = top["Delta"], top["Beta"]
+        self.assertEqual(included[:2], [delta, beta])
+        rights = explicit["Second"]
+        self.assertNotIn(delta, rights)
+        self.assertEqual(rights, {beta: (0, 1)})
+        self.assertEqual([at for at in included if rights.get(at) == (1, 0)], [])
+
+        # Флаг известен из условий опыта, его нельзя вывести из счётчиков Right.
+        self.assertEqual(ET.parse(SECOND_DEFAULT_TRUE).findtext("{*}setForNewObjects"), "true")
+        actual = [at for at in included if rights.get(at) != (0, 1)]
+        self.assertEqual(actual, [delta, top["Alpha"], top["NoneRight"], top["Extra"]])
