@@ -358,10 +358,36 @@ jobs:
       run:
         shell: bash
     steps:
+      # То же, что в `unica-ci`: рабочая копия у раннера PVE одна на оба задания. Без
+      # этих шагов checkout стирал бы сборку, которую сохранил `unica-ci`, а `target`,
+      # собранный здесь после прерванного `unica-ci`, столкнулся бы с сохранённым
+      # каталогом, и каждый следующий `unica-ci` на раннере падал бы на первом шаге.
+      - name: Сохранить локальную сборку перед очисткой
+        id: park-target
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          cache_dir="$(dirname "$GITHUB_WORKSPACE")/.unica-ci-target"
+          if [ -d target ] && [ ! -L target ]; then
+            test ! -e "$cache_dir"
+            test ! -L "$cache_dir"
+            mv target "$cache_dir"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Вернуть локальную сборку в checkout
+        id: local-target
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          cache_dir="$(dirname "$GITHUB_WORKSPACE")/.unica-ci-target"
+          if [ -e "$cache_dir" ] || [ -L "$cache_dir" ]; then
+            test -d "$cache_dir"
+            test ! -L "$cache_dir"
+            test ! -e target
+            test ! -L target
+            mv "$cache_dir" target
+          fi
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"

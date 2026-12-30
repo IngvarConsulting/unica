@@ -418,8 +418,56 @@ class PersistentRunnerCacheTests(unittest.TestCase):
         self.assertLess(order.index(steps_using(gate, "actions/checkout")[0]), order.index(local))
         self.assertLess(order.index(local), order.index(step_by_id(gate, "clippy")))
 
-    def run_cache_step(self, workspace: Path, step_id: str, *, check: bool = True):
-        step = step_by_id(job(load(CI_WORKFLOW), "unica-ci"), step_id)
+    @staticmethod
+    def persistent_jobs() -> dict[str, dict]:
+        """Задания `ci.yml`, которые могут попасть на постоянный раннер."""
+        return {job_id: found for job_id, found in jobs(load(CI_WORKFLOW)).items()
+                if "self-hosted" in str(found.get("runs-on"))}
+
+    def test_every_job_of_a_persistent_runner_keeps_its_build(self) -> None:
+        """Рабочая копия раннера общая: одно задание без парковки стирает сборку остальных."""
+        found = self.persistent_jobs()
+        self.assertEqual(set(found), {"unica-ci", "queue-acceptance"})
+        for job_id, node in found.items():
+            order = steps(node)
+            park, local = step_by_id(node, "park-target"), step_by_id(node, "local-target")
+            with self.subTest(job=job_id):
+                checkout = order.index(steps_using(node, "actions/checkout")[0])
+                self.assertLess(order.index(park), checkout)
+                self.assertEqual(order.index(local), checkout + 1)
+                for step in (park, local):
+                    self.assertEqual(step["run"], step_by_id(found["unica-ci"], step["id"])["run"])
+                    for environment in ("self-hosted", "github-hosted"):
+                        self.assertEqual(evaluate(step["if"], {"runner.environment": environment, "env.KEPT": ""}),
+                                         environment == "self-hosted")
+
+    @unittest.skipIf(os.name == "nt", "PVE shell steps are used only on Linux")
+    def test_an_interrupted_job_does_not_lock_the_runner_after_the_acceptance(self) -> None:
+        """`unica-ci` снят с очереди между парковкой и возвратом, затем раннер берёт «Приёмку»."""
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary) / "unica"
+            workspace.mkdir()
+            target = workspace / "target"
+
+            def run_job(job_id: str, *, interrupted: bool = False) -> None:
+                self.run_cache_step(workspace, "park-target", job_id=job_id)
+                self.assertFalse(target.exists(), "checkout стёр бы сборку")
+                if interrupted:
+                    return
+                self.run_cache_step(workspace, "local-target", job_id=job_id)
+                self.assertEqual((target / "artifact").read_text(encoding="utf-8"), "warm")
+
+            target.mkdir()
+            (target / "artifact").write_text("warm", encoding="utf-8")
+            run_job("unica-ci")
+            run_job("queue-acceptance")
+            run_job("unica-ci", interrupted=True)
+            run_job("queue-acceptance")
+            run_job("queue-acceptance", interrupted=True)
+            run_job("unica-ci")
+
+    def run_cache_step(self, workspace: Path, step_id: str, *, check: bool = True, job_id: str = "unica-ci"):
+        step = step_by_id(job(load(CI_WORKFLOW), job_id), step_id)
         return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]],
                               cwd=workspace, env={**os.environ, "GITHUB_WORKSPACE": str(workspace)},
                               check=check, capture_output=True)
