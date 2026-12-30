@@ -29,6 +29,7 @@ def load_runner():
 class UnittestAllureTests(unittest.TestCase):
     def setUp(self):
         self.runner = load_runner()
+        self.runner.AllureResult.public_report = False
         self.directory = tempfile.TemporaryDirectory(prefix="unittest-allure-")
         self.addCleanup(self.directory.cleanup)
         self.out = Path(self.directory.name) / "results"
@@ -225,6 +226,60 @@ class UnittestAllureTests(unittest.TestCase):
             self.assertIn(reason, entry["statusDetails"]["message"])
             self.assertIn("in " + method, entry["statusDetails"]["trace"])
         self.assertEqual(records[prefix + "test_ok"]["status"], "passed")
+
+    def test_actions_reports_only_the_planned_method_and_outcome(self):
+        class Demo(unittest.TestCase):
+            def skipped(self):
+                with self.subTest(case="private-skip"):
+                    self.skipTest("private-reason")
+
+            def test_skipped(self):
+                self.skipped()
+
+            def test_before(self):
+                self.skipped()
+                with self.subTest(case="private-comparison"):
+                    self.fail("private-value")
+
+            def test_after(self):
+                with self.subTest(case="private-exception"):
+                    raise ValueError("private-value")
+                self.skipped()
+
+            def test_mixed(self):
+                self.addCleanup(self.skipped)
+                with self.subTest(case="private-mixed"):
+                    self.fail("private-value")
+                raise ValueError("private-cleanup")
+
+            def test_ok(self):
+                with self.subTest(case="private-success"):
+                    pass
+
+        result_class = self.runner.AllureResult
+        result_class.public_report = True
+        for destination in (None, self.out):
+            result_class.out = destination
+            output = io.StringIO()
+            result = unittest.TextTestRunner(stream=output, resultclass=result_class).run(
+                unittest.defaultTestLoader.loadTestsFromTestCase(Demo)
+            )
+            self.assertFalse(result.wasSuccessful())
+            self.assertEqual((result.testsRun, len(result.failures), len(result.errors)), (5, 2, 2))
+            self.assertEqual(len(result.skipped), 4)
+            self.assertNotIn("private-", output.getvalue())
+            self.assertNotIn("Traceback", output.getvalue())
+        records = self.records()
+        self.assertEqual(len(list(self.out.glob("*-result.json"))), 5)
+        for method, status in (
+            ("test_skipped", "skipped"),
+            ("test_before", "failed"), ("test_after", "broken"),
+            ("test_mixed", "broken"), ("test_ok", "passed"),
+        ):
+            entry = records[f"{Demo.__module__}.{Demo.__qualname__}.{method}"]
+            self.assertEqual(entry["status"], status)
+            self.assertEqual(entry["statusDetails"], {})
+        self.assertNotIn("private-", json.dumps(records))
 
     def test_multiple_problems_keep_one_result_and_all_causes_per_method(self):
         class Mixed(unittest.TestCase):

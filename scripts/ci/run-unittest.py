@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Прогон набора `unittest` с записью результатов в формате Allure.
 
-Замена `python -m unittest discover` один в один: тот же поиск, тот же
-текстовый вывод, тот же код выхода. Сверх того — свой класс результата,
+Замена `python -m unittest discover` один в один: тот же поиск, тот же код выхода.
+В GitHub Actions подслучаи выводятся на уровне метода. Сверх того — свой класс результата,
 который пишет `{uuid}-result.json` на каждый тест, когда указан `--results`.
 Без него набор идёт как раньше и ничего не пишет.
 
@@ -105,7 +105,7 @@ class TempLedger:
 
 
 class AllureResult(unittest.TextTestResult):
-    """Пишет запись в момент завершения теста; текстовый вывод не трогает."""
+    """Сопоставляет результат метода с планом Allure."""
 
     out: Path | None = None
     runner_name = "local"
@@ -114,8 +114,14 @@ class AllureResult(unittest.TextTestResult):
     sizes = Sizes([])
     temp: TempLedger | None = None
     _started = (None, None)
+    public_report = os.environ.get("GITHUB_ACTIONS") == "true"
 
     def startTest(self, test):
+        if self.public_report:
+            # Подробный режим unittest печатает параметры ещё до stopTest.
+            self.showAll = False
+            self._before = len(self.errors), len(self.failures)
+            self._public_subtest = False
         super().startTest(test)
         self._started = (test, allure_results.now_ms())
         self._pending: list[tuple[str, str, str | None]] = []
@@ -126,7 +132,19 @@ class AllureResult(unittest.TextTestResult):
         super().stopTest(test)
         # Даже после сбоя или пропуска метода может упасть subTest в очистке.
         # Две записи одного метода Allure примет за повтор и может скрыть сбой.
-        if self._has_failed_subtest:
+        if self.public_report and self._public_subtest:
+            # В конце прогона unittest печатает эти записи даже без --results.
+            # Сохраняем счётчики, включая ошибки метода при очистке.
+            errors, failures = self._before
+            status = "skipped"
+            if len(self.failures) > failures:
+                status = "failed"
+            if len(self.errors) > errors:
+                status = "broken"
+            for entries, start in ((self.errors, errors), (self.failures, failures)):
+                entries[start:] = [(test, "")] * (len(entries) - start)
+            self._emit(test, status)
+        elif self._has_failed_subtest:
             status = "broken" if any(kind == "broken" for kind, _, _ in self._pending) else "failed"
             messages = [msg for kind, msg, _ in self._pending if kind != "skipped"]
             messages.extend(f"skipped: {msg}" for kind, msg, _ in self._pending if kind == "skipped")
@@ -208,6 +226,9 @@ class AllureResult(unittest.TextTestResult):
 
     def addSubTest(self, test, subtest, err):
         super().addSubTest(test, subtest, err)
+        if self.public_report and err is not None:
+            self._public_subtest = True
+            return
         if err is None or self.out is None:
             return
         self._has_failed_subtest = True
@@ -226,6 +247,11 @@ class AllureResult(unittest.TextTestResult):
         self._record(test, "broken", f"{err[0].__name__}: {err[1]}", "".join(traceback.format_exception(*err)))
 
     def addSkip(self, test, reason):
+        method = self._started[0]
+        if self.public_report and method is not None and getattr(test, "test_case", None) is method:
+            self._public_subtest = True
+            super().addSkip(method, "")
+            return
         super().addSkip(test, reason)
         self._record(test, "skipped", reason)
 
