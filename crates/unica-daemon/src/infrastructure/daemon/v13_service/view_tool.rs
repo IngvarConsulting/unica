@@ -454,41 +454,43 @@ impl CanonicalV13ReadService {
                         None => None,
                     };
                     let source_set = owner.source_set();
-                    // Путь не подтверждает ни файла, ни состава конфигурации.
-                    // Соседи из одного модуля подтверждаются одним чтением, а
-                    // прерванное чтение не выдаётся за отсутствие адреса.
-                    let proven =
-                        std::cell::RefCell::new(std::collections::BTreeMap::<String, bool>::new());
-                    let interrupted = std::cell::RefCell::new(None);
-                    let confirmed = |module: QualifiedAddress, path: &str| {
-                        let known = proven.borrow().get(path).copied();
-                        let found = known.unwrap_or_else(|| {
-                            let found = match self.resolve_projected_source(
-                                invocation,
-                                &module,
-                                cancellation,
-                            ) {
-                                Ok(resolved) => resolved.path() == path,
-                                Err(error) => {
-                                    if matches!(
-                                        error.code(),
-                                        RefusalCode::Cancelled
-                                            | RefusalCode::DeadlineExceeded
-                                            | RefusalCode::StaleCursor
-                                    ) {
-                                        *interrupted.borrow_mut() = Some(error);
-                                    }
-                                    false
-                                }
-                            };
-                            proven.borrow_mut().insert(path.to_string(), found);
-                            found
-                        });
-                        found.then_some(module)
+                    // Имя у анализатора не доказывает состава конфигурации.
+                    // Регистрацию и файл модуля проверяет один читатель на всю
+                    // ветвь: сам модуль он не читает, а соседи из одного модуля
+                    // проверяются один раз.
+                    let reader = match source.logical_view_read_authority(cancellation) {
+                        Ok(reader) => reader,
+                        Err(error) => {
+                            return error_result_detailed(
+                                Some(at.to_string()),
+                                RefusalDetail::ProviderAbsent,
+                                error,
+                            )
+                        }
                     };
-                    let data = branch_collection(&address, direction, &summary, |path| {
+                    let module_opens = |module: &QualifiedAddress| -> Result<String, ViewError> {
+                        let snapshot = reader.snapshot(module)?;
+                        if module.segments().len() > 1 {
+                            reader.validate_search_scope_owner(&module.prefix(1), &snapshot)?;
+                        }
+                        reader.existing_export_path(module, None)
+                    };
+                    let mut confirmed = std::collections::BTreeMap::<String, bool>::new();
+                    let openable = |method: &QualifiedAddress| -> Result<bool, ViewError> {
+                        let Some(module) = module_to_confirm(method) else {
+                            return Ok(true);
+                        };
+                        let key = module.to_string();
+                        if let Some(known) = confirmed.get(&key) {
+                            return Ok(*known);
+                        }
+                        let opens = module_confirmed(module_opens(&module))?;
+                        confirmed.insert(key, opens);
+                        Ok(opens)
+                    };
+                    let address_for_path = |path: &str| {
                         if let Some(module) = module_addressed_by_path(source_set, path) {
-                            return confirmed(module, path);
+                            return Some(module);
                         }
                         let directory = directory.as_ref()?;
                         let (placed, role) = placed_for_module_file(path)?;
@@ -498,10 +500,17 @@ impl CanonicalV13ReadService {
                             return None;
                         }
                         QualifiedAddress::parse(&format!("{}.Module.{role}", entry.at())).ok()
-                    });
-                    if let Some(error) = interrupted.into_inner() {
-                        return view_error_result(Some(at.to_string()), error);
-                    }
+                    };
+                    let data = match branch_collection(
+                        &address,
+                        direction,
+                        &summary,
+                        address_for_path,
+                        openable,
+                    ) {
+                        Ok(data) => data,
+                        Err(error) => return view_error_result(Some(at.to_string()), error),
+                    };
                     let mut answer = service.view_preloaded_collection(
                         request,
                         &owner,

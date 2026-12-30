@@ -13083,9 +13083,10 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
 }
 /// Вызывающие из модулей набора записей, значения константы и сеанса
 /// приходят строками с адресом, а их собственные ветви спрашивают анализатор
-/// измеренным именем. Файл последовательности вне состава конфигурации
-/// адреса не получает. Ветвям модуля сеанса и последовательности раскладка
-/// конфигурации не нужна: они открываются и там, где её предел исчерпан.
+/// измеренным именем. Регистр, константа и последовательность, исключённые из
+/// состава конфигурации, адреса не получают, хотя файлы их модулей на месте.
+/// Раскладка конфигурации этим ветвям не нужна: они открываются и там, где её
+/// предел исчерпан.
 /// rule: INV.ANALYSIS.CALL-GRAPH-ON-DEMAND
 /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
 #[test]
@@ -13145,6 +13146,21 @@ fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
             "Ext/SessionModule.bsl",
         ),
     ];
+    // Имя у анализатора, файл модуля: владельца в составе конфигурации нет.
+    const EXCLUDED: [(&str, &str); 3] = [
+        (
+            "method/recordset/InformationRegister/Orphan/OnWrite",
+            "InformationRegisters/Orphan/Ext/RecordSetModule.bsl",
+        ),
+        (
+            "method/object/Constant/Orphan/OnWrite",
+            "Constants/Orphan/Ext/ValueManagerModule.bsl",
+        ),
+        (
+            "method/file/Sequences/Orphan/Ext/RecordSetModule.bsl::OnWrite",
+            "Sequences/Orphan/Ext/RecordSetModule.bsl",
+        ),
+    ];
     const SHARED: &str = "main:CommonModule.Handlers.Method.Run";
 
     struct MeasuredCallGraph(Mutex<Vec<String>>);
@@ -13183,7 +13199,9 @@ fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
                     vec!["method/file/Ext/SessionModule.bsl::OnWrite"]
                 }
                 ("method/common/Handlers/Next", CallGraphDirection::Callers) => {
-                    vec!["method/file/Sequences/Orphan/Ext/RecordSetModule.bsl::OnWrite"]
+                    let mut peers = vec![HANDLERS[0].1, HANDLERS[4].1];
+                    peers.extend(EXCLUDED.map(|(id, _)| id));
+                    peers
                 }
                 (id, CallGraphDirection::Callees) if !id.starts_with("method/common/") => {
                     vec!["method/common/Handlers/Run"]
@@ -13231,6 +13249,8 @@ fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
         ("CalculationRegister", "CalculationRegisters", "Payroll"),
         ("Constant", "Constants", "Rate"),
         ("Sequence", "Sequences", "Seq"),
+        ("InformationRegister", "InformationRegisters", "Orphan"),
+        ("Constant", "Constants", "Orphan"),
         ("Sequence", "Sequences", "Orphan"),
     ]
     .into_iter()
@@ -13256,7 +13276,7 @@ fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
     for file in HANDLERS
         .iter()
         .map(|(_, _, file)| *file)
-        .chain(["Sequences/Orphan/Ext/RecordSetModule.bsl"])
+        .chain(EXCLUDED.map(|(_, file)| file))
     {
         let file = source.join(file);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -13314,22 +13334,18 @@ fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
         result.data.unwrap()
     };
     let view = |at: String| view_with(&service, at);
+    fn addresses(branch: &serde_json::Value) -> std::collections::BTreeSet<&str> {
+        let items = branch["items"].as_array().unwrap();
+        items
+            .iter()
+            .map(|item| item["at"].as_str().unwrap())
+            .collect()
+    }
 
     let callers = view(format!("{SHARED}.Caller"));
     assert_eq!(callers["props"]["total"], HANDLERS.len());
     assert!(callers.get("limits").is_none(), "{callers:#}");
-    assert_eq!(
-        callers["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|item| item["at"].as_str().unwrap())
-            .collect::<std::collections::BTreeSet<_>>(),
-        HANDLERS
-            .iter()
-            .map(|(at, _, _)| *at)
-            .collect::<std::collections::BTreeSet<_>>()
-    );
+    assert_eq!(addresses(&callers), HANDLERS.map(|(at, _, _)| at).into());
 
     for service in [&service, &without_layout] {
         // Модуль сеанса здесь единственный сосед, названный файлом.
@@ -13352,14 +13368,16 @@ fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
         let callers = view_with(service, format!("{SHARED}.Caller"));
         assert_eq!(callers["items"].as_array().unwrap().len(), HANDLERS.len());
 
-        let orphan = view_with(
+        // Файлы всех пяти модулей на месте, но в составе только два владельца.
+        let mixed = view_with(
             service,
             "main:CommonModule.Handlers.Method.Next.Caller".to_string(),
         );
-        assert_eq!(orphan["props"]["total"], 1);
-        assert_eq!(orphan["items"], serde_json::json!([]));
-        assert_eq!(orphan["limits"][0]["kind"], "unaddressablePeer");
-        assert_eq!(orphan["limits"][0]["count"], 1);
+        assert_eq!(mixed["props"]["total"], 5);
+        assert_eq!(addresses(&mixed), [HANDLERS[0].0, HANDLERS[4].0].into());
+        assert_eq!(mixed["limits"].as_array().unwrap().len(), 1);
+        assert_eq!(mixed["limits"][0]["kind"], "unaddressablePeer");
+        assert_eq!(mixed["limits"][0]["count"], EXCLUDED.len());
     }
 
     for (at, id, _) in HANDLERS {
