@@ -17558,6 +17558,9 @@ fn configuration_overview_freezes_counts_and_never_reloads_for_a_cursor() {
         ) -> Result<ProviderReadOutcome, String> {
             assert_eq!(request, &CodeIntelligenceReadRequest::GraphOverview);
             let n = self.0.fetch_add(1, Ordering::SeqCst);
+            if n == 4 {
+                return Err("graph transport failed".into());
+            }
             if n == 3 {
                 let path = _context.source_root.path.join("Configuration.xml");
                 let xml = std::fs::read_to_string(&path).unwrap();
@@ -17679,4 +17682,10 @@ fn configuration_overview_freezes_counts_and_never_reloads_for_a_cursor() {
     );
     let concurrent = view(serde_json::json!({"at":at}));
     assert_eq!(concurrent.diagnostics[0]["code"], "concurrent_change");
+    let degraded = view(serde_json::json!({"at":at})).data.unwrap();
+    assert_eq!(degraded["props"]["metadata"]["registeredObjects"], 3);
+    assert_eq!(
+        degraded["props"]["graph"],
+        serde_json::json!({"state":"unavailable","reason":"graphUnavailable","sourceSets":["main"]})
+    );
 }

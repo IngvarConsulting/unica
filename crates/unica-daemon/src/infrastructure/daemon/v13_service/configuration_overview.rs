@@ -48,20 +48,17 @@ impl CanonicalV13ReadService {
         let owner = address.prefix(1);
         let at = address.to_string();
         let fail = |code, msg: &str| error_result(Some(at.clone()), code, msg);
+        let unreadable = |msg: &str| {
+            error_result_detailed(Some(at.clone()), RefusalDetail::SourceUnreadable, msg)
+        };
         let Ok(sources) = invocation.read_sources() else {
-            return fail(
-                RefusalCode::ProviderUnavailable,
-                "overview sources unavailable",
-            );
+            return unreadable("overview sources unavailable");
         };
         let Some(source) = sources
             .into_iter()
             .find(|s| s.source_set_name() == address.source_set())
         else {
-            return fail(
-                RefusalCode::ProviderUnavailable,
-                "overview source unavailable",
-            );
+            return unreadable("overview source unavailable");
         };
         if source.source_kind() != SourceSetKind::Configuration {
             return fail(
@@ -70,10 +67,7 @@ impl CanonicalV13ReadService {
             );
         }
         let Ok(authority) = source.logical_view_read_authority(cancellation) else {
-            return fail(
-                RefusalCode::ProviderUnavailable,
-                "configuration unavailable",
-            );
+            return unreadable("configuration unavailable");
         };
         let service = ViewService::with_shared_cursors(authority, Arc::clone(&self.cursors));
         if request.cursor().is_some() {
@@ -120,7 +114,9 @@ impl CanonicalV13ReadService {
                 SourceSelectionEvidenceErrorKind::Cancelled => RefusalCode::Cancelled,
                 SourceSelectionEvidenceErrorKind::Deadline => RefusalCode::DeadlineExceeded,
                 SourceSelectionEvidenceErrorKind::Changed => RefusalCode::SourceSelectionChanged,
-                SourceSelectionEvidenceErrorKind::Provider => RefusalCode::ProviderUnavailable,
+                SourceSelectionEvidenceErrorKind::Provider => {
+                    return unreadable("cannot confirm overview source selection");
+                }
             };
             return fail(code, "cannot confirm overview source selection");
         }
@@ -156,6 +152,13 @@ impl CanonicalV13ReadService {
         cancellation: &CancellationToken,
     ) -> Result<Value, Box<DomainResult>> {
         let fail = |code, msg: &str| Box::new(error_result(Some(address.to_string()), code, msg));
+        let detailed = |detail, msg: &str| {
+            Box::new(error_result_detailed(
+                Some(address.to_string()),
+                detail,
+                msg,
+            ))
+        };
         let workspace = invocation.workspace_context();
         let set = address.source_set();
         #[cfg(not(test))]
@@ -173,7 +176,9 @@ impl CanonicalV13ReadService {
         }
         let context =
             super::super::v13_call_graph::graph_context(self.ports.as_ref(), workspace, set)
-                .map_err(|_| fail(RefusalCode::ProviderUnavailable, "graph source unavailable"))?;
+                .map_err(|_| {
+                    detailed(RefusalDetail::SourceUnreadable, "graph source unavailable")
+                })?;
         let evidence = invocation.source_selection_evidence();
         let unproven = || json!({"state":"unavailable","reason":"unprovenScope"});
         let Ok(selected) = normalize_path_identity(root) else {
@@ -210,12 +215,10 @@ impl CanonicalV13ReadService {
                 "operational configuration unavailable",
             )
         })?;
-        let registry = self.ports.code_intelligence_registry().map_err(|_| {
-            fail(
-                RefusalCode::ProviderUnavailable,
-                "graph registry unavailable",
-            )
-        })?;
+        let registry = self
+            .ports
+            .code_intelligence_registry()
+            .map_err(|_| detailed(RefusalDetail::ProviderAbsent, "graph registry unavailable"))?;
         let Some(provider) = registry.provider_for(ProviderCapability::GraphOverview) else {
             return Ok(json!({"state":"unavailable","reason":"unsupportedOverview"}));
         };
@@ -254,12 +257,11 @@ impl CanonicalV13ReadService {
                 return Err(Box::new(reason));
             }
         }
-        let outcome = answer.map_err(|_| {
-            fail(
-                RefusalCode::ProviderUnavailable,
-                "graph overview request failed",
-            )
-        })?;
+        let Ok(outcome) = answer else {
+            return Ok(
+                json!({"state":"unavailable","reason":"graphUnavailable","sourceSets":[set]}),
+            );
+        };
         let Some(CodeIntelligenceReadData::GraphOverview(graph)) =
             outcome.data.filter(|_| outcome.ok)
         else {
