@@ -1028,7 +1028,14 @@ class SemanticDirectoryTests(unittest.TestCase):
             self.assertEqual(comparison["excluded"], [])
 
 
-class CorpusAdapterTests(unittest.TestCase):
+class CorpusTestCase(unittest.TestCase):
+    def setUp(self):
+        # The system temp directory can be under the real user profile. Keep the
+        # test profile and the corpus in separate, non-overlapping directories.
+        self.home_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+
+class CorpusAdapterTests(CorpusTestCase):
     def test_xdto_package_bin_is_classified_as_platform_xml(self):
         verifier = load_verifier()
 
@@ -1148,7 +1155,7 @@ class CorpusAdapterTests(unittest.TestCase):
                 verifier.load_corpus(
                     manifest,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=self.home_root,
                 )
 
     def test_pinned_inventory_refuses_a_different_case_contract(self):
@@ -1171,7 +1178,7 @@ class CorpusAdapterTests(unittest.TestCase):
                 verifier.load_corpus(
                     manifest,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=self.home_root,
                 )
 
             # Control: pinning this manifest's own digest removes exactly that
@@ -1182,7 +1189,7 @@ class CorpusAdapterTests(unittest.TestCase):
                     verifier.load_corpus(
                         manifest,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=self.home_root,
                     )
                 except verifier.CorpusError as error:
                     self.assertNotIn(
@@ -1196,7 +1203,7 @@ class CorpusAdapterTests(unittest.TestCase):
         return verifier.load_corpus(
             manifest,
             repo_root=ROOT,
-            home_root=Path.home(),
+            home_root=self.home_root,
             mandatory_case_ids={case["id"]},
             **kwargs,
         )
@@ -1221,7 +1228,7 @@ class CorpusAdapterTests(unittest.TestCase):
                     verifier.load_corpus(
                         manifest,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=self.home_root,
                         mandatory_case_ids={"cf-init-default"},
                     )
 
@@ -1357,7 +1364,7 @@ class CorpusAdapterTests(unittest.TestCase):
                     verifier.load_corpus(
                         manifest,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=self.home_root,
                         mandatory_case_ids={case["id"]},
                     )
 
@@ -1405,7 +1412,7 @@ class CorpusAdapterTests(unittest.TestCase):
                     verifier.load_corpus(
                         manifest,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=self.home_root,
                         mandatory_case_ids={case["id"]},
                     )
 
@@ -1420,7 +1427,7 @@ class CorpusAdapterTests(unittest.TestCase):
                 verifier.load_corpus(
                     manifest,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=self.home_root,
                 )
 
     def test_unreferenced_corpus_xml_is_rejected(self):
@@ -1724,7 +1731,7 @@ class CorpusAdapterTests(unittest.TestCase):
                     verifier.load_corpus(
                         manifest,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=self.home_root,
                         mandatory_case_ids=set(),
                     )
 
@@ -2114,7 +2121,7 @@ class CorpusAdapterTests(unittest.TestCase):
                 verifier.load_corpus(
                     manifest,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=self.home_root,
                     mandatory_case_ids={"cf-init-default", "form-add-managed"},
                 )
 
@@ -2134,7 +2141,7 @@ class CorpusAdapterTests(unittest.TestCase):
                 verifier.load_corpus(
                     manifest,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=self.home_root,
                     mandatory_case_ids={"cf-init-default", "form-add-managed"},
                 )
 
@@ -2158,7 +2165,7 @@ class CorpusAdapterTests(unittest.TestCase):
                 verifier.load_corpus(
                     manifest,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=self.home_root,
                     mandatory_case_ids={"alpha", "beta"},
                 )
 
@@ -2182,7 +2189,7 @@ class CorpusAdapterTests(unittest.TestCase):
                     verifier.load_corpus(
                         manifest,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=self.home_root,
                         mandatory_case_ids={"alpha", "beta"},
                     )
 
@@ -2194,19 +2201,24 @@ class CorpusAdapterTests(unittest.TestCase):
             second = write_platform_case(root, "beta")
             first_owner = root / next(iter(first["ownerVersions"]))
             second_owner = root / next(iter(second["ownerVersions"]))
-            second_owner.unlink()
-            os.link(first_owner, second_owner)
             manifest = write_manifest(root, [first, second])
 
+            def load():
+                return verifier.load_corpus(
+                    manifest,
+                    repo_root=ROOT,
+                    home_root=self.home_root,
+                    mandatory_case_ids={"alpha", "beta"},
+                )
+
+            # The same corpus must be valid before the two paths share a file.
+            load()
+            second_owner.unlink()
+            os.link(first_owner, second_owner)
             with self.assertRaisesRegex(
                 verifier.SourceError, "hardlink|file identity|multiple corpus paths"
             ):
-                verifier.load_corpus(
-                    manifest,
-                    repo_root=ROOT,
-                    home_root=Path.home(),
-                    mandatory_case_ids={"alpha", "beta"},
-                )
+                load()
 
     def test_corpus_file_cannot_have_an_external_hardlink_alias(self):
         verifier = load_verifier()
@@ -2215,6 +2227,7 @@ class CorpusAdapterTests(unittest.TestCase):
             case = write_platform_case(root)
             owner = root / next(iter(case["ownerVersions"]))
             outside_alias = Path(outside_tmp) / "alias.xml"
+            self.load_single(root, case)
             os.link(owner, outside_alias)
 
             with self.assertRaisesRegex(
@@ -2315,13 +2328,21 @@ class CorpusAdapterTests(unittest.TestCase):
             root = Path(tmp)
             case = write_platform_case(root)
             repo_manifest = write_manifest(root, [case])
-            with self.assertRaisesRegex(verifier.CorpusError, "repository|home"):
-                verifier.load_corpus(
-                    repo_manifest,
-                    repo_root=root,
-                    home_root=Path.home(),
-                    mandatory_case_ids=set(),
-                )
+            for repo, home in (
+                (root, self.home_root),
+                (ROOT, root),
+                (ROOT, root.parent),
+                (ROOT, root / "cases"),
+            ):
+                with self.subTest(repo=repo, home=home), self.assertRaisesRegex(
+                    verifier.CorpusError, "corpus root overlaps"
+                ):
+                    verifier.load_corpus(
+                        repo_manifest,
+                        repo_root=repo,
+                        home_root=home,
+                        mandatory_case_ids=set(),
+                    )
 
 
 requires_process_groups = unittest.skipUnless(
@@ -3809,7 +3830,7 @@ class ParallelGateTests(unittest.TestCase):
     CASE_IDS = ("cf-edit-root-property", "cf-init-default")
 
     def test_worker_os_error_preserves_completed_checkpoints_and_final_report(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             handles = self.two_case_gate(Path(tmp))
             verifier, _, _, report_path, _ = handles
             real = verifier.run_checkpoint
@@ -3824,7 +3845,7 @@ class ParallelGateTests(unittest.TestCase):
                 return result
 
             with mock.patch.object(verifier, "run_checkpoint", side_effect=checkpoint):
-                exit_code, report = self.execute(*handles, jobs=2)
+                exit_code, report = self.execute(*handles, home_root=Path(home), jobs=2)
             self.assertEqual(exit_code, 2)
             self.assertEqual(json.loads(report_path.read_text()), report)
             self.assertEqual(report["status"], "source-error")
@@ -3836,7 +3857,7 @@ class ParallelGateTests(unittest.TestCase):
 
     def test_corpus_mutation_still_retains_late_worker_cleanup_failure(self):
         temporary_directory = tempfile.TemporaryDirectory
-        with temporary_directory() as tmp:
+        with temporary_directory() as tmp, temporary_directory() as home:
             root = Path(tmp)
             verifier, manifest, _, report_path, fake = self.two_case_gate(root)
             real_checkpoint = verifier.run_checkpoint
@@ -3873,7 +3894,9 @@ class ParallelGateTests(unittest.TestCase):
             with mock.patch.object(verifier.tempfile, "TemporaryDirectory", side_effect=owned_temporary), mock.patch.object(
                 verifier, "run_checkpoint", side_effect=checkpoint
             ), mock.patch.object(verifier.ThreadPoolExecutor, "shutdown", new=shutdown):
-                exit_code, report = self.execute(verifier, manifest, None, report_path, fake, jobs=2)
+                exit_code, report = self.execute(
+                    verifier, manifest, None, report_path, fake, home_root=Path(home), jobs=2
+                )
             self.assertEqual(exit_code, 2)
             self.assertEqual(json.loads(report_path.read_text()), report)
             self.assertEqual(report["sourceError"]["code"], "corpus-mutated")
@@ -3912,10 +3935,10 @@ class ParallelGateTests(unittest.TestCase):
         )
 
     def test_case_filter_runs_only_the_named_checkpoints(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             handles = self.two_case_gate(Path(tmp))
 
-            exit_code, report = self.execute(*handles, case_filter={"cf-init-default"})
+            exit_code, report = self.execute(*handles, home_root=Path(home), case_filter={"cf-init-default"})
 
             self.assertEqual(exit_code, 0)
             self.assertEqual(report["status"], "pass")
@@ -3929,15 +3952,15 @@ class ParallelGateTests(unittest.TestCase):
             self.assertEqual(report["provenance"]["caseFilter"], ["cf-init-default"])
 
     def test_case_filter_rejects_an_unknown_case_id(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             handles = self.two_case_gate(Path(tmp))
             verifier = handles[0]
 
             with self.assertRaisesRegex(verifier.SourceError, "case filter"):
-                self.execute(*handles, case_filter={"no-such-case"})
+                self.execute(*handles, home_root=Path(home), case_filter={"no-such-case"})
 
     def test_checkpoint_source_error_does_not_stop_the_remaining_checkpoints(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             handles = self.two_case_gate(Path(tmp))
             verifier = handles[0]
             real = verifier.run_checkpoint
@@ -3960,7 +3983,7 @@ class ParallelGateTests(unittest.TestCase):
                 return real(item, *args, **kwargs)
 
             with mock.patch.object(verifier, "run_checkpoint", side_effect=flaky):
-                exit_code, report = self.execute(*handles)
+                exit_code, report = self.execute(*handles, home_root=Path(home))
 
             self.assertEqual(exit_code, 2)
             self.assertEqual(report["status"], "source-error")
@@ -4045,14 +4068,14 @@ class GateAndReportTests(unittest.TestCase):
                 verifier.snapshot_regular_tree(root)
 
     def test_gate_binds_parsed_manifest_and_refuses_post_validation_swap(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             original_load = verifier.load_corpus
             loaded = original_load(
                 manifest,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
             self.assertEqual(
@@ -4090,13 +4113,13 @@ class GateAndReportTests(unittest.TestCase):
                         evidence_dir=evidence,
                         timeout_seconds=15,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=Path(home),
                         mandatory_case_ids={"cf-init-default"},
                     )
                 version_probe.assert_not_called()
 
     def test_gate_refuses_empty_directory_swap_after_corpus_validation(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             original_load = verifier.load_corpus
@@ -4127,7 +4150,7 @@ class GateAndReportTests(unittest.TestCase):
                         evidence_dir=evidence,
                         timeout_seconds=15,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=Path(home),
                         mandatory_case_ids={"cf-init-default"},
                     )
                 version_probe.assert_not_called()
@@ -4235,7 +4258,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertNotIn(str(root), json.dumps(report))
 
     def test_gate_rejects_an_unpinned_executable_before_running_version(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             verifier.EXPECTED_IBCMD_SHA256 = "0" * 64
@@ -4247,7 +4270,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -4260,7 +4283,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertEqual(report["summary"]["versionCommandCount"], 0)
 
     def test_gate_rejects_ibcmd_replacement_after_the_version_probe(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(
                 root, fake_mode="swap-after-version"
@@ -4274,7 +4297,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -4287,7 +4310,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertEqual(report["coverage"]["processedCaseIds"], [])
 
     def test_gate_rejects_install_inventory_mismatch_before_version_command(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             (ibcmd.parent / "runtime.dylib").write_bytes(b"substituted-dynamic-library")
@@ -4299,7 +4322,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -4321,7 +4344,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertEqual(report["summary"]["versionCommandCount"], 0)
 
     def test_report_target_inside_platform_install_is_rejected_before_commands(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, _report_path, ibcmd = self.synthetic_gate(root)
             unsafe_report = ibcmd.parent / "platform-report.json"
@@ -4336,7 +4359,7 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=evidence,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
 
@@ -4344,7 +4367,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertFalse((evidence / "control").exists())
 
     def test_evidence_target_inside_platform_install_is_rejected_before_commands(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, _evidence, report_path, ibcmd = self.synthetic_gate(root)
             unsafe_evidence = ibcmd.parent / "evidence"
@@ -4360,14 +4383,14 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=unsafe_evidence,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
 
             self.assertFalse((unsafe_evidence / "control").exists())
 
     def test_gate_rejects_platform_install_mutation_between_snapshots(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(
                 root, fake_mode="mutate-install-after-version"
@@ -4380,7 +4403,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -4398,7 +4421,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertFalse(platform_install["verified"])
 
     def test_implicit_evidence_directory_is_validated_and_cleaned(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, _evidence, report_path, ibcmd = self.synthetic_gate(root)
             implicit = root / "implicit-evidence"
@@ -4436,20 +4459,20 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=None,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
 
             self.assertEqual(exit_code, 0)
             self.assertEqual(report["status"], "pass")
             validate.assert_called_once_with(
-                implicit.resolve(), ROOT.resolve(), Path.home().resolve(), manifest.parent.resolve()
+                implicit.resolve(), ROOT.resolve(), Path(home).resolve(), manifest.parent.resolve()
             )
             self.assertTrue(controlled.cleaned)
             self.assertFalse(implicit.exists())
 
     def test_evidence_setup_failure_becomes_a_reported_source_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             original_mkdir = Path.mkdir
@@ -4467,7 +4490,7 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=evidence,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
 
@@ -4483,7 +4506,11 @@ class GateAndReportTests(unittest.TestCase):
             ("rejected", "rejected"),
             ("unstable", "unstable-roundtrip"),
         ):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+            with (
+                self.subTest(mode=mode),
+                tempfile.TemporaryDirectory() as tmp,
+                tempfile.TemporaryDirectory() as home,
+            ):
                 root = Path(tmp)
                 verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(
                     root, fake_mode=mode
@@ -4495,7 +4522,7 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=evidence,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
                 self.assertEqual(exit_code, 1)
@@ -4503,7 +4530,7 @@ class GateAndReportTests(unittest.TestCase):
                 self.assertEqual(report["checkpoints"][0]["verdict"], verdict)
 
     def test_platform_receives_a_private_copy_and_cannot_mutate_the_corpus(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(
                 root, fake_mode="mutate-rejected"
@@ -4516,7 +4543,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -4576,7 +4603,7 @@ class GateAndReportTests(unittest.TestCase):
                     }
                 raise verifier.SourceError("synthetic command infrastructure failure")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             exit_code, report = verifier.execute_gate(
@@ -4586,7 +4613,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
                 runner=PartialRunner(),
             )
@@ -4640,7 +4667,7 @@ class GateAndReportTests(unittest.TestCase):
         return TimeoutRunner()
 
     def test_timeout_cleanup_error_keeps_prior_command_and_failed_stage_in_report(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(Path(tmp))
             exit_code, report = verifier.execute_gate(
                 ibcmd=ibcmd,
@@ -4649,7 +4676,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
                 runner=self.timeout_cleanup_runner(verifier),
             )
@@ -4670,7 +4697,11 @@ class GateAndReportTests(unittest.TestCase):
     def test_automatic_evidence_is_retained_only_when_process_cleanup_is_incomplete(self):
         temporary_directory = tempfile.TemporaryDirectory
         for cleanup_refused in (True, False):
-            with self.subTest(cleanup_refused=cleanup_refused), temporary_directory() as tmp:
+            with (
+                self.subTest(cleanup_refused=cleanup_refused),
+                temporary_directory() as tmp,
+                temporary_directory() as home,
+            ):
                 root = Path(tmp)
                 verifier, manifest, _, report_path, ibcmd = self.synthetic_gate(root)
                 created = []
@@ -4688,7 +4719,7 @@ class GateAndReportTests(unittest.TestCase):
                         evidence_dir=None,
                         timeout_seconds=15,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=Path(home),
                         mandatory_case_ids={"cf-init-default"},
                         runner=self.timeout_cleanup_runner(verifier, cleanup_refused=cleanup_refused),
                     )
@@ -4728,7 +4759,7 @@ class GateAndReportTests(unittest.TestCase):
                 (self.corpus_root / "mutation.bin").write_bytes(b"bad")
                 raise verifier.SourceError("synthetic infrastructure failure")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             _module, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             runner = RaisingRunner(manifest.parent)
@@ -4739,7 +4770,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
                 runner=runner,
             )
@@ -4776,7 +4807,7 @@ class GateAndReportTests(unittest.TestCase):
                 )
                 raise verifier.SourceError("synthetic infrastructure failure")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             _module, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             exit_code, report = verifier.execute_gate(
@@ -4786,7 +4817,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
                 runner=SymlinkMutatingRunner(manifest.parent),
             )
@@ -4797,7 +4828,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertIsNone(report["corpusIntegrity"]["afterSha256"])
 
     def test_temporary_evidence_creation_error_is_a_source_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, _evidence, report_path, ibcmd = self.synthetic_gate(root)
             with mock.patch.object(
@@ -4815,12 +4846,12 @@ class GateAndReportTests(unittest.TestCase):
                         evidence_dir=None,
                         timeout_seconds=15,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=Path(home),
                         mandatory_case_ids={"cf-init-default"},
                     )
 
     def test_temporary_evidence_is_cleaned_when_report_write_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, _evidence, report_path, ibcmd = self.synthetic_gate(root)
             implicit = root / "implicit-evidence"
@@ -4850,14 +4881,14 @@ class GateAndReportTests(unittest.TestCase):
                         evidence_dir=None,
                         timeout_seconds=15,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=Path(home),
                         mandatory_case_ids={"cf-init-default"},
                     )
 
             self.assertTrue(controlled.cleaned)
 
     def test_temporary_cleanup_failure_is_reported_and_never_leaves_pass_status(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, _evidence, report_path, ibcmd = self.synthetic_gate(root)
             implicit = root / "implicit-evidence"
@@ -4882,7 +4913,7 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=None,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
 
@@ -4927,7 +4958,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertEqual(report["coverage"]["processedCaseIds"], [])
 
     def test_missing_ibcmd_path_is_redacted_in_the_source_error_report(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, _ibcmd = self.synthetic_gate(root)
             missing_ibcmd = root / "missing-ibcmd"
@@ -4939,7 +4970,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -5039,7 +5070,7 @@ class CliTests(unittest.TestCase):
             self.assertIn(option, result.stdout)
 
     def test_cli_preflight_source_error_is_exit_two_without_traceback(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             gate_fixture = GateAndReportTests()
             _verifier, manifest, evidence, report_path, _ibcmd = (
@@ -5061,6 +5092,7 @@ class CliTests(unittest.TestCase):
                     str(evidence),
                 ],
                 cwd=ROOT,
+                env=dict(os.environ, HOME=home, USERPROFILE=home),
                 text=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -5070,6 +5102,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertNotIn("Traceback", result.stderr)
             self.assertIn("source error:", result.stderr)
+            self.assertNotIn("corpus root overlaps", result.stderr)
             self.assertFalse(report_path.exists())
 
     def test_main_rejects_preflight_source_error_without_traceback(self):
@@ -5113,7 +5146,7 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
 
 
-class DcsPublicationContractTests(unittest.TestCase):
+class DcsPublicationContractTests(CorpusTestCase):
     case_id = "dcs-compile-owned-template"
     body = "src/Reports/CorpusReport/Templates/CorpusTemplate/Ext/Template.xml"
 
@@ -5225,7 +5258,7 @@ class DcsPublicationContractTests(unittest.TestCase):
         return case,manifest
 
     def load_case(self, root, manifest):
-        return load_verifier().load_corpus(manifest,repo_root=ROOT,home_root=Path.home(),
+        return load_verifier().load_corpus(manifest,repo_root=ROOT,home_root=self.home_root,
                                           mandatory_case_ids={self.case_id})
 
     def test_load_corpus_accounts_for_intermediate_xml_and_both_real_publications(self):
