@@ -196,12 +196,15 @@ class LargeMemoryTests(unittest.TestCase):
         results.mkdir()
         (results / "run.json").write_text(json.dumps({
             "sha": "abc1234567", "at": "2026-09-05T01:30:00Z", "run_url": "https://x/runs/7", "run_id": "7", "profile": "large",
+            "failed_jobs": ["Rust (macos-15)"],
         }), encoding="utf-8")
 
         note = module.record_large_memory(root / "data", "main", results, fresh=True, site=None)
 
         memory = json.loads((root / "data" / "profiles" / "large.json").read_text(encoding="utf-8"))
         self.assertEqual((memory["sha"], memory["profile"]), ("abc1234567", "large"))
+        # Без исхода ночь приняла бы красную вершину за проверенную.
+        self.assertEqual(memory["failed_jobs"], ["Rust (macos-15)"])
         self.assertIn("записана", note)
 
         # Тег идёт профилем `release` без Windows: памятью он быть не может,
