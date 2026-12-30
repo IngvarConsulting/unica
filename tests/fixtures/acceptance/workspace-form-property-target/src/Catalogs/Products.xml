@@ -6,6 +6,8 @@
 		</Properties>
 		<ChildObjects>
 			<Form>Display</Form>
+			<Form>DefaultWidth</Form>
+			<Form>PrefixedWidth</Form>
 		</ChildObjects>
 	</Catalog>
 </MetaDataObject>

@@ -324,7 +324,7 @@ fn replace_root_lines(xml_text: &mut String, name: &str, lines: &[String]) -> Re
         return Ok(());
     }
     let own = rank(name).ok_or_else(|| format!("unknown form property `{name}`"))?;
-    let (at, indent, title_namespaces) = {
+    let (at, indent, namespaces) = {
         let document = parse(xml_text)?;
         let root = document.root_element();
         let next = root
@@ -334,18 +334,18 @@ fn replace_root_lines(xml_text: &mut String, name: &str, lines: &[String]) -> Re
             .ok_or_else(|| "the form root has no AutoCommandBar".to_string())?;
         let span = line_span(xml_text, next.range())?;
         let indent = xml_text[span.start..next.range().start].to_string();
-        let mut title_namespaces = String::new();
+        let mut namespaces = String::new();
+        let form = crate::root::FORM_LOGFORM_NS;
+        if root.lookup_namespace_uri(None) != Some(form) {
+            namespaces.push_str(&format!(" xmlns=\"{form}\""));
+        }
         if name == TITLE {
-            let form = crate::root::FORM_LOGFORM_NS;
-            if root.lookup_namespace_uri(None) != Some(form) {
-                title_namespaces.push_str(&format!(" xmlns=\"{form}\""));
-            }
             let core = crate::codec::FORM_V8_NS;
             if root.lookup_namespace_uri(Some("v8")) != Some(core) {
-                title_namespaces.push_str(&format!(" xmlns:v8=\"{core}\""));
+                namespaces.push_str(&format!(" xmlns:v8=\"{core}\""));
             }
         }
-        (span.start, indent, title_namespaces)
+        (span.start, indent, namespaces)
     };
     let newline = if xml_text.contains("\r\n") {
         "\r\n"
@@ -356,8 +356,9 @@ fn replace_root_lines(xml_text: &mut String, name: &str, lines: &[String]) -> Re
         .iter()
         .enumerate()
         .map(|(index, line)| {
-            if index == 0 && !title_namespaces.is_empty() {
-                let opening = line.replacen("<Title>", &format!("<Title{title_namespaces}>"), 1);
+            if index == 0 && !namespaces.is_empty() {
+                let opening =
+                    line.replacen(&format!("<{name}>"), &format!("<{name}{namespaces}>"), 1);
                 format!("{indent}{opening}{newline}")
             } else {
                 format!("{indent}{line}{newline}")
