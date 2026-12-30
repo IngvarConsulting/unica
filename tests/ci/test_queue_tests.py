@@ -198,6 +198,35 @@ class ChoiceTests(unittest.TestCase):
                 self.assertNotIn("-p", command)
                 self.assertNotIn("--exclude", command)
 
+    def test_paths_outside_ascii_select_like_any_other(self) -> None:
+        """Файл с кириллицей в имени выбирает свой крейт, крейты по упоминанию и приёмку."""
+        paths = ["crates/a/tests/fixtures/src/Languages/Русский.xml",
+                 "tests/fixtures/acceptance/src/Catalogs/Валюты и курсы.xml",
+                 "tests/fixtures/formats/platform_xml/Роли.xml"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git = lambda *arguments: subprocess.run(["git", *arguments], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+            git("init", "-q")
+            # Умолчание git; локальное значение разработчика не должно прятать дефект.
+            git("config", "core.quotePath", "true")
+            identity = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+            git(*identity, "commit", "-q", "--allow-empty", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            for path in paths:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text("x", encoding="utf-8")
+            reader = root / "crates/coder/src/читает формат.rs"
+            reader.parent.mkdir(parents=True)
+            reader.write_text('"tests/fixtures/formats"', encoding="utf-8")
+            git("add", ".")
+            git(*identity, "commit", "-q", "-m", "head")
+            found = queue.changed_paths(base, "HEAD", root)
+            self.assertEqual(sorted(found), sorted([*paths, "crates/coder/src/читает формат.rs"]))
+            self.assertEqual(queue.mentions("tests/fixtures/formats", root), ["crates/coder/src/читает формат.rs"])
+            choice = queue.choose(paths, DIRS, DEPENDENTS, find=lambda text: queue.mentions(text, root))
+        self.assertEqual(choice.packages, ("unica-a", "unica-coder"))
+        self.assertTrue(queue.needs_acceptance([path for path in found if "acceptance" in path], DIRS, DEPENDENTS))
+
     def test_a_failed_diff_runs_everything(self) -> None:
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(Path(directory) / "o")}):
             with mock.patch.object(queue.subprocess, "check_output", side_effect=OSError("no git")):
@@ -252,7 +281,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_a_resolved_choice_writes_the_acceptance_output(self) -> None:
         real = queue.workspace()
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(Path(directory) / "o")}):
-            with mock.patch.object(queue.subprocess, "check_output", return_value="\n".join(RECORD_2793) + "\n"), \
+            with mock.patch.object(queue.subprocess, "check_output", return_value="\0".join(RECORD_2793) + "\0"), \
                     mock.patch.object(queue, "workspace", return_value=real):
                 self.assertEqual(queue.main(["--base", "a", "--head", "b", "--dry-run"]), 0)
             self.assertEqual((Path(directory) / "o").read_text(encoding="utf-8"), "full=false\nacceptance=true\n")
