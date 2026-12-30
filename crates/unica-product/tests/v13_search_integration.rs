@@ -3163,6 +3163,21 @@ fn references_search_uses_at_and_pages_classified_matches() {
     assert_eq!(first["data"]["matches"][0]["area"], "modules");
     assert_eq!(first["data"]["matches"][0]["line"], 2);
     let next = first["cursor"].as_str().expect("second page exists");
+
+    // EDT remains in the project map without changing the admitted actor.
+    let legacy_marker = root.path().join("legacy/Configuration/Configuration.mdo");
+    std::fs::create_dir_all(legacy_marker.parent().unwrap()).unwrap();
+    std::fs::write(&legacy_marker, "<mdclass:Configuration/>").unwrap();
+    let declare_edt = |name: &str| {
+        std::fs::write(
+            root.path().join("v8project.yaml"),
+            format!(
+                "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: .\n  - name: '{name}'\n    type: EXTENSION\n    path: legacy\n"
+            ),
+        )
+        .unwrap();
+    };
+    declare_edt("legacy");
     let second = mcp.completed_tool_call(call_tool(
         3,
         "unica.search",
@@ -3172,6 +3187,10 @@ fn references_search_uses_at_and_pages_classified_matches() {
     ));
     assert_eq!(second["ok"], true, "{second:#}");
     assert_eq!(second["data"]["matches"][0]["line"], 3);
+    assert_eq!(
+        second["data"]["sourceCoverage"],
+        first["data"]["sourceCoverage"]
+    );
     assert!(second["cursor"].is_null(), "{second:#}");
     std::fs::write(
         root.path().join("CommonModules/Main/Ext/Module.bsl"),
@@ -3188,6 +3207,10 @@ fn references_search_uses_at_and_pages_classified_matches() {
         json!({"corpus":"references","at":at}),
     ));
     assert_eq!(unstaged["ok"], true, "{unstaged:#}");
+    assert_eq!(
+        unstaged["data"]["sourceCoverage"],
+        json!({"complete":false,"omittedSourceSets":["legacy"]})
+    );
     assert_eq!(
         unstaged["data"]["matches"],
         json!([
@@ -3241,5 +3264,33 @@ fn references_search_uses_at_and_pages_classified_matches() {
             {"at":"main:ExchangePlan.Primary","area":"properties","property":"Content"}
         ])
     );
+
+    for (id, name) in [(7, "/private/invalid-name"), (8, "main")] {
+        declare_edt(name);
+        let current = mcp.completed_tool_call(call_tool(
+            id,
+            "unica.search",
+            json!({"corpus":"references","at":at}),
+        ));
+        assert_eq!(current["ok"], true, "{current:#}");
+        assert_eq!(current["data"]["matches"], updated["data"]["matches"]);
+        assert_eq!(
+            current["data"]["sourceCoverage"],
+            json!({"complete":false,"omittedSourceSets":[]})
+        );
+        assert!(current["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Some omitted source sets cannot be named by a logical address"));
+        assert!(!current.to_string().contains("/private/invalid-name"));
+    }
+
+    let replay = mcp.completed_tool_call(call_tool(
+        9,
+        "unica.search",
+        json!({"corpus":"references","at":at,"limit":1,"cursor":next}),
+    ));
+    assert_eq!(replay["data"], second["data"]);
+    assert_eq!(replay["summary"], second["summary"]);
     mcp.finish();
 }
