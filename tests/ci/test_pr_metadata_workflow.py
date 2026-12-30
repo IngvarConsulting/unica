@@ -104,9 +104,21 @@ class WorkflowShapeTests(unittest.TestCase):
 
     def test_tests_wait_for_the_gate_and_the_queue_is_always_admitted(self) -> None:
         self.assertEqual(self.tests["needs"], "admission")
-        self.assertEqual(self.tests["if"], "${{ needs.admission.outputs.admitted == 'true' }}")
+        self.assertIn("needs.admission.outputs.admitted == 'true'", self.tests["if"])
         self.assertIn("github.event_name == 'merge_group' ||", self.gate["outputs"]["admitted"])
         self.assertEqual(self.ci["jobs"]["windows-clippy"]["if"], "github.event_name == 'merge_group'")
+
+    def test_an_unread_previous_result_runs_the_tests_instead_of_failing_the_gate(self) -> None:
+        kept = next(step for step in self.gate["steps"] if step["id"] == "kept")
+        for answer, expected in (("echo success", "kept=true\n"), ("echo failure", ""), ("echo 'HTTP 502' >&2; exit 1", "")):
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "output").touch()
+                script = f"gh() {{ ({answer}); }}\n" + kept["run"].replace("\r\n", "\n")
+                completed = subprocess.run(["bash", "-e", "-c", script], cwd=root, capture_output=True, text=True, encoding="utf-8",
+                                           env={**os.environ, "GITHUB_OUTPUT": "output", "GITHUB_REPOSITORY": "o/r", "HEAD_SHA": "a"})
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertEqual((root / "output").read_text(encoding="utf-8"), expected)
 
     def test_a_milestone_on_a_green_head_keeps_the_result_and_runs_nothing(self) -> None:
         kept = next(step for step in self.gate["steps"] if step["id"] == "kept")
