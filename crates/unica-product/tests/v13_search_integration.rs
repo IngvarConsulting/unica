@@ -3383,3 +3383,135 @@ fn references_search_uses_at_and_pages_classified_matches() {
     assert_eq!(replay["summary"], second["summary"]);
     mcp.finish();
 }
+
+/// rule: INV.WIRE.SEARCH-CORPUS
+/// rule: INV.SOURCE.STAGED-REFERENCE-SNAPSHOT
+#[test]
+fn references_search_distinguishes_own_declarations_from_other_owners() {
+    let root = tempfile::tempdir().unwrap();
+    body_workspace(root.path(), b"// reference fixture\n");
+    let write = |path: &str, body: &str| {
+        let path = root.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">{body}</MetaDataObject>"#
+        )).unwrap();
+    };
+    let bot_uuid = "a8177e6b-6c55-eff8-30d5-1e9f1645ac66";
+    let bot = |name| {
+        format!(
+            r#"<Bot uuid="{bot_uuid}"><Properties><Name>{name}</Name><Predefined>true</Predefined></Properties></Bot>"#
+        )
+    };
+    write("Bots/Assistant.xml", &bot("Assistant"));
+    write(
+        "Subsystems/Administration.xml",
+        r#"<Subsystem uuid="38aa99bb-31bf-5690-bdc8-638aab6ff157"><Properties><Name>Administration</Name><Content><xr:Item xsi:type="xr:MDObjectRef">Bot.Assistant</xr:Item></Content></Properties></Subsystem>"#,
+    );
+    write(
+        "Sequences/Stock.xml",
+        r#"<Sequence uuid="5b8540f4-5d1c-50de-a24a-b4f78aea3cb6"><InternalInfo><xr:GeneratedType name="SequenceRecord.Stock" category="Record"><xr:TypeId>e8a9d8df-7470-5cbd-a8d1-193b1a4d218c</xr:TypeId><xr:ValueId>4741e5c9-6fad-5382-a851-618b34c27512</xr:ValueId></xr:GeneratedType></InternalInfo><Properties><Name>Stock</Name></Properties><ChildObjects><Dimension uuid="6bff169a-659e-5f71-9cd3-fb4dfea68f90"><Properties><Name>Warehouse</Name></Properties></Dimension></ChildObjects></Sequence>"#,
+    );
+    write(
+        "FilterCriteria/Owner.xml",
+        r#"<FilterCriterion uuid="28f62fb2-ce0f-5515-95e3-152363df0320"><Properties><Name>Owner</Name></Properties><ChildObjects><Form>Main</Form></ChildObjects></FilterCriterion>"#,
+    );
+    let form_directory = root.path().join("FilterCriteria/Owner/Forms");
+    std::fs::create_dir_all(&form_directory).unwrap();
+    let form = include_bytes!("../../../tests/fixtures/acceptance/workspace-form-attribute-remove/src/Reports/CorpusReport/Forms/Main.xml");
+    std::fs::write(form_directory.join("Main.xml"), form).unwrap();
+
+    let configuration = root.path().join("Configuration.xml");
+    let source = std::fs::read_to_string(&configuration).unwrap().replace(
+        "</ChildObjects>",
+        "<Bot>Assistant</Bot><Subsystem>Administration</Subsystem><Sequence>Stock</Sequence><FilterCriterion>Owner</FilterCriterion></ChildObjects>",
+    );
+    std::fs::write(&configuration, &source).unwrap();
+    let stage = || {
+        assert!(Command::new("git")
+            .args(["add", "--all", "--", "."])
+            .current_dir(root.path())
+            .status()
+            .unwrap()
+            .success());
+    };
+    stage();
+
+    let mut mcp = McpProcess::start(root.path());
+    initialize_body_mcp(&mut mcp);
+    let search = |mcp: &mut McpProcess, id: u64, at: &str| {
+        let response = mcp.completed_tool_call(call_tool(
+            id,
+            "unica.search",
+            json!({
+                "corpus": "references", "at": at, "limit": 50,
+            }),
+        ));
+        assert_eq!(response["ok"], true, "{response:#}");
+        assert_eq!(response["data"]["sourceCoverage"]["complete"], true);
+        response["data"]["matches"].clone()
+    };
+    let at = "main:Bot.Assistant";
+    let incoming =
+        json!({"at": "main:Subsystem.Administration", "property": "Content", "area": "properties"});
+    assert_eq!(search(&mut mcp, 2, at), json!([incoming]));
+    assert_eq!(
+        search(&mut mcp, 3, "main:Sequence.Stock"),
+        json!([
+            {"at": "main:Sequence.Stock", "property": "GeneratedType", "area": "properties"},
+        ])
+    );
+    assert_eq!(search(&mut mcp, 4, "main:FilterCriterion.Owner"), json!([]));
+
+    write("Bots/Duplicate.xml", &bot("Duplicate"));
+    std::fs::write(
+        &configuration,
+        source.replace("</ChildObjects>", "<Bot>Duplicate</Bot></ChildObjects>"),
+    )
+    .unwrap();
+    // The identical bytes under a different, unregistered path are not the
+    // owner's proven form declaration.
+    std::fs::write(form_directory.join("Other.xml"), form).unwrap();
+    stage();
+    let duplicate = "metadata UUID is also declared by this object";
+    assert_eq!(
+        search(&mut mcp, 5, at),
+        json!([
+            {"at": "main:Bot.Duplicate", "property": duplicate, "area": "properties"},
+            incoming,
+        ])
+    );
+    assert_eq!(
+        search(&mut mcp, 6, "main:FilterCriterion.Owner"),
+        json!([
+            {"at": "main:FilterCriterion.Owner.Form.Other", "property": duplicate, "area": "properties"},
+        ])
+    );
+
+    let refused = mcp.completed_tool_call(call_tool(
+        7,
+        "unica.apply",
+        json!({
+            "at": at, "ops": [{"op": "object.remove", "args": {}}],
+        }),
+    ));
+    assert_eq!(refused["ok"], false, "{refused:#}");
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "invalid_state",
+        "{refused:#}"
+    );
+    assert!(
+        refused["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| {
+                diagnostic["code"] == "blocking_references"
+                    && diagnostic["references"]
+                        == json!([format!("`main:Bot.Duplicate` → {duplicate}")])
+            }),
+        "{refused:#}"
+    );
+    assert!(refused["data"].get("executionToken").is_none());
+    mcp.finish();
+}
