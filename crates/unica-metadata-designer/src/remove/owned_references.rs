@@ -111,6 +111,18 @@ impl OwnedRemovalReferences {
         })
     }
 
+    /// Inline members are declared with the owner. A form has its own
+    /// descriptor, named by the final component of its proved form name.
+    pub(super) fn declarations(&self) -> impl Iterator<Item = (Option<&str>, Uuid)> {
+        self.0.iter().map(|(id, kind)| {
+            let form = match kind {
+                OwnedKind::Form(qualified) => qualified.rsplit('.').next(),
+                _ => None,
+            };
+            (form, *id)
+        })
+    }
+
     fn lookup(&self, text: &str) -> Option<&OwnedKind> {
         parse_uuid(text.trim()).and_then(|id| self.0.get(&id))
     }
@@ -276,7 +288,7 @@ impl OwnedRemovalReferences {
     }
 }
 
-fn parse_uuid(raw: &str) -> Option<Uuid> {
+pub(super) fn parse_uuid(raw: &str) -> Option<Uuid> {
     if raw.len() == 36 {
         Uuid::try_parse(raw).ok()
     } else {

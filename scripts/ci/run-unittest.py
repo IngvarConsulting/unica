@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Прогон набора `unittest` с записью результатов в формате Allure.
 
-Замена `python -m unittest discover` один в один: тот же поиск, тот же
-текстовый вывод, тот же код выхода. Сверх того — свой класс результата,
+Замена `python -m unittest discover` один в один: тот же поиск, тот же код выхода.
+В GitHub Actions подслучаи выводятся на уровне метода. Сверх того — свой класс результата,
 который пишет `{uuid}-result.json` на каждый тест, когда указан `--results`.
 Без него набор идёт как раньше и ничего не пишет.
 
@@ -105,53 +105,65 @@ class TempLedger:
 
 
 class AllureResult(unittest.TextTestResult):
-    """Пишет запись в момент завершения теста; текстовый вывод не трогает."""
+    """Сопоставляет результат метода с планом Allure."""
 
-    _method_events: list[tuple[unittest.TestCase, str, str | None, str | None]] | None = None
     out: Path | None = None
     runner_name = "local"
     profile = "all"
     suite_name = ""
     sizes = Sizes([])
     temp: TempLedger | None = None
+    _started = (None, None)
+    public_report = os.environ.get("GITHUB_ACTIONS") == "true"
 
     def startTest(self, test):
-        self._method_events = []
+        if self.public_report:
+            # Подробный режим unittest печатает параметры ещё до stopTest.
+            self.showAll = False
+            self._before = len(self.errors), len(self.failures)
+            self._public_subtest = False
         super().startTest(test)
         self._started = (test, allure_results.now_ms())
+        self._pending: list[tuple[str, str, str | None]] = []
+        self._has_subtest_result = False
         self._temp_before = self.temp.entries() if self.temp is not None else set()
 
     def stopTest(self, test):
         super().stopTest(test)
+        # Даже после сбоя или пропуска метода может упасть subTest в очистке.
+        # Две записи одного метода Allure примет за повтор и может скрыть сбой.
+        if self.public_report and self._public_subtest:
+            # В конце прогона unittest печатает эти записи даже без --results.
+            # Сохраняем счётчики, включая ошибки метода при очистке.
+            errors, failures = self._before
+            status = "skipped"
+            if len(self.failures) > failures:
+                status = "failed"
+            if len(self.errors) > errors:
+                status = "broken"
+            for entries, start in ((self.errors, errors), (self.failures, failures)):
+                entries[start:] = [(test, "")] * (len(entries) - start)
+            self._emit(test, status)
+        elif self._has_subtest_result:
+            messages = [msg for kind, msg, _ in self._pending if kind != "skipped"]
+            skips = [msg for kind, msg, _ in self._pending if kind == "skipped"]
+            if messages:
+                status = "broken" if any(kind == "broken" for kind, _, _ in self._pending) else "failed"
+                messages.extend(f"skipped: {msg}" for msg in skips)
+                traces = [trace for _, _, trace in self._pending if trace]
+                self._emit(test, status, "\n".join(messages), "\n".join(traces))
+            else:
+                self._emit(test, "skipped", "\n".join(skips))
+        else:
+            for status, message, trace in self._pending:
+                self._emit(test, status, message, trace)
         if self.temp is not None:
             left = self.temp.record(test.id(), getattr(self, "_temp_before", set()))
             if left:
                 self.stream.writeln(f"\nоставил во временном каталоге: {test.id()}: {', '.join(left)}")
 
-        # Даже после отказа метода очистка может пропустить подтест.
-        # Все причины относятся к одному методу плана, повторы скроют их в Allure.
-        events, self._method_events = self._method_events, None
-        if not any(case is not test and status == "skipped" for case, status, _, _ in events):
-            for event in events:
-                self._emit(*event)
-            return
-
-        skips = [msg for _, status, msg, _ in events if status == "skipped"]
-        failures = [(status, msg, trace) for _, status, msg, trace in events if status in ("failed", "broken")]
-        if not failures:
-            self._emit(test, "skipped", "\n".join(skips))
-            return
-        status = "broken" if any(kind == "broken" for kind, _, _ in failures) else "failed"
-        messages = [msg for _, msg, _ in failures]
-        messages.extend(f"skipped: {reason}" for reason in skips)
-        traces = [trace for _, _, trace in failures if trace]
-        self._emit(test, status, "\n".join(messages), "\n".join(traces))
-
     def _emit(self, test, status, message=None, trace=None, *, scope_skip=False):
         if self.out is None:
-            return
-        if self._method_events is not None:
-            self._method_events.append((test, status, message, trace))
             return
         cls = test.__class__
         method_name = getattr(test, "_testMethodName", None)
@@ -178,7 +190,7 @@ class AllureResult(unittest.TextTestResult):
                     sub_suite = size_id = test_id[len(prefix):-1]
                     break
         stop = allure_results.now_ms()
-        started_test, started_at = getattr(self, "_started", (None, None))
+        started_test, started_at = self._started
         start = started_at if started_test is test else stop
         allure_results.write(
             self.out,
@@ -209,17 +221,47 @@ class AllureResult(unittest.TextTestResult):
         super().addSuccess(test)
         self._emit(test, "passed")
 
+    def _record(self, test, status, message, trace=None):
+        if self._started[0] is test:
+            self._pending.append((status, message, trace))
+        else:
+            # Фикстуры класса и модуля не получают свой stopTest.
+            self._emit(test, status, message, trace)
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if self.public_report and err is not None:
+            self._public_subtest = True
+            return
+        if err is None or self.out is None:
+            return
+        self._has_subtest_result = True
+        status = "failed" if issubclass(err[0], test.failureException) else "broken"
+        context = subtest.id()
+        reason = "".join(traceback.format_exception_only(*err[:2])).rstrip()
+        trace = "".join(traceback.format_exception(*err))
+        self._record(test, status, f"{context}: {reason}", f"{context}\n{trace}")
+
     def addFailure(self, test, err):
         super().addFailure(test, err)
-        self._emit(test, "failed", str(err[1]), "".join(traceback.format_exception(*err)))
+        self._record(test, "failed", str(err[1]), "".join(traceback.format_exception(*err)))
 
     def addError(self, test, err):
         super().addError(test, err)
-        self._emit(test, "broken", f"{err[0].__name__}: {err[1]}", "".join(traceback.format_exception(*err)))
+        self._record(test, "broken", f"{err[0].__name__}: {err[1]}", "".join(traceback.format_exception(*err)))
 
     def addSkip(self, test, reason):
+        method = self._started[0]
+        is_subtest = method is not None and getattr(test, "test_case", None) is method
+        if self.public_report and is_subtest:
+            self._public_subtest = True
+            super().addSkip(method, "")
+            return
         super().addSkip(test, reason)
-        self._emit(test, "skipped", reason)
+        if is_subtest:
+            self._has_subtest_result = True
+            test = method
+        self._record(test, "skipped", reason)
 
     def addExpectedFailure(self, test, err):
         super().addExpectedFailure(test, err)

@@ -83,7 +83,10 @@ class ReceiptTerminalCodecBoundaryTests(unittest.TestCase):
             write_tree(root, {rogue: "fn bypass() { PreparedWireFrame::new(frame); }\n"})
             result = run_guard(root)
         self.assertEqual(result.returncode, 1)
-        self.assertIn(f"{rogue}:1: PreparedWireFrame::new is owned by terminal_codec", result.stdout)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [f"{rogue.as_posix()}:1: PreparedWireFrame::new is owned by terminal_codec"],
+        )
 
     def test_compliant_layout_passes_through_root_cli(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

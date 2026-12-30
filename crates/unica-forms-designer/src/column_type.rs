@@ -243,10 +243,19 @@ fn supported_shape(node: Node<'_, '_>) -> Result<Vec<String>, ColumnTypeError> {
     let emitted = emit(&type_name)?;
     let emitted_doc = Document::parse(&emitted).map_err(|error| invalid(error.to_string()))?;
     let (_, emitted_shape) = canonical_type(emitted_doc.root_element())?;
-    if shape != emitted_shape {
+    // An unqualified string reads as "string". Its writer spells out length 0
+    // and Variable. Compare all explicit qualifiers, but keep the expanded
+    // shape for no-op detection so an unchanged string retains its source bytes.
+    let implicit_string = !shape
+        .iter()
+        .any(|item| item.starts_with("<v8:StringQualifiers>"));
+    let comparable = emitted_shape
+        .iter()
+        .filter(|item| !implicit_string || !item.starts_with("<v8:StringQualifiers>"));
+    if !shape.iter().eq(comparable) {
         return Err(invalid("existing form member type cannot be rewritten without losing unsupported content or qualifiers"));
     }
-    Ok(shape)
+    Ok(emitted_shape)
 }
 
 /// Read a TypeDescription from a checked container (including ValueList Settings).
@@ -449,6 +458,64 @@ mod tests {
             .replace(&format!(" xmlns=\"{FORM}\""), "");
         assert!(new.contains("<v8:TypeSet>cfg:DocumentRef</v8:TypeSet>"));
         assert_eq!(after, before.replacen(&old, &new, 1));
+    }
+
+    // rule: INV.WIRE.V13-CAN-DICTIONARY
+    #[test]
+    fn implicit_string_allows_setting_length_and_repeating_the_same_type() {
+        let old = "<Type><v8:Type>xs:string</v8:Type></Type>";
+        for column in [None, Some("Value")] {
+            let mut before = form(old).replace(
+                "<Form ",
+                r#"<Form xmlns:xs="http://www.w3.org/2001/XMLSchema" "#,
+            );
+            if column.is_none() {
+                before = before.replace(
+                    "<Attributes>",
+                    &format!(r#"<Attributes><Attribute name="Text" id="4">{old}</Attribute>"#),
+                );
+            }
+            let name = if column.is_some() { "Rows" } else { "Text" };
+            let mut after = before.clone();
+            apply_to_member(&mut after, name, column, "string").unwrap();
+            assert_eq!(after, before);
+            apply_to_member(&mut after, name, column, "string(40)").unwrap();
+            let expected = before.replacen(
+                old,
+                &emit_body("string(40)").unwrap().replace('\n', "\r\n"),
+                1,
+            );
+            assert_eq!(after, expected);
+            apply_to_member(&mut after, name, column, "string(40)").unwrap();
+            assert_eq!(after, expected);
+        }
+    }
+
+    #[test]
+    fn implicit_string_does_not_hide_other_members_or_invalid_qualifiers() {
+        let member = "<v8:Type>xs:string</v8:Type>";
+        let xml = |extra: &str| {
+            form(&format!(
+                r#"<Type xmlns:xs="http://www.w3.org/2001/XMLSchema">{member}{extra}</Type>"#
+            ))
+        };
+        let original = xml("<v8:Type>xs:boolean</v8:Type>");
+        let mut after = original.clone();
+        apply(&mut after, "Rows", "Value", "boolean | string(0)").unwrap();
+        assert_eq!(after, original);
+        for extra in [
+            "<v8:StringQualifiers/>",
+            "<v8:StringQualifiers><v8:Unknown/></v8:StringQualifiers>",
+            "<v8:Type>xs:decimal</v8:Type>",
+        ] {
+            let original = xml(extra);
+            let mut after = original.clone();
+            assert!(matches!(
+                apply(&mut after, "Rows", "Value", "string(40)"),
+                Err(ColumnTypeError::Invalid(_))
+            ));
+            assert_eq!(after, original);
+        }
     }
 
     #[test]

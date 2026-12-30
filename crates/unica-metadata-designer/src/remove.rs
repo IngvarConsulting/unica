@@ -5,7 +5,7 @@ use memchr::memmem;
 pub use owned_references::OwnedRemovalReferences;
 use roxmltree::{Document, Node};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -1132,6 +1132,16 @@ pub fn meta_remove_references(
     text: &str,
     search: &MetaRemoveSearch,
 ) -> Vec<MetaRemoveReference> {
+    meta_references(source_set, relative, text, search, None)
+}
+
+fn meta_references(
+    source_set: &str,
+    relative: &Path,
+    text: &str,
+    search: &MetaRemoveSearch,
+    own_declarations: Option<&BTreeSet<uuid::Uuid>>,
+) -> Vec<MetaRemoveReference> {
     let is_bsl = relative
         .extension()
         .and_then(|ext| ext.to_str())
@@ -1215,7 +1225,14 @@ pub fn meta_remove_references(
             }
             continue;
         }
-        if descriptor && search.owned_references.duplicate_owner(node) {
+        if descriptor
+            && search.owned_references.duplicate_owner(node)
+            && !own_declarations.is_some_and(|ids| {
+                node.attribute("uuid")
+                    .and_then(owned_references::parse_uuid)
+                    .is_some_and(|id| ids.contains(&id))
+            })
+        {
             found.push(MetaRemoveReference::Metadata {
                 at: nested_referrer(source_set, &owner, node),
                 property: "metadata UUID is also declared by this object".to_string(),

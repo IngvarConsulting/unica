@@ -64,7 +64,7 @@ pub fn search(
             stage(read_error(error))
         }
     })?;
-    let query = ReferenceQuery::new(layout, name, &descriptor_bytes, |form| {
+    let query = ReferenceQuery::for_search(layout, name, &descriptor_bytes, |form| {
         read(&payload.join("Forms").join(form).with_extension("xml"))
             .map_err(|error| error.to_string())
     })
@@ -155,12 +155,9 @@ pub fn search(
             ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error.to_string())
         })?;
         let rows = query
-            .references(
-                binding.source_set_name(),
-                path,
-                text.trim_start_matches('\u{feff}'),
-                |relative| read(relative).map_err(|error| error.to_string()),
-            )
+            .search_references(binding.source_set_name(), path, text, |relative| {
+                read(relative).map_err(|error| error.to_string())
+            })
             .map_err(|message| ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message))?;
         matches.entry(area).or_default().extend(rows);
         Ok(())
