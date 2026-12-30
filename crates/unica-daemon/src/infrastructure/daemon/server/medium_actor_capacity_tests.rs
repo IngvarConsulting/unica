@@ -17583,14 +17583,14 @@ fn configuration_overview_freezes_counts_and_never_reloads_for_a_cursor() {
             };
             Ok(ProviderReadOutcome {
                 provider: self.identity(),
-                ok: true,
+                ok: n != 5,
                 summary: String::new(),
                 warnings: vec![],
                 errors: vec![],
                 artifacts: vec![],
                 stdout: None,
                 stderr: None,
-                data: Some(CodeIntelligenceReadData::GraphOverview(graph)),
+                data: (n != 5).then_some(CodeIntelligenceReadData::GraphOverview(graph)),
             })
         }
     }
@@ -17688,4 +17688,6 @@ fn configuration_overview_freezes_counts_and_never_reloads_for_a_cursor() {
         degraded["props"]["graph"],
         serde_json::json!({"state":"unavailable","reason":"graphUnavailable","sourceSets":["main"]})
     );
+    let malformed = view(serde_json::json!({"at":at}));
+    assert_eq!(malformed.diagnostics[0]["code"], "invalid_result");
 }

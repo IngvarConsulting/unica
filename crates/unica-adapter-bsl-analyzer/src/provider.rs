@@ -287,20 +287,7 @@ impl CodeIntelligenceProvider for BslAnalyzerProvider<'_> {
                 deadline.finite_remaining().map_err(|e| e.to_string())?,
                 cancellation,
             )?;
-            let value: Value = serde_json::from_str(&output.result_text)
-                .map_err(|_| "invalid graph overview JSON")?;
-            let overview = parse_overview(&value)?;
-            return Ok(ProviderReadOutcome {
-                provider: ProviderId::BslAnalyzer.identity(),
-                ok: true,
-                summary: String::new(),
-                warnings: Vec::new(),
-                errors: Vec::new(),
-                artifacts: Vec::new(),
-                stdout: None,
-                stderr: None,
-                data: Some(CodeIntelligenceReadData::GraphOverview(overview)),
-            });
+            return Ok(overview_outcome(&output.result_text));
         }
         if let CodeIntelligenceReadRequest::CallGraph {
             id,
@@ -1080,6 +1067,32 @@ pub fn parse_call_graph_answer(
     })
 }
 
+// Ошибка транспорта остаётся Err. Полученный, но повреждённый ответ
+// должен дойти до сервиса как невалидный результат поставщика.
+fn overview_outcome(text: &str) -> ProviderReadOutcome {
+    let result = serde_json::from_str::<Value>(text)
+        .map_err(|_| "invalid graph overview JSON".to_owned())
+        .and_then(|value| parse_overview(&value));
+    let (data, errors) = match result {
+        Ok(graph) => (
+            Some(CodeIntelligenceReadData::GraphOverview(graph)),
+            Vec::new(),
+        ),
+        Err(error) => (None, vec![error]),
+    };
+    ProviderReadOutcome {
+        provider: ProviderId::BslAnalyzer.identity(),
+        ok: data.is_some(),
+        summary: String::new(),
+        warnings: Vec::new(),
+        errors,
+        artifacts: Vec::new(),
+        stdout: None,
+        stderr: None,
+        data,
+    }
+}
+
 fn parse_overview(value: &Value) -> Result<GraphOverview, String> {
     if value["status"] == "loading" {
         return Ok(GraphOverview::Indexing);
@@ -1139,6 +1152,10 @@ fn parse_overview(value: &Value) -> Result<GraphOverview, String> {
 
 #[test]
 fn overview_requires_proven_counts_and_freshness() {
+    for raw in ["{", "{}"] {
+        let outcome = overview_outcome(raw);
+        assert!(!outcome.ok && outcome.data.is_none() && !outcome.errors.is_empty());
+    }
     let answer = json!({"freshness":{"source":"graph","revision":4,"stale":false,"completeness":{"status":"complete"}},"result":{"modules":2,"methods":3,"nodes":4,"edges":0,"client_to_server_edges":0}});
     assert!(matches!(
         parse_overview(&answer),
