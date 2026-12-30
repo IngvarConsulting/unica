@@ -233,6 +233,20 @@ jobs:
           target_sha() {
             gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$1" --jq '.object.sha' 2>/dev/null
           }
+          registry() {
+            gh api "repos/$GITHUB_REPOSITORY/contents/CONTRIBUTORS.md?ref=$1" "${raw[@]}" 2>/dev/null
+          }
+          # Когда целевая ветка уходит вперёд, GitHub не пересчитывает пробное слияние открытого
+          # PR, и запросы к API его не обновляют: ждать нечего. Устаревшее слияние не читается.
+          # Но если PR не менял реестр от точки ветвления, слияние оставит в нём ровно то, что
+          # лежит в целевой ветке сейчас. PR, который меняет реестр, ждёт свежего слияния.
+          registry_untouched() {
+            local fork
+            fork="$(gh api "repos/$GITHUB_REPOSITORY/compare/$1...$2" --jq '.merge_base_commit.sha' 2>/dev/null)" &&
+              [[ "$fork" =~ ^[0-9a-f]{40}$ ]] &&
+              registry "$fork" > "$work/fork.md" && registry "$2" > "$work/own.md" &&
+              cmp -s "$work/fork.md" "$work/own.md"
+          }
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
             gh api "$pr" > "$work/pr.json"
             result="$GITHUB_SHA"
@@ -240,6 +254,7 @@ jobs:
           else
             result=
             parent=
+            problem="Не удалось определить дерево слияния PR и его первый родитель"
             for attempt in 1 2 3 4 5 6 7 8; do
               gh api "$pr" > "$work/pr.json"
               mergeable="$(jq -r '.mergeable' "$work/pr.json")"
@@ -249,22 +264,33 @@ jobs:
                 target="$(jq -er '.base.ref | @uri' "$work/pr.json")"
                 head="$(jq -r '.head.sha' "$work/pr.json")"
                 if [[ -n "$result" ]] && base="$(target_sha "$target")" &&
-                   parents="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$result" --jq '[.parents[].sha] | join(" ")' 2>/dev/null)" &&
-                   [[ "$parents" == "$base $head" ]]; then
-                  parent="$base"
-                  break
+                   parents="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$result" --jq '[.parents[].sha] | join(" ")' 2>/dev/null)"; then
+                  if [[ "$parents" == "$base $head" ]]; then
+                    parent="$base"
+                    break
+                  fi
+                  # Слияние с прежней вершиной целевой ветки.
+                  if [[ "$parents" == *" $head" ]]; then
+                    if registry_untouched "$base" "$head"; then
+                      parent="$base"
+                      result="$base"
+                      break
+                    fi
+                    problem="Не удалось определить дерево слияния PR: пробное слияние GitHub устарело, и не подтверждено, что PR не меняет CONTRIBUTORS.md. Влейте $(jq -r '.base.ref' "$work/pr.json") в ветку PR"
+                  fi
                 fi
+              elif [[ "$mergeable" == false ]]; then
+                problem="Не удалось определить дерево слияния PR: он конфликтует с целевой веткой. Разрешите конфликт"
               fi
               if [[ "$attempt" != 8 ]]; then sleep 4; fi
             done
           fi
           if [[ ! "$parent" =~ ^[0-9a-f]{40}$ || ! "$result" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Не удалось определить дерево слияния PR и его первый родитель"
+            echo "::error::${problem:-Не удалось определить дерево слияния PR и его первый родитель}"
             exit 1
           fi
           gh api "$pr/commits?per_page=100" --paginate --jq '.[]' > "$work/commits.jsonl"
-          if ! gh api "repos/$GITHUB_REPOSITORY/contents/CONTRIBUTORS.md?ref=$parent" "${raw[@]}" > "$work/base.md" 2>/dev/null ||
-             ! gh api "repos/$GITHUB_REPOSITORY/contents/CONTRIBUTORS.md?ref=$result" "${raw[@]}" > "$work/head.md" 2>/dev/null; then
+          if ! registry "$parent" > "$work/base.md" || ! registry "$result" > "$work/head.md"; then
             echo "::error::Не удалось прочитать CONTRIBUTORS.md до и после слияния PR"
             exit 1
           fi
