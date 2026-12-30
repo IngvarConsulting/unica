@@ -194,6 +194,64 @@ fn symbol_sets_local_and_global_limits_remain_visible() {
     assert!(counts.values().all(|n| *n == 40));
 }
 
+/// rule: INV.APP.CODE-SEARCH-RESULT-EVIDENCE
+#[test]
+fn symbol_sets_window_boundary_distinguishes_full_from_truncated() {
+    let store = Default::default();
+    for total in [199, 200, 201] {
+        let mut cursor = None;
+        let mut returned = 0;
+        loop {
+            let sets = ["a", "b", "c", "d", "e"].map(|name| {
+                let count = if name == "e" { total - 160 } else { 40 };
+                (name, section(name, count, false))
+            });
+            let r = page(&store, sets.into(), 50, cursor.as_deref());
+            assert!(r.ok);
+            let s = &r.data.as_ref().unwrap()["matches"][0];
+            assert_eq!(s["sourceCoverage"]["omitted"], json!([]));
+            assert_eq!(s["sourceCoverage"]["limited"], json!([]));
+            assert_eq!(s["sourceCoverage"]["complete"], total <= 200);
+            assert_eq!(s["searchComplete"], total <= 200);
+            assert_eq!(s["matches"]["total"], total);
+            if total <= 200 {
+                assert_eq!(s["status"], "ok");
+                assert!(s["termination"].is_null());
+                assert_eq!(s["matches"]["relation"], "exact");
+            } else {
+                assert_eq!(s["status"], "limitReached");
+                assert_eq!(s["termination"]["code"], "limitReached");
+                assert_eq!(s["matches"]["relation"], "lowerBound");
+            }
+            assert_eq!(
+                r.warnings.iter().any(|w| w
+                    .as_str()
+                    .is_some_and(|text| text.contains("200") && text.contains("narrow the query"))),
+                total >= 200
+            );
+            returned += s["hits"].as_array().unwrap().len();
+            assert!(returned <= 200);
+            cursor = r.cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(returned, total.min(200));
+    }
+}
+
+/// rule: INV.APP.CODE-SEARCH-RESULT-EVIDENCE
+#[test]
+fn symbol_sets_full_window_keeps_an_index_limit_without_eviction() {
+    let sets = ["a", "b", "c", "d"].map(|name| (name, section(name, 50, name == "d")));
+    let r = page(&Default::default(), sets.into(), 50, None);
+    let s = &r.data.as_ref().unwrap()["matches"][0];
+    assert_eq!(s["searchComplete"], false);
+    assert_eq!(s["matches"]["relation"], "lowerBound");
+    assert_eq!(s["sourceCoverage"]["limited"][0]["sourceSet"], "d");
+    assert_eq!(s["sourceCoverage"]["limited"][0]["reason"], "limitReached");
+}
+
 /// rule: INV.APP.SEARCH-CURSOR-OWNER
 #[test]
 fn symbol_sets_change_outside_global_window_invalidates_cursor() {

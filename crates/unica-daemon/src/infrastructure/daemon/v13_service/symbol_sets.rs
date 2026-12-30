@@ -149,6 +149,7 @@ pub(super) struct SymbolWindow {
     limited: Vec<Value>,
     indexes: BTreeMap<String, Value>,
     total: usize,
+    truncated: bool,
     identity: Option<ProviderIdentity>,
     failure: Option<ProviderSearchSection>,
 }
@@ -175,6 +176,7 @@ impl SymbolWindow {
             self.hits.insert((position, order), hit);
             if self.hits.len() > PROVIDER_SEARCH_FETCH_LIMIT {
                 self.hits.pop_last();
+                self.truncated = true;
             }
         }
         if section.index_build_id.is_some()
@@ -226,7 +228,7 @@ impl SymbolWindow {
     }
 
     pub(super) fn finish(self) -> Result<SearchWindow, Box<DomainResult>> {
-        let complete = self.failure.is_none() && self.hits.len() < PROVIDER_SEARCH_FETCH_LIMIT;
+        let complete = self.failure.is_none() && !self.truncated;
         let mut coverage = json!({
             "complete": complete,
             "searched": self.searched,
