@@ -8,7 +8,7 @@
 //! edit writes the same bytes.
 
 use crate::configuration::{
-    parse_cf_home_page_xml_strict, CfHomePageItem, CF_CAI_NS, CF_HP_NS, CF_XR_NS,
+    parse_cf_home_page_for_replacement, CfHomePageItem, CF_CAI_NS, CF_HP_NS, CF_XR_NS,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use unica_metadata::configuration::MainSectionCommandInterface;
@@ -388,7 +388,7 @@ pub struct HomePage {
 }
 
 pub fn parse_home_page(text: &str) -> Result<HomePage, String> {
-    let layout = parse_cf_home_page_xml_strict(text.trim_start_matches('\u{feff}'))?;
+    let layout = parse_cf_home_page_for_replacement(text)?;
     let items = |items: Vec<CfHomePageItem>| {
         items
             .into_iter()

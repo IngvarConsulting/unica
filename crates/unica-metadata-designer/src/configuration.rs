@@ -864,13 +864,35 @@ pub fn parse_cf_home_page_xml(text: &str) -> Option<CfHomePageLayout> {
     cf_home_page_layout(doc.root_element()).ok()
 }
 
-pub fn parse_cf_home_page_xml_strict(text: &str) -> Result<CfHomePageLayout, String> {
+fn home_page_document(text: &str) -> Result<Document<'_>, String> {
     let doc = Document::parse(text.trim_start_matches('\u{feff}'))
         .map_err(|error| format!("HomePageWorkArea.xml is malformed: {error}"))?;
     let root = doc.root_element();
     if root.tag_name().name() != "HomePageWorkArea" || root.tag_name().namespace() != Some(CF_HP_NS)
     {
         return Err("HomePageWorkArea.xml has a wrong root element".to_string());
+    }
+    Ok(doc)
+}
+
+pub fn parse_cf_home_page_xml_strict(text: &str) -> Result<CfHomePageLayout, String> {
+    cf_home_page_layout(home_page_document(text)?.root_element())
+}
+
+pub(crate) fn parse_cf_home_page_for_replacement(text: &str) -> Result<CfHomePageLayout, String> {
+    let doc = home_page_document(text)?;
+    let root = doc.root_element();
+    // A full replacement cannot reproduce foreign settings or extra attributes.
+    for node in root
+        .children()
+        .filter(|node| node.has_tag_name("MACommandInterfaceDisplays"))
+    {
+        if node.tag_name().namespace() != Some(CF_HP_NS) {
+            return Err("Cannot preserve MACommandInterfaceDisplays in another namespace".into());
+        }
+        if node.attributes().len() != 0 {
+            return Err("Cannot preserve attributes of MACommandInterfaceDisplays".into());
+        }
     }
     cf_home_page_layout(root)
 }

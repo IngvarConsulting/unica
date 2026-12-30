@@ -185,12 +185,18 @@ fn panels_and_home_page_publish_the_platform_bytes_and_read_back() {
 }
 
 fn workspace_with_display(display: &str) -> tempfile::TempDir {
+    workspace_with_display_element(&format!(
+        "<MACommandInterfaceDisplays>{display}</MACommandInterfaceDisplays>"
+    ))
+}
+
+fn workspace_with_display_element(element: &str) -> tempfile::TempDir {
     let root = workspace();
     let xml = format!(
         r#"<HomePageWorkArea xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20">
     <WorkingAreaTemplate>OneColumn</WorkingAreaTemplate>
     <Column/>
-    <MACommandInterfaceDisplays>{display}</MACommandInterfaceDisplays>
+    {element}
 </HomePageWorkArea>"#
     );
     std::fs::write(root.path().join("src/cf").join(HOME_PAGE), xml).unwrap();
@@ -237,6 +243,40 @@ fn home_page_display_rejects_a_bad_suffix_or_nested_element_without_writing() {
         );
         assert_eq!(result.diagnostics[0]["code"], "invalid_source", "{display}");
     }
+}
+
+fn assert_template_change_refused(element: &str, expected_display: &str) {
+    let root = workspace_with_display_element(element);
+    let runtime = runtime();
+    let props = root_props(&runtime, root.path());
+    assert_eq!(props["homePage"]["template"], "OneColumn");
+    assert_eq!(
+        props["homePage"]["mainSectionCommandInterface"],
+        expected_display
+    );
+    let result = refused(
+        &runtime,
+        root.path(),
+        "main:Configuration",
+        json!([{"op":"homePage.set","args":{"values":{"template":"TwoColumnsEqualWidth"}}}]),
+    );
+    assert_eq!(result.diagnostics[0]["code"], "invalid_source", "{element}");
+}
+
+#[test]
+fn home_page_template_change_keeps_foreign_display_element() {
+    assert_template_change_refused(
+        r#"<other:MACommandInterfaceDisplays xmlns:other="urn:other">Top</other:MACommandInterfaceDisplays>"#,
+        "DontUse",
+    );
+}
+
+#[test]
+fn home_page_template_change_keeps_extra_display_attribute() {
+    assert_template_change_refused(
+        r#"<MACommandInterfaceDisplays extra="keep">Bottom</MACommandInterfaceDisplays>"#,
+        "Bottom",
+    );
 }
 
 #[test]
