@@ -14,6 +14,7 @@ mod member_properties;
 mod metadata;
 #[cfg(test)]
 pub(crate) use metadata::address_coverage as metadata_address_coverage;
+pub(super) use metadata::metadata_collection;
 mod role;
 pub mod structured_properties;
 pub use metadata::borrowing_props;
@@ -2257,7 +2258,7 @@ fn observed_absent(value: &Value) -> bool {
 /// публикуется строкой НСтр в порядке источника, а переводы, которых НСтр
 /// не выражает, ответ называет в `limits`. Прочие составные значения не
 /// меняются.
-fn observed_value(value: &Value) -> Option<Value> {
+pub(super) fn observed_value(value: &Value) -> Option<Value> {
     let Some(object) = value.as_object() else {
         return Some(value.clone());
     };

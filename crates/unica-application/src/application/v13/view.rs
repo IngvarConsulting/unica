@@ -752,6 +752,8 @@ fn collection_result(
     Ok(result)
 }
 
+mod overview;
+
 fn node_result(
     at: &QualifiedAddress,
     node: Map<String, Value>,
@@ -761,6 +763,7 @@ fn node_result(
     result.at = Some(at.to_string());
     result.data = Some(Value::Object(node));
     result.rev = Some(revision);
+    overview::fit(&mut result);
     if serialized_result_size(&result) > MAX_CANONICAL_RESULT_BYTES {
         return Err(ViewError::new(
             RefusalCode::ResultTooLarge,

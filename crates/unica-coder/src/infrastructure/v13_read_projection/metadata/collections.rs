@@ -36,7 +36,7 @@ pub(super) fn metadata_branch_kinds() -> &'static [NodeKind] {
     ]
 }
 
-pub(super) fn metadata_collection(payload: &Value, kind: NodeKind) -> Option<&Value> {
+pub(crate) fn metadata_collection(payload: &Value, kind: NodeKind) -> Option<&Value> {
     let collections = payload.get("collections")?;
     let declarations = payload.get("declarations");
     match kind {

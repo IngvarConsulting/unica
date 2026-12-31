@@ -107,9 +107,12 @@ fn observe_completed_view_projection_for_test(at: &QualifiedAddress, revision: &
     });
 }
 
+mod composition;
+
 /// Logical read adapter over one actor-issued source capability. Its read
 /// identity is fixed at admission; the adapter never snapshots the tree.
 pub struct LogicalViewReadAuthority<'a> {
+    overview: bool,
     cancellation: &'a CancellationToken,
     read: ProviderReadAuthority,
     profile: PlatformProfile,
@@ -365,6 +368,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
             read,
             profile,
             deadline,
+            overview: false,
             module_projections: Mutex::new(BTreeMap::new()),
             configuration_payloads: Mutex::new(BTreeMap::new()),
             exchange_memberships: Mutex::new(BTreeMap::new()),
@@ -968,6 +972,12 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
             self.form_view(&route, admitted)?
         } else {
             let payload = self.typed_payload_for(&route, admitted)?;
+            let overview =
+                if self.overview && matches!(at.segments(), [owner] if owner.name().is_some()) {
+                    self.object_composition(at, &payload)?
+                } else {
+                    None
+                };
             let handler = payload.pointer("/details/details/method").cloned();
             let projected = if at
                 .segments()
@@ -980,6 +990,11 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
             };
             let projected =
                 self.with_scheduled_job_handler(projected, at, handler.as_ref(), admitted)?;
+            let projected = if let Some(summary) = overview {
+                summary.attach(projected)
+            } else {
+                projected
+            };
             self.with_template_body_branches(projected, &route)?
         };
         // Строка коллекции объектов верхнего уровня называет синоним и число

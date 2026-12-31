@@ -11,7 +11,7 @@
         "ok"
       ],
       "assertions": [
-        {"pointer": "/data/branches", "contains": {"at": "main:Catalog.Валюты.Form", "count": 2}}
+        {"pointer": "/data/branches", "contains": {"at": "main:Catalog.Валюты.Form", "count": 2, "members": [{"name":"ФормаЭлемента"},{"name":"ФормаСписка"}]}}
       ]
     },
     {

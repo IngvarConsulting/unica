@@ -591,6 +591,7 @@ impl CanonicalV13ReadService {
                 Err(error) => return view_error_result(Some(at.to_string()), error),
             }
         }
+        let authority = authority.with_object_overview(property.is_none() && operation.is_none());
         let service = ViewService::with_shared_cursors(authority, Arc::clone(&self.cursors));
         let enrich_and_project = |mut data: Value| -> Result<Value, ViewError> {
             let external_events =
