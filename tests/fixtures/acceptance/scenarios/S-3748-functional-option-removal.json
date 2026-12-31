@@ -1,0 +1,979 @@
+{
+  "id": "S-3748-functional-option-removal",
+  "issue": 3748,
+  "area": "Метаданные",
+  "task": "Исключи функциональную опцию ProbeCreated из подсистемы ProbeGroup, удали эту опцию и проверь, что ByRegister осталась.",
+  "workspace": "tests/fixtures/acceptance/workspace-functional-option",
+  "journey": {
+    "client": "agent",
+    "request": "Исключи функциональную опцию ProbeCreated из подсистемы ProbeGroup, удали эту опцию и проверь, что ByRegister осталась.",
+    "outcome": "Подсистема ProbeGroup пуста. Опция ProbeCreated удалена. Опция ByRegister по-прежнему хранится в ресурсе Enabled регистра сведений Settings.",
+    "first": 10,
+    "last": 26
+  },
+  "wire": [
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "subsystem.create",
+            "args": {
+              "values": {
+                "name": "ProbeGroup"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/executionToken",
+          "notEq": ""
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "captures": {
+        "configuration": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "subsystem": {
+          "file": "src/Subsystems/ProbeGroup.xml",
+          "kind": "sha256"
+        },
+        "constantOption": {
+          "file": "src/FunctionalOptions/ByConstant.xml",
+          "kind": "sha256"
+        },
+        "catalogOption": {
+          "file": "src/FunctionalOptions/ByCatalog.xml",
+          "kind": "sha256"
+        },
+        "registerOption": {
+          "file": "src/FunctionalOptions/ByRegister.xml",
+          "kind": "sha256"
+        },
+        "settings": {
+          "file": "src/InformationRegisters/Settings.xml",
+          "kind": "sha256"
+        },
+        "enabled": {
+          "file": "src/Constants/Enabled.xml",
+          "kind": "sha256"
+        },
+        "options": {
+          "file": "src/Catalogs/Options.xml",
+          "kind": "sha256"
+        },
+        "document": {
+          "file": "src/Documents/ProbeDoc.xml",
+          "kind": "sha256"
+        },
+        "accumulation": {
+          "file": "src/AccumulationRegisters/ProbeAccum.xml",
+          "kind": "sha256"
+        },
+        "language": {
+          "file": "src/Languages/Русский.xml",
+          "kind": "sha256"
+        },
+        "dumpInfo": {
+          "file": "src/ConfigDumpInfo.xml",
+          "kind": "sha256"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/FunctionalOptions/ProbeCreated.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Configuration/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}FunctionalOption",
+          "eq": [
+            "ByConstant",
+            "ByCatalog",
+            "ByRegister"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "FunctionalOption",
+                "name": "ProbeCreated"
+              }
+            }
+          },
+          {
+            "op": "props.set",
+            "args": {
+              "at": "main:FunctionalOption.ProbeCreated",
+              "values": {
+                "Location": "InformationRegister.Settings.Resource.Enabled"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/executionToken",
+          "notEq": ""
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Configuration/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}FunctionalOption",
+          "eq": [
+            "ByConstant",
+            "ByCatalog",
+            "ByRegister",
+            "ProbeCreated"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:FunctionalOption.ProbeCreated"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Location",
+          "eq": "InformationRegister.Settings.Resource.Enabled"
+        }
+      ],
+      "captures": {
+        "withTrial": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "trialBytes": {
+          "file": "src/FunctionalOptions/ProbeCreated.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Subsystem.ProbeGroup",
+        "ops": [
+          {
+            "op": "content.add",
+            "args": {
+              "items": [
+                {
+                  "object": "FunctionalOption.ProbeCreated"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/executionToken",
+          "notEq": ""
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Subsystem.ProbeGroup.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:FunctionalOption.ProbeCreated",
+              "kind": "FunctionalOption"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "withMembership": {
+          "file": "src/Subsystems/ProbeGroup.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:FunctionalOption.ProbeCreated",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "invalid_state: `main:FunctionalOption.ProbeCreated` is referenced by other metadata: `main:Subsystem.ProbeGroup` → Content; remove these references first",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "invalid_state"
+        },
+        {
+          "pointer": "/diagnostics/1/code",
+          "eq": "blocking_references"
+        },
+        {
+          "pointer": "/diagnostics/1/references",
+          "eq": [
+            "`main:Subsystem.ProbeGroup` → Content"
+          ]
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.withTrial"
+        },
+        {
+          "path": "src/FunctionalOptions/ProbeCreated.xml",
+          "kind": "sha256",
+          "eq": "$capture.trialBytes"
+        },
+        {
+          "path": "src/Subsystems/ProbeGroup.xml",
+          "kind": "sha256",
+          "eq": "$capture.withMembership"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Subsystem"
+        },
+        {
+          "pointer": "/data/branches/10/at",
+          "eq": "main:FunctionalOption"
+        }
+      ],
+      "captures": {
+        "groups": {
+          "pointer": "/data/branches/0/at"
+        },
+        "optionsAt": {
+          "pointer": "/data/branches/10/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.groups"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Subsystem.ProbeGroup"
+        }
+      ],
+      "captures": {
+        "groupAt": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.groupAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/at",
+          "eq": "main:Subsystem.ProbeGroup.Relation"
+        }
+      ],
+      "captures": {
+        "relations": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:FunctionalOption.ProbeCreated",
+              "kind": "FunctionalOption"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "optionAt": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.optionsAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:FunctionalOption.ByRegister"
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "$capture.optionAt"
+        }
+      ],
+      "captures": {
+        "byRegister": {
+          "pointer": "/data/items/2/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.optionAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:FunctionalOption.ProbeCreated"
+        },
+        {
+          "pointer": "/data/props/Location",
+          "eq": "InformationRegister.Settings.Resource.Enabled"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.byRegister"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:FunctionalOption.ByRegister"
+        },
+        {
+          "pointer": "/data/props/Location",
+          "eq": "InformationRegister.Settings.Resource.Enabled"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.groupAt",
+        "ops": [
+          {
+            "op": "content.remove",
+            "args": {
+              "items": [
+                {
+                  "object": "FunctionalOption.ProbeCreated"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/executionToken",
+          "notEq": ""
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.withTrial"
+        },
+        {
+          "path": "src/FunctionalOptions/ProbeCreated.xml",
+          "kind": "sha256",
+          "eq": "$capture.trialBytes"
+        },
+        {
+          "path": "src/Subsystems/ProbeGroup.xml",
+          "kind": "sha256",
+          "eq": "$capture.withMembership"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.withTrial"
+        },
+        {
+          "path": "src/FunctionalOptions/ProbeCreated.xml",
+          "kind": "sha256",
+          "eq": "$capture.trialBytes"
+        },
+        {
+          "path": "src/Subsystems/ProbeGroup.xml",
+          "kind": "sha256",
+          "eq": "$capture.subsystem"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.optionAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:FunctionalOption.ProbeCreated"
+        },
+        {
+          "pointer": "/data/props/Location",
+          "eq": "InformationRegister.Settings.Resource.Enabled"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.optionAt",
+        "ops": [
+          {
+            "op": "object.remove"
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/executionToken",
+          "notEq": ""
+        },
+        {
+          "pointer": "/changed",
+          "eq": [
+            {
+              "at": "main:FunctionalOption.ProbeCreated",
+              "event": "MetadataChanged"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "removalIdentity": {
+          "pointer": "/rev"
+        },
+        "removalHash": {
+          "pointer": "/data/planHash"
+        }
+      },
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.withTrial"
+        },
+        {
+          "path": "src/FunctionalOptions/ProbeCreated.xml",
+          "kind": "sha256",
+          "eq": "$capture.trialBytes"
+        },
+        {
+          "path": "src/Subsystems/ProbeGroup.xml",
+          "kind": "sha256",
+          "eq": "$capture.subsystem"
+        }
+      ]
+    },
+    {
+      "tool": "unica.diff",
+      "args": {
+        "executionToken": "$executionToken",
+        "limit": 20
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/planIdentity",
+          "eq": "$capture.removalIdentity"
+        },
+        {
+          "pointer": "/data/truncated",
+          "eq": false
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/data/chunks/0/side",
+          "eq": "before"
+        },
+        {
+          "pointer": "/data/chunks/0/content",
+          "contains": "<FunctionalOption>ProbeCreated</FunctionalOption>"
+        },
+        {
+          "pointer": "/data/chunks/1/side",
+          "eq": "after"
+        },
+        {
+          "pointer": "/data/chunks/1/content",
+          "eq": "\t\t\t<FunctionalOption>ByConstant</FunctionalOption>\r\n\t\t\t<FunctionalOption>ByCatalog</FunctionalOption>\r\n\t\t\t<FunctionalOption>ByRegister</FunctionalOption>\r\n\t\t\t<Constant>Enabled</Constant>\r\n\t\t\t<Catalog>Options</Catalog>\r\n\t\t\t<Document>ProbeDoc</Document>\r\n"
+        },
+        {
+          "pointer": "/data/chunks/2/side",
+          "eq": "before"
+        },
+        {
+          "pointer": "/data/chunks/2/present",
+          "eq": true
+        },
+        {
+          "pointer": "/data/chunks/2/content",
+          "contains": "<Name>ProbeCreated</Name>"
+        },
+        {
+          "pointer": "/data/chunks/2/content",
+          "contains": "<Location>InformationRegister.Settings.Resource.Enabled</Location>"
+        },
+        {
+          "pointer": "/data/chunks/3/side",
+          "eq": "after"
+        },
+        {
+          "pointer": "/data/chunks/3/present",
+          "eq": false
+        },
+        {
+          "pointer": "/data/chunks/4",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.withTrial"
+        },
+        {
+          "path": "src/FunctionalOptions/ProbeCreated.xml",
+          "kind": "sha256",
+          "eq": "$capture.trialBytes"
+        },
+        {
+          "path": "src/Subsystems/ProbeGroup.xml",
+          "kind": "sha256",
+          "eq": "$capture.subsystem"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/data/planHash",
+          "eq": "$capture.removalHash"
+        },
+        {
+          "pointer": "/changed",
+          "eq": [
+            {
+              "at": "main:FunctionalOption.ProbeCreated",
+              "event": "MetadataChanged"
+            }
+          ]
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/FunctionalOptions/ProbeCreated.xml",
+          "kind": "exists",
+          "eq": false
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Configuration/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}FunctionalOption",
+          "eq": [
+            "ByConstant",
+            "ByCatalog",
+            "ByRegister"
+          ]
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        },
+        {
+          "path": "src/Subsystems/ProbeGroup.xml",
+          "kind": "sha256",
+          "eq": "$capture.subsystem"
+        },
+        {
+          "path": "src/FunctionalOptions/ByConstant.xml",
+          "kind": "sha256",
+          "eq": "$capture.constantOption"
+        },
+        {
+          "path": "src/FunctionalOptions/ByCatalog.xml",
+          "kind": "sha256",
+          "eq": "$capture.catalogOption"
+        },
+        {
+          "path": "src/FunctionalOptions/ByRegister.xml",
+          "kind": "sha256",
+          "eq": "$capture.registerOption"
+        },
+        {
+          "path": "src/InformationRegisters/Settings.xml",
+          "kind": "sha256",
+          "eq": "$capture.settings"
+        },
+        {
+          "path": "src/Constants/Enabled.xml",
+          "kind": "sha256",
+          "eq": "$capture.enabled"
+        },
+        {
+          "path": "src/Catalogs/Options.xml",
+          "kind": "sha256",
+          "eq": "$capture.options"
+        },
+        {
+          "path": "src/Documents/ProbeDoc.xml",
+          "kind": "sha256",
+          "eq": "$capture.document"
+        },
+        {
+          "path": "src/AccumulationRegisters/ProbeAccum.xml",
+          "kind": "sha256",
+          "eq": "$capture.accumulation"
+        },
+        {
+          "path": "src/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.language"
+        },
+        {
+          "path": "src/ConfigDumpInfo.xml",
+          "kind": "sha256",
+          "eq": "$capture.dumpInfo"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.optionsAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:FunctionalOption.ByConstant"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:FunctionalOption.ByCatalog"
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "main:FunctionalOption.ByRegister"
+        },
+        {
+          "pointer": "/data/items/3",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "kept": {
+          "pointer": "/data/items/2/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.kept"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "$capture.byRegister"
+        },
+        {
+          "pointer": "/data/props/Location",
+          "eq": "InformationRegister.Settings.Resource.Enabled"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.optionAt"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "not_found: metadata owner `FunctionalOption.ProbeCreated` is not registered",
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "not_found"
+        }
+      ]
+    }
+  ]
+}
