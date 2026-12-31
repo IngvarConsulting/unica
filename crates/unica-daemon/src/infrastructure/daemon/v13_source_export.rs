@@ -2985,6 +2985,250 @@ mod medium_tests {
         .unwrap()
     }
 
+    mod repeated_force_pull {
+        use super::*;
+        use std::cell::Cell;
+        use std::collections::BTreeMap;
+
+        enum Step {
+            Preview,
+            Create,
+            TruncatedPreview,
+            PartialFailure,
+            Update,
+        }
+
+        // Менять файлы может только исполнитель, в момент вызова соответствующей команды.
+        struct Runner<'a> {
+            root: &'a Path,
+            step: Step,
+            called: Cell<bool>,
+        }
+
+        impl ProcessRunner for Runner<'_> {
+            fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
+                assert!(!self.called.replace(true), "pull started a second runner");
+                assert_eq!(command.cwd, self.root);
+                let preview = matches!(self.step, Step::Preview | Step::TruncatedPreview);
+                let config = self.root.join(CONFIG_NAME);
+                let mut expected = vec![
+                    "--config",
+                    config.to_str().unwrap(),
+                    "--json-message",
+                    "pull",
+                    "--force",
+                ];
+                if preview {
+                    expected.push("--dry-run");
+                }
+                assert_eq!(command.args, expected);
+
+                let target = self.root.join("main");
+                match self.step {
+                    Step::Preview | Step::TruncatedPreview => {}
+                    Step::Create => {
+                        fs::create_dir(&target).unwrap();
+                        fs::write(target.join("Configuration.xml"), b"version A").unwrap();
+                        fs::write(target.join("Old.bsl"), b"old").unwrap();
+                    }
+                    Step::PartialFailure => {
+                        fs::write(target.join("Configuration.xml"), b"partial").unwrap();
+                        return Ok(process(
+                            failure("platform_failure", "export interrupted"),
+                            false,
+                        ));
+                    }
+                    Step::Update => {
+                        fs::remove_file(target.join("Old.bsl")).unwrap();
+                        fs::write(target.join("Configuration.xml"), b"version B").unwrap();
+                        fs::write(target.join("New.bsl"), b"new").unwrap();
+                    }
+                }
+                let mut output = process(envelope(self.root, "main", "FULL", None, !preview), true);
+                output.stdout_truncated = matches!(self.step, Step::TruncatedPreview);
+                Ok(output)
+            }
+        }
+
+        // Учитываем и пустые каталоги, в том числе recovery внутри .unica-dump-guard-*.
+        fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+            let mut entries = BTreeMap::new();
+            let mut pending = vec![root.to_path_buf()];
+            while let Some(dir) = pending.pop() {
+                for entry in fs::read_dir(dir).unwrap() {
+                    let entry = entry.unwrap();
+                    let path = entry.path();
+                    let relative = path.strip_prefix(root).unwrap().to_path_buf();
+                    if relative == Path::new(".git") {
+                        continue;
+                    }
+                    let kind = entry.file_type().unwrap();
+                    if kind.is_dir() {
+                        entries.insert(relative, None);
+                        pending.push(path);
+                    } else {
+                        assert!(kind.is_file(), "{path:?}");
+                        entries.insert(relative, Some(fs::read(path).unwrap()));
+                    }
+                }
+            }
+            entries
+        }
+
+        struct Project {
+            dir: tempfile::TempDir,
+            initial: BTreeMap<PathBuf, Option<Vec<u8>>>,
+        }
+
+        impl Project {
+            fn after_first_pull() -> Self {
+                let dir = workspace();
+                git(dir.path(), &["init", "-q"]);
+                fs::create_dir(dir.path().join("Sales")).unwrap();
+                fs::write(dir.path().join("Sales/Configuration.xml"), b"neighbor").unwrap();
+                let initial = snapshot(dir.path());
+                let project = Self { dir, initial };
+
+                let call = project.preview(false);
+                let result = project.execute(call, Step::Create);
+                assert_receipt(&result, "created");
+                project.assert_files(b"version A", "Old.bsl", b"old");
+                project
+            }
+
+            fn execute(&self, call: Value, step: Step) -> DomainResult {
+                let root = self.dir.path();
+                let prepared = match prepare(&pull_request(root, call)) {
+                    Preparation::Ready(prepared) => prepared,
+                    Preparation::Rejected(error) => panic!("pull refused: {error:?}"),
+                    Preparation::NotApplicable => panic!("pull not recognized"),
+                };
+                let runner = Runner {
+                    root,
+                    step,
+                    called: Cell::new(false),
+                };
+                let result = execute_with_resolved_runner(
+                    &prepared,
+                    &runner,
+                    CancellationToken::new(),
+                    &tool(root),
+                    VERSION,
+                );
+                assert!(runner.called.get(), "{result:?}");
+                result
+            }
+
+            fn preview(&self, exists: bool) -> Value {
+                let before = snapshot(self.dir.path());
+                let result = self.execute(preview_call(), Step::Preview);
+                assert_eq!(snapshot(self.dir.path()), before);
+                assert!(result.ok && result.changed.is_empty(), "{result:?}");
+                let plan = &result.data.as_ref().unwrap()["plan"];
+                assert_eq!(plan["target"], "main");
+                assert_eq!(plan["targetExists"], exists);
+                assert_eq!(plan["localChanges"]["files"], if exists { 2 } else { 0 });
+                next_apply(&result)
+            }
+
+            fn confirm(&self, call: Value, before: &[u8]) -> Value {
+                let Preparation::Rejected(question) = prepare(&pull_request(self.dir.path(), call))
+                else {
+                    panic!("overwriting untracked files requires consent");
+                };
+                assert_eq!(question.diagnostics[0]["code"], "cancelled");
+                let choice = question.human_choice.unwrap();
+                assert_eq!(choice.code, "source.pull_unsaved");
+                assert_eq!(
+                    choice.data,
+                    Some(json!({"sourceSet":"main","underGit":true,"files":2}))
+                );
+                self.assert_files(before, "Old.bsl", b"old");
+                Value::Object(choice.options[0].arguments.clone())
+            }
+
+            fn assert_files(&self, config: &[u8], name: &str, bytes: &[u8]) {
+                let mut expected = self.initial.clone();
+                expected.insert("main".into(), None);
+                expected.insert("main/Configuration.xml".into(), Some(config.to_vec()));
+                expected.insert(Path::new("main").join(name), Some(bytes.to_vec()));
+                assert_eq!(snapshot(self.dir.path()), expected);
+            }
+        }
+
+        fn preview_call() -> Value {
+            json!({"op":"pull","args":{"force":true},"dryRun":true})
+        }
+
+        fn next_apply(result: &DomainResult) -> Value {
+            assert_eq!(result.next[0]["tool"], "unica.run");
+            let call = result.next[0]["args"].clone();
+            assert_eq!(
+                call,
+                json!({"op":"pull","args":{"force":true},"dryRun":false})
+            );
+            call
+        }
+
+        fn assert_receipt(result: &DomainResult, state: &str) {
+            assert!(result.ok, "{result:?}");
+            let data = result.data.as_ref().unwrap();
+            assert_eq!(data["sourceSet"], "main");
+            assert_eq!(data["target"], "main");
+            assert_eq!(data["state"], state);
+            assert_eq!(result.changed, vec![json!({"path":"main","kind":state})]);
+        }
+
+        /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+        /// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+        #[test]
+        fn confirmed_repeat_updates_the_same_set_without_leaving_recovery() {
+            let project = Project::after_first_pull();
+            let call = project.preview(true);
+            project.assert_files(b"version A", "Old.bsl", b"old");
+            let confirmed = project.confirm(call, b"version A");
+            let result = project.execute(confirmed, Step::Update);
+
+            assert_receipt(&result, "updated");
+            project.assert_files(b"version B", "New.bsl", b"new");
+        }
+
+        /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+        #[test]
+        fn truncated_repeat_preview_leaves_the_first_export_intact() {
+            let project = Project::after_first_pull();
+            let result = project.execute(preview_call(), Step::TruncatedPreview);
+
+            assert!(!result.ok, "{result:?}");
+            assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+            assert!(result.changed.is_empty() && result.artifacts.is_empty());
+            assert!(result.warnings.is_empty() && result.next.is_empty());
+            project.assert_files(b"version A", "Old.bsl", b"old");
+        }
+
+        /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+        /// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+        #[test]
+        fn failed_repeat_leaves_partial_files_and_offers_a_confirmed_retry() {
+            let project = Project::after_first_pull();
+            let call = project.preview(true);
+            project.assert_files(b"version A", "Old.bsl", b"old");
+            let confirmed = project.confirm(call, b"version A");
+            let failed = project.execute(confirmed, Step::PartialFailure);
+
+            assert!(!failed.ok, "{failed:?}");
+            assert_eq!(failed.diagnostics[0]["code"], "provider_unavailable");
+            assert_eq!(failed.warnings[0]["code"], "partial_export_possible");
+            project.assert_files(b"partial", "Old.bsl", b"old");
+
+            let retry = project.confirm(next_apply(&failed), b"partial");
+            let result = project.execute(retry, Step::Update);
+
+            assert_receipt(&result, "updated");
+            project.assert_files(b"version B", "New.bsl", b"new");
+        }
+    }
+
     /// Проект под git с набором `main`, сохранённым в коммите.
     fn committed_workspace() -> tempfile::TempDir {
         let root = workspace();
