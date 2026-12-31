@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
 import re
@@ -82,7 +83,7 @@ class PlatformInstallError(SourceError):
 
 
 class CommandCleanupError(SourceError):
-    """A timed-out command may still own its evidence directory."""
+    """A command may still own its evidence directory after cleanup."""
 
 
 class CheckpointExecutionError(SourceError):
@@ -3275,6 +3276,81 @@ def _redact_text(value: str, redactions) -> str:
     return value
 
 
+def _load_windows_process_support():
+    script = Path(__file__).resolve().parents[1] / "ci" / "probe-unica-wire.py"
+    spec = importlib.util.spec_from_file_location("unica_wire_probe", script)
+    if spec is None or spec.loader is None:
+        raise SourceError(f"cannot load Windows process support: {script}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_WINDOWS_PROCESSES = _load_windows_process_support() if os.name == "nt" else None
+
+
+def _command_timeout(timeout_seconds: float, cleanup_errors: list[str]) -> SourceError:
+    cleanup = (
+        "cleanup incomplete: " + "; ".join(cleanup_errors)
+        if cleanup_errors
+        else "process tree stop requested; process exit/output EOF confirmed"
+    )
+    error_type = CommandCleanupError if cleanup_errors else SourceError
+    return error_type(f"command timed out after {timeout_seconds:g}s; {cleanup}")
+
+
+def _communicate_in_windows_job(process, timeout_seconds: float) -> tuple[bytes, bytes]:
+    deadline = time.monotonic() + 1
+    try:
+        owner = _WINDOWS_PROCESSES.ProcessOwnership.capture(process, deadline)
+    except (OSError, RuntimeError) as error:
+        # Attach rolls back its own failures. If it failed before taking
+        # ownership, the suspended process still belongs to this Popen.
+        errors = [str(error)]
+        if process.returncode is None:
+            try:
+                process.kill()
+                process.wait(timeout=max(0, deadline - time.monotonic()))
+            except (OSError, subprocess.TimeoutExpired) as fallback:
+                errors.append(str(fallback))
+        for stream in (process.stdout, process.stderr):
+            try:
+                stream.close()
+            except OSError as close_error:
+                errors.append(str(close_error))
+        raise CommandCleanupError("cannot attach Windows process job: " + "; ".join(errors)) from error
+
+    cleanup = None
+    try:
+        return process.communicate(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired as error:
+        cleanup = owner.quiesce(set(), timeout_seconds=1)
+        errors = list(cleanup.incomplete)
+        if cleanup.survivors:
+            errors.append("process tree still running")
+        # A Windows reader thread may still hold the pipe lock. Never close
+        # its stream from here if the bounded second communicate times out.
+        try:
+            stdout, stderr = process.communicate(timeout=1)
+            # If a reader thread failed, communicate can return None for its
+            # pipe. An empty stream with confirmed EOF returns b"" instead.
+            if stdout is None:
+                errors.append("stdout EOF was not confirmed")
+            if stderr is None:
+                errors.append("stderr EOF was not confirmed")
+        except subprocess.TimeoutExpired:
+            errors.append("process exit/output EOF was not confirmed")
+        except OSError as collect_error:
+            errors.append(f"collect output: {collect_error}")
+        raise _command_timeout(timeout_seconds, errors) from error
+    finally:
+        # quiesce closes the job and includes any close failure in its result.
+        if cleanup is None:
+            close_error = owner.windows_job.close()
+            if close_error:
+                raise CommandCleanupError(f"cannot close Windows process job: {close_error}")
+
+
 class CommandRunner:
     """Run one local argv array with bounded diagnostics and tree-safe timeout."""
 
@@ -3309,6 +3385,12 @@ class CommandRunner:
         if os.environ.get("HOME"):
             environment["HOME"] = os.environ["HOME"]
         started = time.monotonic()
+        options = {"start_new_session": True}
+        if _WINDOWS_PROCESSES is not None:
+            options = {
+                "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | _WINDOWS_PROCESSES._WINDOWS_CREATE_SUSPENDED
+            }
         try:
             process = subprocess.Popen(
                 argv,
@@ -3317,12 +3399,15 @@ class CommandRunner:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                start_new_session=True,
+                **options,
             )
         except (OSError, ValueError) as error:
             raise SourceError(f"cannot start command {argv[0]!r}: {error}") from error
         try:
-            stdout, stderr = process.communicate(timeout=self.timeout_seconds)
+            if _WINDOWS_PROCESSES is not None:
+                stdout, stderr = _communicate_in_windows_job(process, self.timeout_seconds)
+            else:
+                stdout, stderr = process.communicate(timeout=self.timeout_seconds)
         except subprocess.TimeoutExpired as error:
             cleanup_errors = []
             drained = False
@@ -3354,15 +3439,7 @@ class CommandRunner:
                         stream.close()
                     except OSError as cleanup_error:
                         cleanup_errors.append(f"close output: {cleanup_error}")
-            cleanup = (
-                "cleanup incomplete: " + "; ".join(cleanup_errors)
-                if cleanup_errors
-                else "process tree stop requested; process exit/output EOF confirmed"
-            )
-            error_type = CommandCleanupError if cleanup_errors else SourceError
-            raise error_type(
-                f"command timed out after {self.timeout_seconds:g}s; {cleanup}"
-            ) from error
+            raise _command_timeout(self.timeout_seconds, cleanup_errors) from error
         duration_ms = int(round((time.monotonic() - started) * 1000))
         stdout_text = stdout.decode("utf-8", errors="replace")
         stderr_text = stderr.decode("utf-8", errors="replace")

@@ -2474,7 +2474,10 @@ class CommandRunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(verifier.SourceError, "start command"):
                 runner.run([str(root / "missing")], cwd=root)
 
-    @requires_process_groups
+    @unittest.skipUnless(
+        os.name == "nt" or (hasattr(os, "killpg") and hasattr(signal, "SIGKILL")),
+        "host capability process-tree: requires Windows Job Objects or Unix process groups",
+    )
     def test_timeout_stops_the_process_group(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
@@ -2482,16 +2485,54 @@ class CommandRunnerTests(unittest.TestCase):
             slow = self.make_executable(
                 root,
                 """
-                import subprocess, sys, time
-                child = "import time; from pathlib import Path; Path('child-started').touch(); time.sleep(30)"
-                subprocess.Popen([sys.executable, "-c", child])
+                import os, subprocess, sys, time
+                child = (
+                    "import os, sys, time; from pathlib import Path; "
+                    "Path('child-started').write_text(f'{sys.argv[1]} {os.getpid()}'); time.sleep(30)"
+                )
+                subprocess.Popen([sys.executable, "-c", child, str(os.getpid())])
                 time.sleep(30)
                 """,
             )
             timeout_runner = verifier.CommandRunner(timeout_seconds=5)
-            with self.assertRaisesRegex(verifier.SourceError, "timed out.*process tree"):
+            with self.assertRaisesRegex(verifier.SourceError, "timed out.*process tree") as raised:
                 timeout_runner.run([sys.executable, str(slow)], cwd=root)
-            self.assertTrue((root / "child-started").is_file())
+            self.assertIs(type(raised.exception), verifier.SourceError)
+            leader, child = (root / "child-started").read_text().split()
+            if os.name == "nt":
+                # The job can release Popen's handle even after a failed wait.
+                for pid in (leader, child):
+                    _, running, error = verifier._WINDOWS_PROCESSES._windows_process_state(int(pid))
+                    self.assertIsNone(error)
+                    self.assertFalse(running, pid)
+
+    def test_windows_timeout_requires_both_job_exit_and_output_eof(self):
+        verifier = load_verifier()
+        timeout = subprocess.TimeoutExpired(["controlled"], 1)
+        for incomplete, output, reason in (
+            (("job wait failed",), (b"", b""), "job wait failed"),
+            (("wait failed", "close failed"), timeout, "timed out.*wait failed.*close failed.*output EOF"),
+            ((), (None, b""), "stdout EOF"),
+            ((), (b"", None), "stderr EOF"),
+            ((), timeout, "output EOF"),
+            ((), OSError("read failed"), "read failed"),
+        ):
+            with self.subTest(reason=reason), mock.patch.object(
+                verifier, "_WINDOWS_PROCESSES"
+            ) as windows, mock.patch.object(verifier.subprocess, "Popen") as popen:
+                process = popen.return_value
+                process.communicate.side_effect = [timeout, output]
+                owner = windows.ProcessOwnership.capture.return_value
+                owner.windows_job.close.return_value = "close failed" if "close failed" in incomplete else None
+                owner.quiesce.return_value = SimpleNamespace(incomplete=incomplete, survivors=set())
+                with self.assertRaisesRegex(verifier.CommandCleanupError, reason):
+                    verifier.CommandRunner(timeout_seconds=0.1).run(["controlled"], cwd=ROOT)
+                owner.quiesce.assert_called_once_with(set(), timeout_seconds=1)
+                self.assertEqual(
+                    process.communicate.call_args_list, [mock.call(timeout=0.1), mock.call(timeout=1)]
+                )
+                process.stdout.close.assert_not_called()
+                process.stderr.close.assert_not_called()
 
     def test_argv_must_be_an_array_and_credential_options_are_forbidden(self):
         verifier = load_verifier()
@@ -4645,8 +4686,9 @@ class GateAndReportTests(unittest.TestCase):
                 process.communicate.side_effect = (
                     timeout if cleanup_refused else [timeout, (b"", b"")]
                 )
-                # The simulated process needs named signals even on hosts without process groups.
+                # Exercise a simulated Unix process group even on Windows.
                 with (
+                    mock.patch.object(verifier, "_WINDOWS_PROCESSES", None),
                     mock.patch.object(verifier.subprocess, "Popen", return_value=process),
                     mock.patch.object(
                         verifier.signal, "SIGKILL",
