@@ -1,7 +1,26 @@
 {
   "area": "Роли и права",
-  "task": "Проверить читаемость узла роли",
+  "task": "Прочитать состав прав SalesReader и проверить роль",
   "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Role.SalesReader.Right"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Role.SalesReader.Right.Catalog_Валюты"
+        }
+      ]
+    },
     {
       "tool": "unica.check",
       "args": {

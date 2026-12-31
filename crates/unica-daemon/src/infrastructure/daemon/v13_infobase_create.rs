@@ -3,12 +3,14 @@
 //! силами `v8-runner infobase create` (A-3 зонтика #871). Пара к `infobase.restore`: тот
 //! наполняет базу из DT, этот заводит новую.
 //!
-//! Аргументов нет: соединение задаёт проектный файл, и словарь его не
-//! принимает — как у выгрузок. Превью зовёт `infobase create --dry-run` и читает шаги
+//! Соединение задаёт проектный файл. Явные файловые режимы в `file`
+//! создают пустую базу либо загружают готовый CF/DT. Превью зовёт `infobase create --dry-run` и читает шаги
 //! раннера по их статусам: базу можно создать только если шаг `infobase`
 //! запланирован. Существующую файловую базу раннер 0.15 отвергает отказом
 //! проверки с проваленным шагом `infobase` ещё в превью; это отказ до применения,
-//! а не тихий пропуск. Шаг EDT-пространства обязан быть пропущен: Unica работает
+//! а не тихий пропуск. При исполнении этот отказ спрашивает человека
+//! (`infobase.exists`), и по его выбору тот же вызов пересоздаёт базу ключом
+//! раннера `--recreate`. Шаг EDT-пространства обязан быть пропущен: Unica работает
 //! с выгрузкой Designer и проект другого формата не заводит.
 //!
 //! Квитанцию после создания даёт сам раннер: повторное превью обязано
@@ -24,26 +26,30 @@
 //! создание основную конфигурацию (`initializesSources`) и из какого набора.
 //! Записи поколения после создания нет: первый `push` поколение не сверяет.
 
+use super::infobase::INFOBASE_NAME;
 use super::protocol::InvocationRequest;
-use super::runner_015::{origin_kind, OriginKind, Runner015ProcessRunner};
+use super::runner::{origin_kind, OriginKind};
 use super::v13_infobase_exports::{
     configuration_source_set, digest_optional_workspace_file, digest_required_workspace_file,
-    missing_runner_rejection, resolve_bundled_runner, runner_rejection, runner_start_rejection,
-    RunnerAbsence, CONFIG_NAME, LOCAL_CONFIG_NAME, RUNNER_OUTPUT_LIMIT,
+    missing_runner_rejection, note_config_warnings, resolve_bundled_runner,
+    runner_envelope_refusal, runner_rejection, runner_start_rejection, RunnerAbsence, CONFIG_NAME,
+    LOCAL_CONFIG_NAME, RUNNER_OUTPUT_LIMIT,
 };
 use crate::infrastructure::workspace::discover_workspace;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use unica_artifact_delivery::engine::BundledTool;
 use unica_execution::invocation_store::ToolIdentity;
-use unica_execution_contract::invocation::{DomainResult, SafeIdentityHash};
+use unica_execution_contract::invocation::{DomainResult, HumanChoice, SafeIdentityHash};
 use unica_process::runner::{ProcessCommand, ProcessOutput, ProcessRunner};
 use unica_redaction::redactor;
 use unica_refusal::RefusalCode;
 use unica_source_contract::workspace::WorkspaceContext;
 use unica_work_control::cancellation::CancellationToken;
+
+mod file;
 
 pub(super) const OPERATION: &str = "infobase.create";
 /// Команда раннера: в командной строке два слова, в конверте — они же через
@@ -57,6 +63,9 @@ const EDT_STEP: &str = "edt_workspace";
 pub(super) struct PreparedInfobaseCreate {
     dry_run: bool,
     context: WorkspaceContext,
+    file: Option<file::Seed>,
+    /// The call as made: a question about the busy infobase repeats it.
+    call: Map<String, Value>,
 }
 
 pub(super) enum Preparation {
@@ -84,14 +93,7 @@ impl PreparedInfobaseCreate {
             .get("args")
             .and_then(Value::as_object)
             .ok_or_else(|| reject(RefusalCode::BadValue, "run args must be an object"))?;
-        // Соединение задаёт проектный файл: аргумент с соединением означал бы
-        // вторую правду о том, где база.
-        if let Some(unknown) = args.keys().next() {
-            return Err(reject(
-                RefusalCode::BadValue,
-                format!("infobase.create does not accept `{unknown}`: it takes no args, the connection comes from v8project.yaml"),
-            ));
-        }
+        let file = file::Seed::parse(args)?;
         let dry_run = arguments
             .get("dryRun")
             .and_then(Value::as_bool)
@@ -101,14 +103,32 @@ impl PreparedInfobaseCreate {
                     "infobase.create requires dryRun: true to preview or dryRun: false to execute",
                 )
             })?;
-        let context =
-            discover_workspace(Some(PathBuf::from(request.workspace_hint()))).map_err(|error| {
+        let mut context = discover_workspace(Some(PathBuf::from(request.workspace_hint())))
+            .map_err(|error| {
                 reject(
                     RefusalCode::ProviderUnavailable,
                     format!("workspace discovery failed: {error}"),
                 )
             })?;
-        Ok(Self { dry_run, context })
+        if file.is_some() {
+            // The host may name the workspace through an alias. Bind the runner and
+            // the no-follow input reads to the same physical root.
+            context.workspace_root = unica_workspace::paths::normalize_path_identity(
+                &context.workspace_root,
+            )
+            .map_err(|_| {
+                reject(
+                    RefusalCode::InvalidState,
+                    "the selected workspace directory cannot be resolved",
+                )
+            })?;
+        }
+        Ok(Self {
+            dry_run,
+            context,
+            file,
+            call: request.arguments().clone(),
+        })
     }
 
     pub(super) fn workspace_identity_hash(&self) -> SafeIdentityHash {
@@ -119,7 +139,23 @@ impl PreparedInfobaseCreate {
     }
 
     pub(super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
-        execute_with_runner(self, &Runner015ProcessRunner, cancellation)
+        if self.file.is_some() {
+            // A wizard may have no XML. Persisting the source-derived platform line
+            // would change its profile and replace the runner's platform selection.
+            return execute_with_runner(
+                self,
+                &super::runner::PinnedRunner::default(),
+                cancellation,
+            );
+        }
+        let result = super::runner::with_bundled_runner(
+            &self.context.workspace_root,
+            &self.context.cwd,
+            OPERATION,
+            cancellation,
+            |runner, cancellation| execute_with_runner(self, runner, cancellation),
+        );
+        super::v13_infobase_sessions::bind_to_call(result, &self.call)
     }
 }
 
@@ -225,6 +261,9 @@ fn execute_with_resolved_runner(
             "infobase.create cancelled before preflight",
         );
     }
+    if let Some(seed) = &prepared.file {
+        return seed.execute(prepared, runner, tool, &cancellation);
+    }
     let before = match capture_inputs(prepared) {
         Ok(inputs) => inputs,
         Err(result) => return result,
@@ -233,11 +272,23 @@ fn execute_with_resolved_runner(
         Ok(contents) => contents,
         Err(result) => return result,
     };
-    let preview = match invoke_runner(prepared, &contents, tool, runner, &cancellation, true) {
+    // Пересоздание — только по выбору человека и только при исполнении.
+    let recreate = !prepared.dry_run && recreates(&prepared.call);
+    let preview = match invoke_runner(
+        prepared,
+        &contents,
+        tool,
+        runner,
+        &cancellation,
+        Pass::Preview { recreate },
+    ) {
         Ok(envelope) => envelope,
         Err(result) => return result,
     };
-    if let Err(result) = validate_preview(&preview) {
+    if let Err(mut result) = validate_preview(&preview) {
+        if !prepared.dry_run && refuses_an_existing_file_infobase(&preview, &contents) {
+            result.human_choice = Some(Box::new(recreate_choice(&prepared.call)));
+        }
         return result;
     }
     let after = match capture_inputs(prepared) {
@@ -287,6 +338,7 @@ fn execute_with_resolved_runner(
             },
             "reason": "create using the current workspace inputs"
         }));
+        note_config_warnings(&mut result, &preview);
         return result;
     }
     if cancellation.is_cancelled() {
@@ -295,7 +347,14 @@ fn execute_with_resolved_runner(
             "infobase.create cancelled before provider launch",
         );
     }
-    let applied = match invoke_runner(prepared, &contents, tool, runner, &cancellation, false) {
+    let applied = match invoke_runner(
+        prepared,
+        &contents,
+        tool,
+        runner,
+        &cancellation,
+        Pass::Apply { recreate },
+    ) {
         Ok(envelope) => envelope,
         Err(result) => return result,
     };
@@ -348,6 +407,7 @@ fn execute_with_resolved_runner(
             "receipt": "provider step only; a cluster infobase is not observable by a repeated preview",
         }));
         result.warnings.push(cluster_database_warning(false));
+        note_config_warnings(&mut result, &applied);
         result
             .changed
             .push(json!({"infobase": true, "kind": "created"}));
@@ -364,7 +424,7 @@ fn execute_with_resolved_runner(
         tool,
         runner,
         &CancellationToken::new(),
-        true,
+        Pass::Preview { recreate: false },
     ) {
         Ok(envelope) => envelope,
         Err(result) => return result,
@@ -389,15 +449,20 @@ fn execute_with_resolved_runner(
     // **Улику о состоянии базы Unica не подделывает.** Файлы базы за
     // соединением Unica не читает; создание засвидетельствовано провайдером
     // и его же повторным превью, и источник признания назван прямо.
+    let (verb, kind) = if recreate {
+        ("recreated", "recreated")
+    } else {
+        ("created", "created")
+    };
     let mut result = DomainResult::success(match contents.loaded_source_set() {
-        Some(set) => format!("infobase.create created the infobase with the main configuration of source set `{set}`; the first push loads that set only if it changed since, and the other sets in full; the state is attested by the provider and confirmed by a repeated preview"),
-        None => "infobase.create created an empty infobase; the first push loads every source set in full; the state is attested by the provider and confirmed by a repeated preview".to_string(),
+        Some(set) => format!("infobase.create {verb} the infobase with the main configuration of source set `{set}`; the first push loads that set only if it changed since, and the other sets in full; the state is attested by the provider and confirmed by a repeated preview"),
+        None => format!("infobase.create {verb} an empty infobase; the first push loads every source set in full; the state is attested by the provider and confirmed by a repeated preview"),
     });
     result.data = Some(json!({
         "op": OPERATION,
         "dryRun": false,
         "target": "infobase",
-        "state": "created",
+        "state": kind,
         "initializesSources": contents.initializes_sources(),
         "sourceSet": contents.loaded_source_set(),
         "connectionFrom": CONFIG_NAME,
@@ -407,10 +472,48 @@ fn execute_with_resolved_runner(
     // Изменилась база, а не файл рабочего пространства: путь сюда не кладётся.
     result.changed.push(json!({
         "infobase": true,
-        "kind": "created",
+        "kind": kind,
     }));
+    note_config_warnings(&mut result, &applied);
 
     result
+}
+
+/// Код вопроса о существующей базе.
+const EXISTS_CODE: &str = "infobase.exists";
+const RUN_TOOL: &str = "unica.run";
+
+/// Вопрос о существующей файловой базе: «Пересоздать базу» — тот же вызов с
+/// отметкой согласия. Клиент без вопросов получает прежний отказ.
+fn recreate_choice(call: &Map<String, Value>) -> HumanChoice {
+    let mut choice = HumanChoice::confirmation(
+        EXISTS_CODE,
+        recreate_question(),
+        "Пересоздать базу",
+        "данные и конфигурация базы пропадут",
+        RUN_TOOL,
+        call,
+    )
+    .with_data(json!({"infobase": INFOBASE_NAME}));
+    choice.options[0].id = "recreate".to_string();
+    choice.proceeds_unasked = false;
+    choice
+}
+
+fn recreate_question() -> String {
+    format!("База «{INFOBASE_NAME}» уже существует.")
+}
+
+/// Вызов несёт согласие человека пересоздать базу.
+fn recreates(call: &Map<String, Value>) -> bool {
+    HumanChoice::is_confirmed(&recreate_question(), RUN_TOOL, call)
+}
+
+/// Проход раннера: превью или применение, с пересозданием или без.
+#[derive(Debug, Clone, Copy)]
+enum Pass {
+    Preview { recreate: bool },
+    Apply { recreate: bool },
 }
 
 fn validate_preview(envelope: &Value) -> Result<(), DomainResult> {
@@ -453,7 +556,7 @@ fn validate_preview(envelope: &Value) -> Result<(), DomainResult> {
 fn existing_infobase_rejection() -> DomainResult {
     reject(
         RefusalCode::InvalidState,
-        "the infobase at the configured connection already exists; infobase.create only creates an absent one, use infobase.restore with mode replace to overwrite its data",
+        "the infobase at the configured connection already exists; infobase.create recreates it only by the person's choice, use infobase.restore with mode replace to overwrite its data",
     )
 }
 
@@ -510,6 +613,7 @@ fn creation_contents(prepared: &PreparedInfobaseCreate) -> Result<CreationConten
 /// запуска платформы с проваленным шагом `infobase`. Других отказов проверки
 /// у этого шага файловой цели нет; у кластера тот же род значит нехватку
 /// реквизитов СУБД, поэтому признак читается только у файловой цели.
+/// Отказ шага пересоздания (`action: recreate`) — не о существующей базе.
 fn refuses_an_existing_file_infobase(envelope: &Value, contents: &CreationContents) -> bool {
     contents.kind == OriginKind::File
         && envelope["ok"] == false
@@ -518,7 +622,7 @@ fn refuses_an_existing_file_infobase(envelope: &Value, contents: &CreationConten
         && envelope["data"]["steps"]
             .as_array()
             .and_then(|steps| steps.iter().find(|step| step["target"] == INFOBASE_STEP))
-            .is_some_and(|step| step["status"] == "failed")
+            .is_some_and(|step| step["status"] == "failed" && step["action"] != "recreate")
 }
 
 fn invoke_runner(
@@ -527,8 +631,29 @@ fn invoke_runner(
     tool: &BundledTool,
     runner: &dyn ProcessRunner,
     cancellation: &CancellationToken,
-    dry_run: bool,
+    pass: Pass,
 ) -> Result<Value, DomainResult> {
+    let (dry_run, recreate) = match pass {
+        Pass::Preview { recreate } => (true, recreate),
+        Pass::Apply { recreate } => (false, recreate),
+    };
+    let flags = if recreate {
+        vec!["--recreate".to_owned()]
+    } else {
+        Vec::new()
+    };
+    let output = run_create(prepared, tool, runner, cancellation, &flags, dry_run)?;
+    parse_runner_output(output, contents)
+}
+
+fn run_create(
+    prepared: &PreparedInfobaseCreate,
+    tool: &BundledTool,
+    runner: &dyn ProcessRunner,
+    cancellation: &CancellationToken,
+    flags: &[String],
+    dry_run: bool,
+) -> Result<ProcessOutput, DomainResult> {
     if cancellation.is_cancelled() {
         return Err(reject(
             RefusalCode::Cancelled,
@@ -545,11 +670,15 @@ fn invoke_runner(
             .to_string(),
         "--json-message".to_string(),
     ];
+    if prepared.file.is_some() {
+        args.extend(["--infobase".to_owned(), INFOBASE_NAME.to_owned()]);
+    }
     args.extend(RUNNER_ARGV.map(str::to_string));
+    args.extend_from_slice(flags);
     if dry_run {
         args.push("--dry-run".to_string());
     }
-    let output = runner
+    runner
         .run_staged(&ProcessCommand {
             program: tool.program.clone(),
             args,
@@ -564,10 +693,7 @@ fn invoke_runner(
                 cancellation.protect_process_on_spawn()
             },
         })
-        .map_err(|error| {
-            runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program)
-        })?;
-    parse_runner_output(output, contents)
+        .map_err(|error| runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program))
 }
 
 /// Конверт раннера; неудачный — отказом, кроме отказа на существующей файловой
@@ -576,6 +702,32 @@ fn parse_runner_output(
     output: ProcessOutput,
     contents: &CreationContents,
 ) -> Result<Value, DomainResult> {
+    let envelope = read_envelope(&output)?;
+    if refuses_an_existing_file_infobase(&envelope, contents) {
+        return Ok(envelope);
+    }
+    if !output.status_success || envelope["ok"] != true {
+        let code = envelope["error"]["code"]
+            .as_str()
+            .unwrap_or("provider_failed");
+        let message = envelope["error"]["message"]
+            .as_str()
+            .map(redactor)
+            .unwrap_or_else(|| "v8-runner failed without a typed message".to_string());
+        return Err(runner_envelope_refusal(
+            runner_rejection(
+                Some(OPERATION.to_string()),
+                code,
+                envelope["error"]["layer"].as_str(),
+                message,
+            ),
+            &envelope,
+        ));
+    }
+    Ok(envelope)
+}
+
+fn read_envelope(output: &ProcessOutput) -> Result<Value, DomainResult> {
     if output.cancelled {
         return Err(reject(RefusalCode::Cancelled, "v8-runner was cancelled"));
     }
@@ -603,19 +755,6 @@ fn parse_runner_output(
             "v8-runner returned a result for a different operation",
         ));
     }
-    if refuses_an_existing_file_infobase(&envelope, contents) {
-        return Ok(envelope);
-    }
-    if !output.status_success || envelope["ok"] != true {
-        let code = envelope["error"]["code"]
-            .as_str()
-            .unwrap_or("provider_failed");
-        let message = envelope["error"]["message"]
-            .as_str()
-            .map(redactor)
-            .unwrap_or_else(|| "v8-runner failed without a typed message".to_string());
-        return Err(runner_rejection(Some(OPERATION.to_string()), code, message));
-    }
     Ok(envelope)
 }
 
@@ -631,6 +770,8 @@ fn reject_absent_runner(absence: RunnerAbsence) -> DomainResult {
 
 #[cfg(test)]
 mod tests {
+    mod file_modes;
+
     use super::super::v13_infobase_exports::map_runner_code;
     use super::*;
     use std::fs;
@@ -687,7 +828,13 @@ mod tests {
     }
 
     fn workspace() -> tempfile::TempDir {
-        let root = tempfile::tempdir().unwrap();
+        let parent =
+            unica_workspace::paths::normalize_path_identity(&std::env::temp_dir()).unwrap();
+        workspace_in(&parent)
+    }
+
+    fn workspace_in(parent: &Path) -> tempfile::TempDir {
+        let root = tempfile::tempdir_in(parent).unwrap();
         fs::write(
             root.path().join(CONFIG_NAME),
             "format: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\n",
@@ -698,7 +845,9 @@ mod tests {
 
     fn prepared(root: &Path, dry_run: bool) -> PreparedInfobaseCreate {
         PreparedInfobaseCreate {
+            call: Map::new(),
             dry_run,
+            file: None,
             context: WorkspaceContext {
                 cwd: root.to_path_buf(),
                 workspace_root: root.to_path_buf(),
@@ -776,7 +925,7 @@ mod tests {
         assert_eq!(runner.call_count(), 0);
     }
 
-    /// rule: INV.WIRE.INFOBASE-CREATE-ONLY-CREATES-AN-ABSENT-ONE
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
     fn preview_plans_the_infobase_without_creating_anything_or_naming_its_path() {
         let root = workspace();
@@ -810,7 +959,7 @@ mod tests {
             .ends_with("--json-message infobase create --dry-run"));
     }
 
-    /// rule: INV.WIRE.INFOBASE-CREATE-ONLY-CREATES-AN-ABSENT-ONE
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
     fn an_existing_infobase_is_refused_at_preview_and_points_to_import() {
         let root = workspace();
@@ -828,7 +977,7 @@ mod tests {
         assert!(result.rev.is_none());
     }
 
-    /// rule: INV.WIRE.INFOBASE-CREATE-ONLY-CREATES-AN-ABSENT-ONE
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
     fn a_project_that_needs_an_edt_workspace_is_refused() {
         let root = workspace();
@@ -845,7 +994,7 @@ mod tests {
             .contains("Designer projects only"));
     }
 
-    /// rule: INV.WIRE.INFOBASE-CREATE-ONLY-CREATES-AN-ABSENT-ONE
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
     fn apply_without_prior_preview_creates_and_confirms_the_provider_receipt() {
         let root = workspace();
@@ -923,7 +1072,7 @@ mod tests {
         assert!(!calls[2].cancellation.is_cancelled());
     }
 
-    /// rule: INV.WIRE.INFOBASE-CREATE-ONLY-CREATES-AN-ABSENT-ONE
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
     fn apply_refuses_an_infobase_created_elsewhere() {
         let root = workspace();
@@ -942,7 +1091,7 @@ mod tests {
             .contains("not created by this call"));
     }
 
-    /// rule: INV.WIRE.INFOBASE-CREATE-ONLY-CREATES-AN-ABSENT-ONE
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
     fn apply_refuses_a_receipt_that_still_plans_to_create() {
         let root = workspace();
@@ -990,7 +1139,7 @@ mod tests {
     /// повторное превью отказывает на существующей базе — это и есть квитанция.
     /// Ответ называет загруженный набор, не называет путь базы и платформы и
     /// не обещает защиту поколения: она — свойство `push`, а не создания.
-    /// rule: INV.WIRE.INFOBASE-CREATE-ONLY-CREATES-AN-ABSENT-ONE
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
     fn captured_runner_015_create_is_confirmed_by_its_repeated_preview() {
         let root = workspace_with_main("File=build/ib");
@@ -1034,7 +1183,7 @@ mod tests {
     /// в превью. Для `infobase.create` это не правка вызова (аргументов нет), а
     /// состояние: превью отказывает `invalid_state`, применение, на котором база
     /// появилась после превью, — `concurrent_change`.
-    /// rule: INV.WIRE.INFOBASE-CREATE-ONLY-CREATES-AN-ABSENT-ONE
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
     fn captured_existing_infobase_refusal_is_a_state_not_a_call_error() {
         let root = workspace_with_main("File=build/ib");
@@ -1073,8 +1222,109 @@ mod tests {
         assert_eq!(result.diagnostics[0]["code"], "bad_value", "{result:?}");
     }
 
+    /// Конверт `infobase create --recreate`: шаг пересоздания идёт первым.
+    fn recreating(root: &Path, status: &str, dispatched: bool) -> Value {
+        let mut envelope = envelope(root, status, "skipped", dispatched);
+        envelope["data"]["steps"].as_array_mut().unwrap().insert(
+            0,
+            json!({"target": "infobase", "action": "recreate", "status": status,
+                       "message": "the base is this working copy's own", "duration_ms": 0}),
+        );
+        envelope["data"]["removed"] =
+            json!([{"kind": "file", "name": "1Cv8.1CD", "state": status}]);
+        envelope
+    }
+
+    fn call(dry_run: bool) -> Map<String, Value> {
+        json!({"op": OPERATION, "args": {}, "dryRun": dry_run})
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+
+    /// Существующая файловая база при исполнении получает вопрос человеку;
+    /// «Пересоздать базу» — тот же вызов с отметкой согласия, и раннер
+    /// пересоздаёт базу ключом `--recreate`. Превью не спрашивает.
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+    /// rule: INV.MCP.HUMAN-CHOICE
+    #[test]
+    fn an_existing_file_infobase_is_recreated_by_the_persons_choice() {
+        let root = workspace_with_main("File=build/ib");
+        let existing = || process(captured("infobase-create-receipt-preview.json"), false);
+
+        let runner = SequenceRunner::new(vec![existing()]);
+        let mut preview = prepared(root.path(), true);
+        preview.call = call(true);
+        let result = run(root.path(), &preview, &runner);
+        assert_eq!(result.diagnostics[0]["code"], "invalid_state", "{result:?}");
+        assert!(result.human_choice.is_none(), "{result:?}");
+
+        let runner = SequenceRunner::new(vec![existing()]);
+        let mut executed = prepared(root.path(), false);
+        executed.call = call(false);
+        let refused = run(root.path(), &executed, &runner);
+        assert_eq!(
+            refused.diagnostics[0]["message"],
+            "the infobase at the configured connection already exists; infobase.create recreates it only by the person's choice, use infobase.restore with mode replace to overwrite its data"
+        );
+        let choice = refused.human_choice.as_deref().expect("a question");
+        assert_eq!(choice.code, "infobase.exists");
+        assert_eq!(choice.question, "База «origin» уже существует.");
+        assert!(!choice.proceeds_unasked);
+        assert_eq!(choice.options.len(), 1);
+        assert_eq!(choice.options[0].id, "recreate");
+        assert_eq!(choice.options[0].title, "Пересоздать базу");
+        assert_eq!(
+            choice.options[0].description,
+            "данные и конфигурация базы пропадут"
+        );
+        assert!(!recreates(&executed.call));
+
+        let mut answered = prepared(root.path(), false);
+        answered.call = choice.options[0].arguments.clone();
+        assert!(recreates(&answered.call));
+        let runner = SequenceRunner::new(vec![
+            process(recreating(root.path(), "planned", false), true),
+            process(recreating(root.path(), "ok", true), true),
+            existing(),
+        ]);
+        let result = run(root.path(), &answered, &runner);
+        assert!(result.ok, "{result:?}");
+        assert!(runner
+            .joined_args(0)
+            .ends_with("infobase create --recreate --dry-run"));
+        assert!(runner
+            .joined_args(1)
+            .ends_with("infobase create --recreate"));
+        assert!(runner.joined_args(2).ends_with("infobase create --dry-run"));
+        assert_eq!(result.data.as_ref().unwrap()["state"], "recreated");
+        assert_eq!(result.changed[0]["kind"], "recreated");
+        assert!(result.summary.contains("recreated"), "{result:?}");
+    }
+
+    /// Отказ самого шага пересоздания — не «база есть»: вопрос не повторяется.
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+    #[test]
+    fn a_refused_recreation_is_not_read_as_an_existing_infobase() {
+        let root = workspace_with_main("File=build/ib");
+        let mut refused = recreating(root.path(), "failed", false);
+        refused["ok"] = json!(false);
+        refused["error"] = json!({"code": "invalid_state", "kind": "validation",
+                                  "message": "a leftover of an interrupted recreation"});
+        let runner = SequenceRunner::new(vec![process(refused, false)]);
+        let mut answered = prepared(root.path(), false);
+        answered.call = recreate_choice(&call(false)).options[0].arguments.clone();
+        let result = run(root.path(), &answered, &runner);
+        assert!(!result.ok);
+        assert!(result.human_choice.is_none(), "{result:?}");
+        assert!(result.diagnostics[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("leftover"));
+    }
+
     /// База в кластере создаётся пустой: ответ не обещает загрузку исходников.
-    /// rule: INV.WIRE.INFOBASE-CREATE-ONLY-CREATES-AN-ABSENT-ONE
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
     fn a_cluster_infobase_is_created_without_sources() {
         let root = workspace_with_main("Srvr=srv;Ref=demo");

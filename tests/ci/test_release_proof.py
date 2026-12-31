@@ -9,6 +9,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .package_tree_fixture import assert_executable_bit_changes_hash
+else:
+    from package_tree_fixture import assert_executable_bit_changes_hash
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASELINE_PATH = REPO_ROOT / "tests" / "fixtures" / "migration" / "v0.12.3-baseline.json"
@@ -55,6 +60,7 @@ class ReleaseProofTests(unittest.TestCase):
             "unica.diff",
             "unica.run",
             "unica.docs",
+            "unica.dependencies.install",
         }
         self.compatibility_names = self.native_names | {
             "unica.task.get",
@@ -67,11 +73,11 @@ class ReleaseProofTests(unittest.TestCase):
             "schemaVersion": 1,
             "profile": profile,
             "target": target,
-            "protocolVersion": "2026-07-28" if profile == "native" else "2025-06-18",
-            "serverProtocolVersion": "2026-07-28" if profile == "native" else "2025-06-18",
+            "protocolVersion": "2026-07-28" if profile != "compatibility" else "2025-06-18",
+            "serverProtocolVersion": "2026-07-28" if profile != "compatibility" else "2025-06-18",
             "serverInfo": (
                 None
-                if profile == "native"
+                if profile != "compatibility"
                 else {"name": "unica", "version": "0.12.0"}
             ),
             "tasksCapability": "on" if profile == "native" else "off",
@@ -118,6 +124,9 @@ class ReleaseProofTests(unittest.TestCase):
                 json.dumps({"name": "unica", "version": version}),
                 encoding="utf-8",
             )
+        (self.package_dir / "plugins/unica/package.json").write_text(
+            json.dumps({"name": "@ingvarconsulting/unica", "version": version}), encoding="utf-8"
+        )
         package = {
             "schemaVersion": 1,
             "packageHashFormat": "sha256-u64be-path-mode-content-v2",
@@ -163,6 +172,9 @@ class ReleaseProofTests(unittest.TestCase):
             self.asset_reports(version=package["pluginVersion"])
         values = {
             "native_wires": native_wires,
+            "direct_wires": {
+                t: self.wire("direct", t, self.compatibility_names) for t in self.module.TARGETS
+            },
             "compatibility_wires": compatibility_wires,
             "baseline": self.baseline,
             "assessment": self.assessment(),
@@ -180,8 +192,9 @@ class ReleaseProofTests(unittest.TestCase):
         report = self.evaluate()
 
         self.assertEqual(report["status"], "passed")
-        self.assertEqual(report["surfaces"]["native"]["toolCount"], 8)
-        self.assertEqual(report["surfaces"]["compatibility"]["toolCount"], 11)
+        self.assertEqual(report["surfaces"]["native"]["toolCount"], len(self.native_names))
+        self.assertEqual(report["surfaces"]["direct"]["toolCount"], len(self.compatibility_names))
+        self.assertEqual(report["surfaces"]["compatibility"]["toolCount"], len(self.compatibility_names))
         self.assertEqual(report["legacyBaseline"]["overlap"], [])
         self.assertEqual(
             set(report["lifecycle"]),
@@ -199,6 +212,17 @@ class ReleaseProofTests(unittest.TestCase):
         # test_unica_workflow, а не литералом в JSON.
         self.assertNotIn("guards", report)
         self.assertNotIn("guards", self.module.render_summary(report))
+
+    def test_direct_profile_requires_modern_without_tasks_and_all_observers(self) -> None:
+        for change, error in [
+            ({"tasksCapability": "on"}, "with Tasks off"),
+            ({"protocolVersion": "2025-06-18", "serverProtocolVersion": "2025-06-18"}, "2026-07-28"),
+            ({"toolNames": sorted(self.native_names), "toolCount": len(self.native_names)}, "missing"),
+        ]:
+            wires = {t: self.wire("direct", t, self.compatibility_names) for t in self.module.TARGETS}
+            wires["win-x64"].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(self.module.ProofError, error):
+                self.evaluate(direct_wires=wires)
 
     def test_proof_holds_no_copy_of_the_surface(self) -> None:
         # Поверхность нормирует arch/rules/mcp/mcp-tool-profiles.md, а показывает
@@ -313,22 +337,18 @@ class ReleaseProofTests(unittest.TestCase):
         # Пакет несёт исполняемый bootstrap; потеря бита исполнения при
         # переупаковке или в транспорте — настоящая поломка, и идентичность
         # пакета обязана её видеть.
-        root = Path(self.tempdir.name)
-        plain = root / "plain-tree"
-        executable = root / "executable-tree"
-        for tree in (plain, executable):
-            tree.mkdir()
-            (tree / "bin").write_bytes(b"#!/bin/sh\n")
-        (executable / "bin").chmod(0o755)
-        (plain / "bin").chmod(0o644)
-
-        self.assertNotEqual(self.module.tree_sha256(plain), self.module.tree_sha256(executable))
+        assert_executable_bit_changes_hash(self, self.module.tree_sha256)
 
     def test_tree_hash_rejects_symlinks_instead_of_dereferencing_them(self) -> None:
         root = Path(self.tempdir.name) / "linked-tree"
         root.mkdir()
         (root / "real").write_bytes(b"payload")
-        (root / "alias").symlink_to("real")
+        try:
+            (root / "alias").symlink_to("real")
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            self.skipTest("host capability symlink: missing Windows privilege (WinError 1314)")
 
         with self.assertRaisesRegex(self.module.ProofError, "symlink"):
             self.module.tree_sha256(root)

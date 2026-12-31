@@ -20,6 +20,8 @@ fs2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sha1.workspace = true
+imbl.workspace = true
 roxmltree.workspace = true
 uuid.workspace = true
 
@@ -28,7 +30,7 @@ libc.workspace = true
 cap-primitives.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+windows-sys = { workspace = true, features = ["Win32_System_Ioctl"] }
 cap-primitives.workspace = true
 cap-fs-ext.workspace = true
 
@@ -43,7 +45,7 @@ unica-work-control = { path = "../unica-work-control", features = ["test-support
 tempfile.workspace = true
 
 [package.metadata.unica]
-version-literal-baseline = 5
+version-literal-baseline = 2
 component = "service"
 file-io = "owned"
 inputs = [

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -67,7 +68,7 @@ def write_tree(root: Path, overrides: dict[Path, str] | None = None) -> None:
 
 def run_guard(root: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["python3", str(SCRIPT_PATH), "--root", str(root)],
+        [sys.executable, str(SCRIPT_PATH), "--root", str(root)],
         text=True,
         capture_output=True,
         check=False,
@@ -82,7 +83,10 @@ class ReceiptTerminalCodecBoundaryTests(unittest.TestCase):
             write_tree(root, {rogue: "fn bypass() { PreparedWireFrame::new(frame); }\n"})
             result = run_guard(root)
         self.assertEqual(result.returncode, 1)
-        self.assertIn(f"{rogue}:1: PreparedWireFrame::new is owned by terminal_codec", result.stdout)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [f"{rogue.as_posix()}:1: PreparedWireFrame::new is owned by terminal_codec"],
+        )
 
     def test_compliant_layout_passes_through_root_cli(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

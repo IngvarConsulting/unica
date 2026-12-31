@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+  <Catalog uuid="15740000-0000-4000-8000-000000000002">
+    <Properties><Name>Currency</Name></Properties>
+    <ChildObjects><Form>Card</Form><Form>List</Form></ChildObjects>
+  </Catalog>
+</MetaDataObject>

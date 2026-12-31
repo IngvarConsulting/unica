@@ -743,12 +743,12 @@ fn canonical_code_insert_inside_older_source_set_is_refused_without_writes() {
                             "{case}: {error}"
                         );
                         // The refusal names the owner file, the version it
-                        // records, the writable profile and the remedy.
+                        // records, the writable formats and the remedy.
                         let message = error.to_string();
                         for part in [
                             relative,
                             version,
-                            "2.20 for 1C 8.3.27",
+                            "2.20",
                             "re-export the sources with the platform",
                         ] {
                             assert!(message.contains(part), "{case}: {part}: {message}");
@@ -790,6 +790,54 @@ fn object_and_manager_modules_report_owner_and_role() {
         assert_eq!(target.owner, "Catalog.Items");
         assert_eq!(target.module_role, role);
     }
+    fs::remove_dir_all(&context.workspace_root).unwrap();
+}
+
+/// Модуль менеджера очереди правится по общему маршруту прямых модулей,
+/// а модуля объекта у очереди нет: отсутствующий файл не считается
+/// пропущенным пустым и остаётся неадресуемым.
+/// rule: INV.SOURCE.PLATFORM-CAPABILITY-EXISTENCE
+#[test]
+fn the_queue_manager_module_is_patched_and_its_object_module_is_unaddressable() {
+    let context = temp_context("queue-module-roles");
+    let src = context.workspace_root.join("src");
+    fs::write(
+            src.join("Configuration.xml"),
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Configuration/></MetaDataObject>"#,
+        )
+        .unwrap();
+    fs::create_dir_all(src.join("Queues/Probe/Ext")).unwrap();
+    fs::write(
+            src.join("Queues/Probe.xml"),
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Queue><Properties><Name>Probe</Name></Properties></Queue></MetaDataObject>"#,
+        )
+        .unwrap();
+    let module = src.join("Queues/Probe/Ext/ManagerModule.bsl");
+    fs::write(&module, "Procedure Run()\nEndProcedure\n").unwrap();
+
+    let args = patch_args(
+        "main",
+        "Queue.Probe.ManagerModule",
+        "Run",
+        "Procedure Added()\nEndProcedure",
+    );
+    let preview = patch_inner(&args, &context, PatchMode::Preview);
+    assert!(preview.outcome.ok, "{:?}", preview.outcome.errors);
+    let target = preview.data.unwrap().affected_target;
+    assert_eq!(target.owner, "Queue.Probe");
+    assert_eq!(target.module_role, "ManagerModule");
+
+    let refused = patch_inner(
+        &tail_args(
+            "main",
+            "Queue.Probe.ObjectModule",
+            "Procedure Run()\nEndProcedure",
+        ),
+        &context,
+        PatchMode::Apply,
+    );
+    assert!(!refused.outcome.ok);
+    assert!(!src.join("Queues/Probe/Ext/ObjectModule.bsl").exists());
     fs::remove_dir_all(&context.workspace_root).unwrap();
 }
 
@@ -1399,7 +1447,7 @@ fn code_patch_rolls_back_if_v8project_changes_the_owner_source_set_before_commit
     fs::write(&module, before).unwrap();
     fs::write(
             context.workspace_root.join("src/CommonModules.xml"),
-            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.21"><ExternalDataProcessor/></MetaDataObject>"#,
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.23"><ExternalDataProcessor/></MetaDataObject>"#,
         )
         .unwrap();
     let args = patch_args(
@@ -1990,6 +2038,7 @@ fn method_replacement_owns_supplied_documentation_and_repeats_without_duplicates
                 );
                 let expected = format!("{prefix}{expected_doc}&AtServer\nProcedure Base()\n    Value = 2;\nEndProcedure\n{suffix}").replace('\n', eol);
                 let operation = CodePlanOperation::Replace(CodeReplaceArgs {
+                    if_rev: None,
                     at: unica_address::address::QualifiedAddress::parse(
                         "main:CommonModule.Sample.Method.Base",
                     )
@@ -2074,6 +2123,7 @@ fn framed_method_body_text_replaces_its_closing_comment_and_repeats_as_noop() {
                 let before = format!("{read}{neighbor}");
                 let edited = read.replace("1;", "2;");
                 let operation = CodePlanOperation::Replace(CodeReplaceArgs {
+                    if_rev: None,
                     at: unica_address::address::QualifiedAddress::parse(
                         "main:CommonModule.Sample.Method.Base.Body",
                     )
@@ -2098,6 +2148,7 @@ fn method_body_replacement_keeps_executable_tail_on_its_closing_line() {
         let before =
             format!("Procedure Base() EndProcedure Procedure Neighbor() EndProcedure{eol}");
         let operation = CodePlanOperation::Replace(CodeReplaceArgs {
+            if_rev: None,
             at: unica_address::address::QualifiedAddress::parse(
                 "main:CommonModule.Sample.Method.Base.Body",
             )
@@ -2218,6 +2269,58 @@ fn a_text_that_breaks_the_module_names_every_syntax_error_by_its_place() {
     fixture.cleanup();
 }
 
+/// rule: INV.SOURCE.CODE-TEXT-SYNTAX-ERRORS
+#[test]
+fn damaged_module_body_can_be_replaced_only_in_full_with_valid_text() {
+    let corrected = "Процедура Тест()\nЕсли Истина Тогда\nКонецЕсли;\nКонецПроцедуры\n";
+    let body = "main:CommonModule.Sample.Body";
+    for (label, before) in [
+        ("missing-endif", corrected.replace("КонецЕсли;\n", "")),
+        (
+            "missing-endprocedure",
+            corrected.replace("КонецПроцедуры\n", ""),
+        ),
+    ] {
+        let fixture = staged_code_fixture(label, before.as_bytes());
+        let admission = staged_code_admission(&fixture, false);
+        let (mut state, _) = plan_admitted_code(
+            &admission,
+            &fixture.binding,
+            &[staged_replace(body, corrected, None)],
+        )
+        .unwrap();
+        let file = Path::new("CommonModules/Sample/Ext/Module.bsl");
+        assert_eq!(state.read(file).unwrap().unwrap(), corrected.as_bytes());
+        for (operation, kind, path) in [
+            (
+                staged_replace(body, &before, None),
+                ApplyPlanErrorKind::BadValue,
+                "ops[0].args.text",
+            ),
+            (
+                staged_replace("main:CommonModule.Sample.Method.Тест", corrected, None),
+                ApplyPlanErrorKind::InvalidSource,
+                "ops[0].args.at",
+            ),
+            (
+                staged_replace(body, "// fixed", Some("Если Истина Тогда")),
+                ApplyPlanErrorKind::InvalidSource,
+                "ops[0].args.at",
+            ),
+        ] {
+            let error = plan_admitted_code(&admission, &fixture.binding, &[operation]).unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert_eq!(error.path(), Some(path));
+            assert!(!error.diagnostics().is_empty());
+        }
+        assert_eq!(
+            fs::read(fixture.source.join(file)).unwrap(),
+            before.as_bytes()
+        );
+        fixture.cleanup();
+    }
+}
+
 /// An inserted method the planner separates from its neighbour with
 /// blank lines is still found in the module: its errors keep their place in
 /// the sent text.
@@ -2247,6 +2350,7 @@ fn an_inserted_text_keeps_its_error_places_across_added_blank_lines() {
 /// A module that did not parse before the patch stays the source's//: a module that did not parse before the patch stays the source's
 /// fault, and names its errors the same way, without a place in the text.
 /// rule: INV.SOURCE.CODE-TEXT-SYNTAX-ERRORS
+/// rule: INV.SOURCE.BSL-SYNTAX-ERROR-READING
 #[test]
 fn a_module_that_did_not_parse_names_its_errors_as_the_source() {
     let before = "Procedure Base()\n    Если Истина Тогда\nEndProcedure\n";
@@ -2664,26 +2768,98 @@ fn conditional_compilation_twins_are_not_redeclarations() {
 /// rule: INV.SOURCE.IDEMPOTENT-PRECHECK
 #[test]
 fn inline_tail_after_the_method_is_not_a_fixed_point() {
-    // The method ends mid-line, so the text after it is not whole lines:
-    // the repeat would append the tail again and must be refused.
-    let before = "Procedure Base()\nEndProcedure // к\n";
-    let fixture = staged_code_fixture("inline-tail", before.as_bytes());
-    let operation = parse_code_plan_operation(
-            "code.replace",
-            &json!({"at":"main:CommonModule.Sample.Method.Base", "text":"Procedure Base()\n    Value = 1;\nEndProcedure // к"}),
-            0,
-            fixture.binding.source_set_name(),
-        )
-        .unwrap();
-    let admission = staged_code_admission(&fixture, false);
-    let error = plan_admitted_code(&admission, &fixture.binding, &[operation])
-        .expect_err("a doubled inline tail must not pass as a repeat no-op");
+    const METHOD: &str = "main:CommonModule.Sample.Method.Base";
+    for (head, statement, end) in [
+        ("Procedure Base()", "    Value = 1;", "EndProcedure"),
+        ("Function Base()", "    Return 1;", "EndFunction"),
+    ] {
+        for (eol, neighbor) in [("\n", true), ("\r\n", true), ("\n", false), ("\r\n", false)] {
+            let original = [head, statement, &format!("{end} // closing comment")].join(eol);
+            let before = if neighbor {
+                format!("{original}{eol}{eol}Procedure Neighbor(){eol}EndProcedure{eol}")
+            } else {
+                original.clone()
+            };
+            let fixture = staged_code_fixture("inline-tail", before.as_bytes());
+            let admission = staged_code_admission(&fixture, false);
+            let operation = |at: &str, text: &str| {
+                parse_code_plan_operation(
+                    "code.replace",
+                    &json!({"at":at, "text":text}),
+                    0,
+                    fixture.binding.source_set_name(),
+                )
+                .unwrap()
+            };
+            let error = plan_admitted_code(
+                &admission,
+                &fixture.binding,
+                &[operation(METHOD, &original)],
+            )
+            .expect_err("a doubled inline tail must not pass as a repeat no-op");
+            assert_eq!(error.kind(), ApplyPlanErrorKind::BadValue, "{error:?}");
+            let body = format!("{METHOD}.Body");
+            let next = error.next().expect("read the full Method.Body");
+            assert_eq!(next["tool"], "unica.view");
+            assert_eq!(next["args"]["at"], body);
+            let (state, _) =
+                plan_admitted_code(&admission, &fixture.binding, &[operation(&body, &original)])
+                    .expect("Method.Body accepts its full text");
+            assert!(state.planned_changes().is_empty());
+            assert_eq!(
+                fs::read(fixture.source.join("CommonModules/Sample/Ext/Module.bsl")).unwrap(),
+                before.as_bytes(),
+            );
+            fixture.cleanup();
+        }
+    }
+}
+
+#[test]
+fn closing_comment_hint_does_not_hide_other_replacement_errors() {
+    let operation = |text: &str| {
+        CodePlanOperation::Replace(CodeReplaceArgs {
+            if_rev: None,
+            at: unica_address::address::QualifiedAddress::parse(
+                "main:CommonModule.Sample.Method.Base",
+            )
+            .unwrap(),
+            anchor: None,
+            text: text.to_owned(),
+        })
+    };
+    let neighbor = b"Procedure Base() EndProcedure Procedure Neighbor() EndProcedure";
+    let Err(error) = plan_code_postimage(
+        neighbor,
+        &operation("Procedure Base() Value = 2; EndProcedure // comment"),
+        0,
+    ) else {
+        panic!("the inline comment would consume the neighboring method");
+    };
     assert_eq!(error.kind(), ApplyPlanErrorKind::Postcondition);
-    assert_eq!(
-        fs::read(fixture.source.join("CommonModules/Sample/Ext/Module.bsl")).unwrap(),
-        before.as_bytes()
-    );
-    fixture.cleanup();
+    assert!(error.next().is_none());
+
+    let before = b"Procedure Base()\nEndProcedure // comment\n";
+    let Err(error) = plan_code_postimage(
+        before,
+        &operation("// detached\n\nProcedure Base()\nEndProcedure // comment"),
+        0,
+    ) else {
+        panic!("the detached comment does not belong to Method.Body");
+    };
+    assert_eq!(error.kind(), ApplyPlanErrorKind::Postcondition);
+    assert!(error.next().is_none());
+
+    let Err(error) = plan_code_postimage(
+        before,
+        &operation("Procedure Base()\n    Value = ;\nEndProcedure // comment"),
+        0,
+    ) else {
+        panic!("invalid sent BSL has its own diagnostic");
+    };
+    assert_eq!(error.kind(), ApplyPlanErrorKind::BadValue);
+    assert!(error.to_string().contains("unparsable"), "{error}");
+    assert!(error.next().is_none());
 }
 
 #[test]
@@ -3890,7 +4066,7 @@ fn staged_code_v12_parity_rejects_malformed_postimage_and_owner_evidence() {
                 "malformed" => fs::write(descriptor, b"<not-xml").unwrap(),
                 "wrong-format" => {
                     let before = fs::read_to_string(&descriptor).unwrap();
-                    fs::write(descriptor, before.replace("2.20", "2.21")).unwrap();
+                    fs::write(descriptor, before.replace("2.20", "2.23")).unwrap();
                 }
                 _ => unreachable!(),
             }
@@ -4017,6 +4193,30 @@ fn staged_code_effects_omit_a_module_restored_to_its_original_preimage() {
 
     assert!(state.planned_changes().is_empty());
     assert!(effects.events().is_empty());
+    fixture.cleanup();
+}
+
+/// rule: INV.SOURCE.CODE-REPLACE-TEXT-REVISION
+#[test]
+fn a_replacement_with_an_old_text_revision_preserves_an_external_edit() {
+    let original = b"Procedure Base()\nEndProcedure\n";
+    let fixture = staged_code_fixture("stale-text-revision", original);
+    let module = fixture.source.join("CommonModules/Sample/Ext/Module.bsl");
+    let old_revision = unica_source_contract::read::module_text_revision(original);
+    let external = b"Procedure Base()\r\nEndProcedure\r\n";
+    fs::write(&module, external).unwrap();
+    let args = json!({
+        "at": "main:CommonModule.Sample.Body",
+        "text": "Procedure Edited()\nEndProcedure\n",
+        "ifRev": old_revision,
+    });
+    let guarded = parse_code_plan_operation("code.replace", &args, 0, "main").unwrap();
+    let admission = staged_code_admission(&fixture, true);
+    let error = plan_admitted_code(&admission, &fixture.binding, &[guarded]).unwrap_err();
+    assert_eq!(error.kind(), ApplyPlanErrorKind::Conflict);
+    assert_eq!(error.path(), Some("ops[0].args.ifRev"));
+    assert_eq!(fs::read(&module).unwrap(), external);
+    drop(admission);
     fixture.cleanup();
 }
 
@@ -4184,14 +4384,21 @@ fn shared_apply_plan_error_and_effect_contract_is_complete() {
             &unica_work_control::cancellation::CancellationToken::new(),
         )
         .unwrap();
-    let provider = admission
-        .code_planning_authority(&binding)
-        .err()
-        .expect("unsupported admitted source unexpectedly issued Code planning authority");
+    let provider = plan_admitted_code(
+        &admission,
+        &binding,
+        &[staged_insert(
+            "main:CommonModule.Sample",
+            "Procedure Added()\nEndProcedure",
+            None,
+            None,
+        )],
+    )
+    .unwrap_err();
     assert_closed_code_error(
         &provider,
         ApplyPlanErrorKind::ProviderUnavailable,
-        None,
+        Some("ops[0].args.at"),
         &unsupported.root,
     );
     unsupported.cleanup();
@@ -4499,6 +4706,7 @@ fn staged_insert(
 
 fn staged_replace(at: &str, text: &str, anchor: Option<&str>) -> CodePlanOperation {
     CodePlanOperation::Replace(CodeReplaceArgs {
+        if_rev: None,
         at: unica_address::address::QualifiedAddress::parse(at).unwrap(),
         text: text.to_string(),
         anchor: anchor.map(str::to_string),

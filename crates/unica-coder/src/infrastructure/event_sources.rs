@@ -33,14 +33,18 @@ pub(crate) struct PropertyEventSource {
     pub(crate) module_relative: PathBuf,
     pub(crate) module_at: QualifiedAddress,
     pub(crate) owner_chain: Vec<PropertyEventOwner>,
+    pub(crate) item_path: Vec<String>,
     pub(crate) descriptor_requirements: Vec<PathBuf>,
     pub(crate) owner_evidence: EventOwnerEvidencePlan,
+    /// Профиль линии набора, в котором найден источник события: по нему
+    /// выбирается каталог возможных событий.
+    pub(crate) platform: unica_bsl::profile::PlatformProfile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LogicalEventSource {
-    Platform(PlatformEventSource),
-    Property(PropertyEventSource),
+    Platform(Box<PlatformEventSource>),
+    Property(Box<PropertyEventSource>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,8 +101,7 @@ pub(crate) fn resolve_event_source(
         }
         if matches!(
             capability.role(),
-            ModuleRole::WebSocketClient
-                | ModuleRole::Common
+            ModuleRole::Common
                 | ModuleRole::Form
                 | ModuleRole::HttpService
                 | ModuleRole::WebService
@@ -127,16 +130,17 @@ pub(crate) fn resolve_event_source(
             source_set_kind,
         )
         .map_err(EventSourceError::unavailable)?;
-        return Ok(LogicalEventSource::Platform(PlatformEventSource {
+        let source = PlatformEventSource {
             event_at: event_at.clone(),
             module_at,
             module_target,
             module_relative,
             descriptor_requirements,
-        }));
+        };
+        return Ok(LogicalEventSource::Platform(Box::new(source)));
     }
 
-    let source = resolve_property_event_source(source_set_kind, event_at)?;
+    let source = resolve_property_event_source(source_set_kind, profile, event_at)?;
     if source
         .owner_chain
         .iter()
@@ -146,7 +150,7 @@ pub(crate) fn resolve_event_source(
             "direct form Item owner is ambiguous without retained Form.xml evidence",
         ));
     }
-    Ok(LogicalEventSource::Property(source))
+    Ok(LogicalEventSource::Property(Box::new(source)))
 }
 
 pub(in crate::infrastructure) fn resolve_event_source_for_form_evidence(
@@ -165,11 +169,12 @@ pub(in crate::infrastructure) fn resolve_event_source_for_form_evidence(
             "property evidence resolver does not accept Platform events",
         ));
     }
-    resolve_property_event_source(source_set_kind, event_at)
+    resolve_property_event_source(source_set_kind, profile, event_at)
 }
 
 fn resolve_property_event_source(
     source_set_kind: SourceSetKind,
+    profile: unica_bsl::profile::PlatformProfile,
     event_at: &QualifiedAddress,
 ) -> Result<PropertyEventSource, EventSourceError> {
     let segments = event_at.segments();
@@ -192,11 +197,7 @@ fn resolve_property_event_source(
     }];
     match tail {
         [] => {}
-        items
-            if items
-                .iter()
-                .all(|item| item.kind() == NodeKind::Item && item.name().is_some()) =>
-        {
+        items @ [item] if item.kind() == NodeKind::Item && item.name().is_some() => {
             for index in 0..items.len() {
                 owner_chain.push(PropertyEventOwner {
                     kind: PropertyEventOwnerKind::UnresolvedItem,
@@ -238,8 +239,10 @@ fn resolve_property_event_source(
         module_relative,
         module_at,
         owner_chain,
+        item_path: Vec::new(),
         descriptor_requirements,
         owner_evidence,
+        platform: profile,
     })
 }
 
@@ -280,8 +283,7 @@ fn render_segments(segments: &[AddressSegment]) -> String {
 /// The candidate comes from the same layout tables the readers use, and is
 /// accepted only when the forward mapping for that address renders the very
 /// same relative path. A file outside the module layout (a stray `.bsl`, a
-/// WebSocketClient module, a mismatched name) has no address rather than a
-/// guessed one. Registration of the owner is proved later by `view`; this
+/// mismatched name) has no address rather than a guessed one. Registration of the owner is proved later by `view`; this
 /// mapping reads nothing.
 pub fn module_address_for_relative(
     source_set: &str,

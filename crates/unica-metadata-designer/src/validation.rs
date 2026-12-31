@@ -1,9 +1,9 @@
 use super::xml_model::MD_CLASSES_NS;
-use roxmltree::Document;
+use crate::dialect::root_version::{self, RootVersionReport};
+use roxmltree::{Document, Node};
 use std::collections::HashSet;
 use unica_address::source_target::MetadataAddress;
 use unica_metadata::validation_subject::MetadataTemplateType;
-use unica_source_designer::format_profile::ACTIVE_FORMAT_PROFILE;
 use unica_source_designer::owner::{PlatformXmlRootExpectation, DCS_ROOT, MXL_ROOT};
 use unica_source_designer::roots::root_version_literal;
 pub fn document_registers(bytes: &[u8], expected: &str) -> bool {
@@ -62,6 +62,7 @@ pub fn meta_validate_valid_types() -> &'static [&'static str] {
         "HTTPService",
         "WebService",
         "DefinedType",
+        "CommandGroup",
     ]
 }
 pub fn meta_validate_property_values() -> &'static [(&'static str, &'static [&'static str])] {
@@ -312,8 +313,22 @@ pub fn parse_owner_child_artifact(
 /// Any BOM removed by the metadata parser is translated back into that basis.
 pub struct TemplateRemovalIdentity {
     pub registration: std::ops::Range<usize>,
+    pub is_main_data_composition_schema: bool,
     pub reference_edits: Vec<(std::ops::Range<usize>, String)>,
     pub template_type: Option<String>,
+}
+
+pub fn validate_external_template_format(descriptor: &[u8], format: &str) -> Result<(), String> {
+    let (source, document) = unica_xml_format::read::parse_metadata_image(descriptor)?;
+    if unica_source_designer::roots::root_version_literal(source, document.root_element())
+        .as_deref()
+        != Some(format)
+    {
+        return Err(format!(
+            "external template descriptor requires literal XML format {format}"
+        ));
+    }
+    Ok(())
 }
 
 /// Identity for whole-template removal. The content kind stays opaque: the
@@ -353,6 +368,16 @@ pub fn validate_template_removal_identity(
     let registration =
         registration.ok_or_else(|| "template owner registration is missing".to_string())?;
     let properties = template_removal_exact_properties(owner_artifact)?;
+    let (_, document) = unica_xml_format::read::parse_metadata_image(descriptor_bytes)?;
+    let artifact = exact_metadata_artifact(&document, MetadataAdmission::Writable)?;
+    if artifact.tag_name().name() != "Template" {
+        return Err("template removal descriptor is not a Template".into());
+    }
+    if !artifact.attribute("uuid").is_some_and(is_guid) {
+        return Err("template removal descriptor has a missing or invalid uuid".into());
+    }
+    let template_uuid = artifact.attribute("uuid").expect("validated template UUID");
+    let mut is_main_data_composition_schema = false;
     let mut reference_edits = Vec::new();
     for property in ["MainDataCompositionSchema", "DefaultTemplate"] {
         // Foreign namesakes are not metadata references and remain unchanged.
@@ -367,12 +392,21 @@ pub fn validate_template_removal_identity(
             if node.children().any(|child| child.is_element()) {
                 return Err(format!("owner {property} reference must be a scalar"));
             }
-            if unica_xml_format::read::direct_text(node).trim() != expected {
+            let value = unica_xml_format::read::direct_text(node);
+            let value = value.trim();
+            let main_schema = property == "MainDataCompositionSchema"
+                && owner_artifact.tag_name().name() == "ExternalReport";
+            if value != expected
+                && !(main_schema
+                    && (value.strip_prefix("Template.") == Some(name)
+                        || value.eq_ignore_ascii_case(template_uuid)))
+            {
                 continue;
             }
+            is_main_data_composition_schema |= main_schema;
             let range = node.range();
             let range = range.start + owner_offset..range.end + owner_offset;
-            let canonical = format!("<{property}>{expected}</{property}>");
+            let canonical = format!("<{property}>{value}</{property}>");
             if owner_source[range.clone()] == canonical {
                 // Preserve the existing writer's empty spelling for its exact
                 // simple representation, only inside this confirmed node.
@@ -389,14 +423,6 @@ pub fn validate_template_removal_identity(
                 }
             }
         }
-    }
-    let (_, document) = unica_xml_format::read::parse_metadata_image(descriptor_bytes)?;
-    let artifact = exact_metadata_artifact(&document, MetadataAdmission::Writable)?;
-    if artifact.tag_name().name() != "Template" {
-        return Err("template removal descriptor is not a Template".into());
-    }
-    if !artifact.attribute("uuid").is_some_and(is_guid) {
-        return Err("template removal descriptor has a missing or invalid uuid".into());
     }
     let properties = exact_mdclasses_children(artifact, "Properties", "Template descriptor")?;
     let [properties] = properties.as_slice() else {
@@ -434,6 +460,7 @@ pub fn validate_template_removal_identity(
     };
     Ok(TemplateRemovalIdentity {
         registration,
+        is_main_data_composition_schema,
         reference_edits,
         template_type,
     })
@@ -564,7 +591,7 @@ pub fn exact_metadata_artifact<'a, 'input>(
     if root.tag_name().namespace() != Some(MD_CLASSES_NS)
         || root.tag_name().name() != "MetaDataObject"
         || (admission == MetadataAdmission::Writable
-            && root.attribute("version") != Some(ACTIVE_FORMAT_PROFILE.export_format))
+            && !root_version::is_writable(root.attribute("version")))
     {
         return Err("metadata descriptor root does not match the active MDClasses profile".into());
     }
@@ -708,10 +735,10 @@ pub fn validate_exact_version_xml(
     let (source, document) = parse_typed_payload_xml(bytes, role)?;
     let root = document.root_element();
     require_exact_payload_root(root, expected, role)?;
-    if root_version_literal(source, root).as_deref() != Some(ACTIVE_FORMAT_PROFILE.export_format) {
+    if !root_version::is_writable(root_version_literal(source, root).as_deref()) {
         return Err(format!(
             "{role} must use export format {}",
-            ACTIVE_FORMAT_PROFILE.export_format
+            root_version::writable_formats()
         ));
     }
     Ok(())
@@ -813,7 +840,6 @@ use unica_metadata::{
 };
 use unica_source_contract::discovery::ProjectDiscoveryRead;
 use unica_source_contract::workspace::WorkspaceContext;
-use unica_source_designer::format_profile::{classify_root_version, FormatCompatibility};
 use unica_source_designer::read::{path_exists, path_is_dir, read_utf8_sig};
 #[derive(Clone, Copy)]
 pub struct MetadataValidationSource<'a> {
@@ -1644,7 +1670,7 @@ pub fn validate_auxiliary_xml(
             kind
         ));
     }
-    if root.attribute("version") != Some(ACTIVE_FORMAT_PROFILE.export_format) {
+    if !root_version::is_writable(root.attribute("version")) {
         return Err("auxiliary XML format version is unsupported".to_string());
     }
     Ok(())
@@ -1665,12 +1691,10 @@ pub fn validate_child_resource(
                 .map_err(|error| format!("form content is not valid XML: {error}"))?;
             let root = document.root_element();
             (form_root.0)(root)?;
-            if root_version_literal(source, root).as_deref()
-                != Some(ACTIVE_FORMAT_PROFILE.export_format)
-            {
+            if !root_version::is_writable(root_version_literal(source, root).as_deref()) {
                 return Err(format!(
                     "form content must use export format {}",
-                    ACTIVE_FORMAT_PROFILE.export_format
+                    root_version::writable_formats()
                 ));
             }
             Ok(())
@@ -1993,11 +2017,9 @@ pub fn parse_final_owner_children(
     let (_, document) = unica_xml_format::read::parse_metadata_image(bytes)?;
     let artifact = exact_metadata_artifact(&document, admission)?;
     validate_exact_owner_identity(artifact, owner)?;
-    let child_objects = exact_mdclasses_children(artifact, "ChildObjects", "owner descriptor")?;
-    let children = match child_objects.as_slice() {
-        [] => return Ok(Vec::new()),
-        [children] => *children,
-        _ => return Err("owner descriptor must contain at most one ChildObjects".into()),
+    let Some(children) = optional_mdclasses_child(artifact, "ChildObjects", "owner descriptor")?
+    else {
+        return Ok(Vec::new());
     };
     children
         .children()
@@ -2005,6 +2027,19 @@ pub fn parse_final_owner_children(
         .filter(|child| matches!(child.tag_name().name(), "Form" | "Template" | "Command"))
         .map(|child| parse_owner_child_artifact(child, owner))
         .collect()
+}
+
+pub(crate) fn optional_mdclasses_child<'a, 'input>(
+    parent: Node<'a, 'input>,
+    name: &str,
+    role: &str,
+) -> Result<Option<Node<'a, 'input>>, String> {
+    let children = exact_mdclasses_children(parent, name, role)?;
+    match children.as_slice() {
+        [] => Ok(None),
+        [child] => Ok(Some(*child)),
+        _ => Err(format!("{role} must contain at most one {name}")),
+    }
 }
 
 pub fn parse_child_descriptor(
@@ -2113,29 +2148,13 @@ pub fn parse_common_template_descriptor_from_bytes(
         return Err("common template descriptor belongs to another logical address".into());
     }
     let template_type = template_descriptor_type(*properties)?;
-    let synonyms = properties
-        .children()
-        .filter(|node| node.is_element() && node.tag_name().name() == "Synonym")
-        .collect::<Vec<_>>();
-    let (synonym, unreadable_synonym) = match synonyms.as_slice() {
-        [] => (None, None),
-        [node]
-            if super::info_projection::meta_info_property_value_is_valid(
-                *node,
-                unica_metadata::MetaInfoPropertyValueKind::LocalizedString,
-            ) && super::info_projection::direct_text_content(*node)
-                .trim()
-                .is_empty() =>
-        {
-            let value = super::xml_model::meta_info_ml_text(*node);
-            ((!value.is_empty()).then_some(value), None)
-        }
-        _ => (
-            None,
-            Some(
-                "CommonTemplate Synonym is malformed, duplicated or has a foreign namespace".into(),
-            ),
-        ),
+    let (synonym, unreadable_synonym) = match crate::info_projection::localized_property_as_nstr(
+        *properties,
+        "CommonTemplate",
+        "Synonym",
+    ) {
+        Ok(synonym) => (synonym, None),
+        Err(error) => (None, Some(error)),
     };
     Ok(CommonTemplateDescriptorFacts {
         template_type,
@@ -2893,12 +2912,10 @@ pub fn meta_validate_source(
     }
 
     let version_literal = root_version_literal(source, root);
-    match classify_root_version(version_literal.as_deref()) {
-        Ok(FormatCompatibility::Supported { .. }) => report.ok("Export format: 2.20"),
-        Ok(compatibility) => report.warn(
-            unica_source_designer::format_profile::format_compatibility_warning(&compatibility),
-        ),
-        Err(error) => report.error(error.to_string()),
+    match root_version::report(version_literal.as_deref()) {
+        RootVersionReport::Ok(line) => report.ok(line),
+        RootVersionReport::Warn(line) => report.warn(line),
+        RootVersionReport::Error(line) => report.error(line),
     }
     let version = version_literal.as_deref().unwrap_or("");
 

@@ -143,12 +143,15 @@ const JOURNAL_COLUMN_PROPERTIES: &[MetaMemberPropertySpec] = &[MetaMemberPropert
 }];
 
 impl MetaMemberReadProfile {
+    /// The member profile of an `owner` read from a source set of
+    /// `source_kind`; `writable_format` is whether the codec found the
+    /// descriptor in the export format it writes (its dialect decides).
     pub fn for_source(
         source_kind: SourceSetKind,
         owner: MetadataKind,
-        format: Option<&str>,
+        writable_format: bool,
     ) -> Option<Self> {
-        if source_kind != SourceSetKind::Configuration || format != Some("2.20") {
+        if source_kind != SourceSetKind::Configuration || !writable_format {
             return None;
         }
         match owner {
@@ -358,25 +361,23 @@ impl MetaMemberPropertySpec {
     }
 }
 
-// The eleven StandardCommandsGroup values of the platform (since 8.2) and
-// named CommandGroup references. This read vocabulary does not depend on
-// mutation contracts.
-fn command_group(value: &str) -> bool {
-    if [
-        "NavigationPanelImportant",
-        "NavigationPanelOrdinary",
-        "NavigationPanelSeeAlso",
-        "FormNavigationPanelGoTo",
-        "FormNavigationPanelImportant",
-        "FormNavigationPanelSeeAlso",
-        "FormCommandBarImportant",
-        "FormCommandBarCreateBasedOn",
-        "ActionsPanelCreate",
-        "ActionsPanelReports",
-        "ActionsPanelTools",
-    ]
-    .contains(&value)
-    {
+// The eleven StandardCommandsGroup values of the platform (since 8.2).
+pub(crate) const STANDARD_COMMAND_GROUPS: &[&str] = &[
+    "NavigationPanelImportant",
+    "NavigationPanelOrdinary",
+    "NavigationPanelSeeAlso",
+    "FormNavigationPanelGoTo",
+    "FormNavigationPanelImportant",
+    "FormNavigationPanelSeeAlso",
+    "FormCommandBarImportant",
+    "FormCommandBarCreateBasedOn",
+    "ActionsPanelCreate",
+    "ActionsPanelReports",
+    "ActionsPanelTools",
+];
+
+pub(crate) fn command_group(value: &str) -> bool {
+    if STANDARD_COMMAND_GROUPS.contains(&value) {
         return true;
     }
     let Ok(address) = unica_address::source_target::MetadataAddress::parse_logical(value) else {

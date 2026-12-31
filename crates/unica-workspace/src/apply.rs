@@ -20,17 +20,7 @@ use unica_work_control::provider_deadline::ProviderDeadline;
 // membership; depth still guards against cycles.
 // resource-limit-excluded: usize::MAX: предел числа записей снят в #1119, тесты подставляют свой предел через entry_limit
 pub(super) const MAX_APPLY_NAMESPACE_ENTRIES: usize = usize::MAX;
-// resource-limit: apply.namespace-depth
-// class: format
-// unit: depth
-// scope: traversal
-// value: 256
-// resource: Глубина перечисления пространства имён оверлея apply и удаления каталогов.
-// status: unproven
-// origin: #1772
-// problem: неизвестно
-// on-reach: ошибка staging UnsupportedProvider «directory removal exceeds namespace depth bound»
-pub(super) const MAX_APPLY_NAMESPACE_DEPTH: usize = 256;
+pub(super) use unica_source_contract::read::SOURCE_TREE_TRAVERSAL_MAX_DEPTH as MAX_APPLY_NAMESPACE_DEPTH;
 
 /// A filesystem call on the planned route failed: access denied, I/O, or
 /// a retained name that no longer resolves. The source cannot be read, which
@@ -502,8 +492,62 @@ impl RetainedPathSpellingGuard {
     }
 }
 
+/// A trusted source query whose observed result participates in atomic apply.
+pub trait ReferenceProjection: std::fmt::Debug + Send + Sync {
+    fn root_identity(&self) -> FileIdentity;
+    /// Identifies the query and the expected result captured for this preview.
+    fn fingerprint(&self) -> [u8; 32];
+    /// Compare the current result to the preview, accounting for this transaction's
+    /// source changes after publication. Report a changed result as ConcurrentRevision.
+    /// Call checkpoint during enumeration and content reads.
+    fn validate(
+        &self,
+        phase: ReferenceProjectionPhase<'_>,
+        deadline: ProviderDeadline,
+        cancellation: &CancellationToken,
+        checkpoint: &mut dyn FnMut() -> Result<(), ApplyStagingError>,
+    ) -> Result<(), ApplyStagingError>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReferenceProjectionKind {
+    File,
+    Directory,
+}
+
+/// One published source change. A removed directory represents its retained subtree.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReferenceProjectionChange {
+    pub path: PathBuf,
+    pub kind: ReferenceProjectionKind,
+    pub before: Option<FileIdentity>,
+    pub after: Option<FileIdentity>,
+}
+
+/// The journal owns this exact physical entry until the final publication gate.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReferenceProjectionRecovery {
+    pub path: PathBuf,
+    pub original_path: PathBuf,
+    pub kind: ReferenceProjectionKind,
+    pub identity: FileIdentity,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ReferenceProjectionPhase<'a> {
+    Preview,
+    BeforePublication,
+    /// Paths are relative to the bound source root. An observer may account for
+    /// a recovery only when its current identity and kind also match.
+    AfterPublication {
+        changes: &'a [ReferenceProjectionChange],
+        recoveries: &'a [ReferenceProjectionRecovery],
+    },
+}
+
 #[derive(Debug)]
 pub struct ApplyStagedState {
+    reference_projections: Vec<Arc<dyn ReferenceProjection>>,
     root: Arc<RetainedDirectoryCapability>,
     entries: Vec<StagedEntry>,
     read_guards: std::collections::BTreeMap<FileIdentity, RetainedApplyReadGuardBinding>,
@@ -519,6 +563,24 @@ pub struct ApplyStagedState {
 }
 
 impl ApplyStagedState {
+    pub fn bind_reference_projection(
+        &mut self,
+        projection: Arc<dyn ReferenceProjection>,
+    ) -> Result<(), ApplyStagingError> {
+        if projection.root_identity() != self.root.identity() {
+            return Err(ApplyStagingError::new(
+                ApplyStagingErrorKind::ContainmentIdentity,
+                "reference projection belongs to another source root",
+            ));
+        }
+        self.reference_projections.push(projection);
+        Ok(())
+    }
+
+    pub fn provider_context(&self) -> (ProviderDeadline, CancellationToken) {
+        (self.deadline, self.cancellation.clone())
+    }
+
     pub fn proposal(&mut self) -> unica_source_contract::proposal::ApplyProposal<'_> {
         unica_source_contract::proposal::ApplyProposal::from_port(self)
     }
@@ -530,6 +592,7 @@ impl ApplyStagedState {
         writer_authority: crate::actor::ApplyWriterAuthority,
     ) -> Self {
         Self {
+            reference_projections: Vec::new(),
             root,
             entries: Vec::new(),
             read_guards: Default::default(),
@@ -548,6 +611,27 @@ impl ApplyStagedState {
     pub(crate) fn forbid_generated_subtree(mut self) -> Self {
         self.generated_subtree_forbidden = true;
         self
+    }
+
+    fn retain_namespace(
+        &mut self,
+        path: &Path,
+        limit: usize,
+    ) -> Result<&RetainedNamespaceGuard, ApplyStagingError> {
+        use std::collections::btree_map::Entry;
+        match self.namespaces.entry(path.to_path_buf()) {
+            Entry::Occupied(entry) => {
+                entry.get().validate(&[])?;
+                Ok(entry.into_mut())
+            }
+            Entry::Vacant(entry) => Ok(entry.insert(RetainedNamespaceGuard::capture(
+                Arc::clone(&self.root),
+                path.to_path_buf(),
+                limit,
+                self.deadline,
+                self.cancellation.clone(),
+            )?)),
+        }
     }
 
     /// Enumerate only a subtree needed by this planner and retain its membership.
@@ -592,13 +676,7 @@ impl ApplyStagedState {
                     "namespace input exceeds maximum depth",
                 ));
             }
-            let guard = RetainedNamespaceGuard::capture(
-                Arc::clone(&self.root),
-                path.clone(),
-                max_entries.saturating_sub(count),
-                self.deadline,
-                self.cancellation.clone(),
-            )?;
+            let guard = self.retain_namespace(&path, max_entries.saturating_sub(count))?;
             if let Some(children) = &guard.children {
                 count = count.checked_add(children.len()).ok_or_else(|| {
                     ApplyStagingError::new(
@@ -619,11 +697,6 @@ impl ApplyStagedState {
                         files.push(path.join(name));
                     }
                 }
-            }
-            if let Some(previous) = self.namespaces.get(&path) {
-                previous.validate(&[])?;
-            } else {
-                self.namespaces.insert(path, guard);
             }
         }
         files.sort();
@@ -990,6 +1063,13 @@ impl ApplyStagedState {
     pub fn fingerprint_inputs(&self, hash: &mut sha2::Sha256) -> Result<(), ApplyStagingError> {
         use sha2::Digest;
         hash.update(self.root.identity().stable_bytes());
+        if !self.reference_projections.is_empty() {
+            hash.update(b"reference-projections");
+            hash.update((self.reference_projections.len() as u64).to_be_bytes());
+            for projection in &self.reference_projections {
+                hash.update(projection.fingerprint());
+            }
+        }
         hash.update((self.entries.len() as u64).to_be_bytes());
         let mut entries = self.entries.iter().collect::<Vec<_>>();
         entries.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
@@ -1084,6 +1164,11 @@ impl ApplyStagedState {
         transaction
             .bind_retained_apply_root(Arc::clone(&self.root), &self.writer_authority)
             .map_err(|error| ApplyStagingError::new(ApplyStagingErrorKind::Invariant, error))?;
+        transaction.bind_reference_projections(
+            self.reference_projections,
+            self.deadline,
+            self.cancellation.clone(),
+        );
         transaction.bind_retained_directory_removals(directories);
         transaction.bind_retained_namespaces(self.namespaces.into_values().collect());
         transaction.bind_retained_apply_read_guards(self.read_guards.into_values().collect());
@@ -1121,7 +1206,7 @@ impl ApplyStagedState {
                 .map_err(|error| ApplyStagingError::new(ApplyStagingErrorKind::Invariant, error))?;
         }
         transaction
-            .validate_retained_for_apply_typed()
+            .validate_retained_for_preview_typed()
             .map_err(ApplyStagingError::from)?;
         Ok(transaction)
     }
@@ -1466,19 +1551,27 @@ impl ApplyStagedState {
     }
 
     pub(super) fn checkpoint(&self, phase: &str) -> Result<(), ApplyStagingError> {
-        if self.cancellation.is_cancelled() {
-            Err(ApplyStagingError::new(
-                ApplyStagingErrorKind::Cancelled,
-                format!("{phase} cancelled"),
-            ))
-        } else if self.deadline.is_elapsed() {
-            Err(ApplyStagingError::new(
-                ApplyStagingErrorKind::Deadline,
-                format!("{phase} deadline exceeded"),
-            ))
-        } else {
-            Ok(())
-        }
+        staging_checkpoint(self.deadline, &self.cancellation, phase)
+    }
+}
+
+pub(super) fn staging_checkpoint(
+    deadline: ProviderDeadline,
+    cancellation: &CancellationToken,
+    phase: &str,
+) -> Result<(), ApplyStagingError> {
+    if cancellation.is_cancelled() {
+        Err(ApplyStagingError::new(
+            ApplyStagingErrorKind::Cancelled,
+            format!("{phase} cancelled"),
+        ))
+    } else if deadline.is_elapsed() {
+        Err(ApplyStagingError::new(
+            ApplyStagingErrorKind::Deadline,
+            format!("{phase} deadline exceeded"),
+        ))
+    } else {
+        Ok(())
     }
 }
 
@@ -1491,6 +1584,19 @@ impl unica_source_contract::proposal::SourceProposal for ApplyStagedState {
             self.root.identity(),
             self.writer_authority.scope_identity(),
         )
+    }
+    fn child_names(&mut self, relative: &Path) -> Result<Vec<OsString>, ApplyStagingError> {
+        let relative = if relative.as_os_str().is_empty() {
+            PathBuf::new()
+        } else {
+            strict_relative(relative)?
+        };
+        let guard = self.retain_namespace(&relative, MAX_APPLY_NAMESPACE_ENTRIES)?;
+        Ok(guard
+            .children
+            .iter()
+            .flat_map(|children| children.keys().cloned())
+            .collect())
     }
     fn enumerate_tree(&mut self, relative: &Path) -> Result<Vec<PathBuf>, ApplyStagingError> {
         self.enumerate_tree(relative)
@@ -1578,6 +1684,10 @@ fn strict_relative(relative: &Path) -> Result<PathBuf, ApplyStagingError> {
 #[cfg(test)]
 #[path = "../tests/support/apply.rs"]
 mod test_support;
+
+#[cfg(test)]
+#[path = "../tests/support/reference_projection.rs"]
+mod reference_projection_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -1899,11 +2009,22 @@ pub(crate) mod tests {
         let root = temp_root("namespace-symlink-before-recursion");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir(root.join("A-directory")).unwrap();
-        crate::platform::filesystem::create_test_directory_link(
-            &root.join("external"),
-            &root.join("Z-symlink-directory"),
+        // Предмет проверки — именно символическая ссылка: обход должен
+        // отвергнуть её прежде, чем спустится вглубь. Соединением каталогов
+        // её не заменить, поэтому без привилегии тест объявляет пропуск.
+        let link = crate::platform::testing::create_directory_link_fixture_for_test(
+            root.join("external"),
+            root.join("Z-symlink-directory"),
         )
         .unwrap();
+        if link != crate::platform::testing::FileLinkFixtureOutcome::Created {
+            std::fs::remove_dir_all(&root).unwrap();
+            unica_process::test_support::skip_without_host_capability(
+                unica_process::test_support::HostCapability::Symlink,
+                "the subject of the test is a directory symbolic link",
+            );
+            return;
+        }
         let error = staged(&root)
             .enumerate_tree_with_limits(Path::new(""), 0, 8)
             .unwrap_err();
@@ -2006,6 +2127,28 @@ pub(crate) mod tests {
         );
     }
 
+    /// The descriptor count a test asserts on is of its own root: a file and
+    /// a directory held open under the root are counted, and released they
+    /// are not; descriptors held elsewhere in the process are never counted.
+    #[test]
+    fn open_handles_under_a_root_counts_only_that_root() {
+        use crate::platform::testing::open_handles_under_for_test;
+        let own = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir(own.path().join("Dir")).unwrap();
+        std::fs::write(own.path().join("Dir/File.bsl"), b"x").unwrap();
+        std::fs::write(other.path().join("File.bsl"), b"x").unwrap();
+        let before = open_handles_under_for_test(own.path()).unwrap();
+        let elsewhere = std::fs::File::open(other.path().join("File.bsl")).unwrap();
+        assert_eq!(open_handles_under_for_test(own.path()).unwrap(), before);
+        let file = std::fs::File::open(own.path().join("Dir/File.bsl")).unwrap();
+        let directory =
+            crate::platform::filesystem::open_directory_nofollow(&own.path().join("Dir")).unwrap();
+        assert_eq!(open_handles_under_for_test(own.path()).unwrap(), before + 2);
+        drop((file, directory, elsewhere));
+        assert_eq!(open_handles_under_for_test(own.path()).unwrap(), before);
+    }
+
     /// A reference scan over a whole configuration must not
     /// keep a descriptor per inspected file or directory: the saved guard is
     /// an identity and a fingerprint, re-proved by walking the route again.
@@ -2014,7 +2157,7 @@ pub(crate) mod tests {
     /// rule: INV.APP.BOUNDED-OPEN-DESCRIPTORS
     #[test]
     fn reference_scan_descriptor_count_does_not_grow_with_inputs() {
-        use crate::platform::testing::open_handle_count_for_test;
+        use crate::platform::testing::open_handles_under_for_test;
         const DIRECTORIES: usize = 32;
         const FILES_PER_DIRECTORY: usize = 16;
         let temp = tempfile::tempdir().unwrap();
@@ -2038,7 +2181,7 @@ pub(crate) mod tests {
             authority.clone(),
             ProviderDeadline::no_deadline(),
         );
-        let before = open_handle_count_for_test().unwrap();
+        let before = open_handles_under_for_test(root).unwrap();
         for relative in &inputs {
             assert!(state
                 .read_guarded_bounded(relative, 1024)
@@ -2046,16 +2189,18 @@ pub(crate) mod tests {
                 .is_some());
         }
         assert_eq!(state.read_guards.len(), inputs.len());
-        let after_scan = open_handle_count_for_test().unwrap();
+        let after_scan = open_handles_under_for_test(root).unwrap();
         state
             .replace("Owner.bsl", b"before", b"after!".to_vec())
             .unwrap();
         let transaction = state.finalize().unwrap();
-        let after_finalize = open_handle_count_for_test().unwrap();
-        // The old guard kept the file and every directory of its route open:
-        // more than three descriptors per input here. A fixed allowance
-        // absorbs descriptors of concurrently running tests.
-        let allowance = 32;
+        let after_finalize = open_handles_under_for_test(root).unwrap();
+        // The count is of descriptors on this root only, so tests running
+        // alongside do not enter it. The old guard kept the file and every
+        // directory of its route open, more than three descriptors per input;
+        // a scan that keeps fewer than one per directory of inputs keeps none
+        // per input.
+        let allowance = DIRECTORIES;
         assert!(
             after_scan.saturating_sub(before) < allowance,
             "scan of {} inputs kept {} descriptors open",

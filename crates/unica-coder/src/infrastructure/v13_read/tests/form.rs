@@ -4,7 +4,7 @@ use super::*;
 fn form_table_column_event_consumes_arbitrary_depth_and_preserves_owner_address() {
     let fixture = RealReaderFixture::new();
     let service = fixture.view_service();
-    let event_at = "main:Report.ParityReport.Form.MainForm.Item.Goods.Item.Quantity.Event.OnChange";
+    let event_at = "main:Report.ParityReport.Form.MainForm.Item.Quantity.Event.OnChange";
 
     let event = service.view(ViewRequest::new(event_at).unwrap());
     assert!(event.ok, "the call failed");
@@ -25,8 +25,7 @@ fn form_table_column_event_consumes_arbitrary_depth_and_preserves_owner_address(
             .as_array()
             .is_some_and(|handles| handles.iter().any(|handle| {
                 handle["owner"] == "column"
-                    && handle["at"]
-                        == "main:Report.ParityReport.Form.MainForm.Item.Goods.Item.Quantity"
+                    && handle["at"] == "main:Report.ParityReport.Form.MainForm.Item.Quantity"
                     && handle["event"] == "OnChange"
             })),
         "{method_data}"
@@ -68,7 +67,7 @@ fn pure_event_source_resolver_returns_relative_platform_and_nested_form_identiti
 
     let fixture = RealReaderFixture::new();
     let property_at = QualifiedAddress::parse(
-        "main:Report.ParityReport.Form.MainForm.Item.Goods.Item.Quantity.Event.OnChange",
+        "main:Report.ParityReport.Form.MainForm.Item.Quantity.Event.OnChange",
     )
     .unwrap();
     let form_xml = fs::read_to_string(
@@ -102,7 +101,7 @@ fn pure_event_source_resolver_returns_relative_platform_and_nested_form_identiti
         vec![
             PropertyEventOwnerKind::Form,
             PropertyEventOwnerKind::Table,
-            PropertyEventOwnerKind::Column,
+            PropertyEventOwnerKind::Column
         ]
     );
     assert_eq!(
@@ -142,8 +141,8 @@ fn pure_event_source_resolver_requires_form_evidence_for_every_item_depth() {
 
     for raw in [
         "main:Report.ParityReport.Form.MainForm.Item.Field.Event.OnChange",
-        "main:Report.ParityReport.Form.MainForm.Item.Rows.Item.Column.Event.OnChange",
-        "main:Report.ParityReport.Form.MainForm.Item.Tabs.Item.Page.Item.Field.Event.OnChange",
+        "main:Report.ParityReport.Form.MainForm.Item.Column.Event.OnChange",
+        "main:Report.ParityReport.Form.MainForm.Item.Field.Event.OnChange",
     ] {
         let error = resolve_event_source(
             "main",
@@ -208,17 +207,14 @@ fn form_evidence_resolver_returns_complete_typed_owner_chains_at_arbitrary_depth
         ),
         (
             "main:Report.ParityReport.Form.MainForm.Item.Rows.Event.Selection",
-            vec![
-                PropertyEventOwnerKind::Form,
-                PropertyEventOwnerKind::Table,
-            ],
+            vec![PropertyEventOwnerKind::Form, PropertyEventOwnerKind::Table],
             vec![
                 "main:Report.ParityReport.Form.MainForm",
                 "main:Report.ParityReport.Form.MainForm.Item.Rows",
             ],
         ),
         (
-            "main:Report.ParityReport.Form.MainForm.Item.Rows.Item.Column.Event.OnChange",
+            "main:Report.ParityReport.Form.MainForm.Item.Column.Event.OnChange",
             vec![
                 PropertyEventOwnerKind::Form,
                 PropertyEventOwnerKind::Table,
@@ -227,11 +223,11 @@ fn form_evidence_resolver_returns_complete_typed_owner_chains_at_arbitrary_depth
             vec![
                 "main:Report.ParityReport.Form.MainForm",
                 "main:Report.ParityReport.Form.MainForm.Item.Rows",
-                "main:Report.ParityReport.Form.MainForm.Item.Rows.Item.Column",
+                "main:Report.ParityReport.Form.MainForm.Item.Column",
             ],
         ),
         (
-            "main:Report.ParityReport.Form.MainForm.Item.Group.Item.GroupedField.Event.OnChange",
+            "main:Report.ParityReport.Form.MainForm.Item.GroupedField.Event.OnChange",
             vec![
                 PropertyEventOwnerKind::Form,
                 PropertyEventOwnerKind::Element,
@@ -240,11 +236,11 @@ fn form_evidence_resolver_returns_complete_typed_owner_chains_at_arbitrary_depth
             vec![
                 "main:Report.ParityReport.Form.MainForm",
                 "main:Report.ParityReport.Form.MainForm.Item.Group",
-                "main:Report.ParityReport.Form.MainForm.Item.Group.Item.GroupedField",
+                "main:Report.ParityReport.Form.MainForm.Item.GroupedField",
             ],
         ),
         (
-            "main:Report.ParityReport.Form.MainForm.Item.Tabs.Item.FirstPage.Item.PageField.Event.OnChange",
+            "main:Report.ParityReport.Form.MainForm.Item.PageField.Event.OnChange",
             vec![
                 PropertyEventOwnerKind::Form,
                 PropertyEventOwnerKind::Element,
@@ -254,8 +250,8 @@ fn form_evidence_resolver_returns_complete_typed_owner_chains_at_arbitrary_depth
             vec![
                 "main:Report.ParityReport.Form.MainForm",
                 "main:Report.ParityReport.Form.MainForm.Item.Tabs",
-                "main:Report.ParityReport.Form.MainForm.Item.Tabs.Item.FirstPage",
-                "main:Report.ParityReport.Form.MainForm.Item.Tabs.Item.FirstPage.Item.PageField",
+                "main:Report.ParityReport.Form.MainForm.Item.FirstPage",
+                "main:Report.ParityReport.Form.MainForm.Item.PageField",
             ],
         ),
     ];
@@ -288,6 +284,15 @@ fn form_evidence_resolver_returns_complete_typed_owner_chains_at_arbitrary_depth
             expected_addresses,
             "{raw}"
         );
+        assert_eq!(
+            source.item_path,
+            expected_addresses
+                .iter()
+                .skip(1)
+                .map(|at| at.rsplit_once(".Item.").unwrap().1.to_owned())
+                .collect::<Vec<_>>(),
+            "{raw}"
+        );
         let pure = project_property_event(&source, &form_xml, Some("")).unwrap();
         let physical = service.view(ViewRequest::new(raw).unwrap());
         assert!(physical.ok, "{raw}: the call failed");
@@ -304,10 +309,6 @@ fn pure_event_source_resolver_fails_closed_for_unproved_event_layouts() {
         (
             SourceSetKind::Extension,
             "main:Document.Заказ.Module.Object.Event.BeforeWrite",
-        ),
-        (
-            SourceSetKind::Configuration,
-            "main:WebSocketClient.Телефония.Module.WebSocketClient.Event.OnMessage",
         ),
         (
             SourceSetKind::Configuration,
@@ -370,9 +371,14 @@ fn pure_event_projectors_match_physical_view_service_event_nodes() {
             panic!("platform event must resolve to a module source")
         };
         let capability = profile.module_prefix_capability(&platform_at).unwrap();
-        let pure =
-            project_platform_event(&resolved.event_at, &resolved.module_at, capability, source)
-                .unwrap();
+        let pure = project_platform_event(
+            &resolved.event_at,
+            &resolved.module_at,
+            profile,
+            capability,
+            source,
+        )
+        .unwrap();
         let physical = fixture
             .view_service()
             .view(ViewRequest::new(&platform_at.to_string()).unwrap());
@@ -382,7 +388,7 @@ fn pure_event_projectors_match_physical_view_service_event_nodes() {
 
     let fixture = RealReaderFixture::new();
     let property_at = QualifiedAddress::parse(
-        "main:Report.ParityReport.Form.MainForm.Item.Goods.Item.Quantity.Event.OnChange",
+        "main:Report.ParityReport.Form.MainForm.Item.Quantity.Event.OnChange",
     )
     .unwrap();
     let form_xml = fs::read_to_string(
@@ -459,7 +465,7 @@ fn pure_form_projector_matches_every_physical_owner_and_all_event_states() {
             "missing",
         ),
         (
-            "main:Report.ParityReport.Form.MainForm.Item.Rows.Item.Column.Event.OnChange",
+            "main:Report.ParityReport.Form.MainForm.Item.Column.Event.OnChange",
             "invalid",
         ),
         (
@@ -801,7 +807,7 @@ fn production_form_empty_handlers_are_invalid_for_every_property_owner() {
         "main:Report.ParityReport.Form.MainForm.Event.OnOpen",
         "main:Report.ParityReport.Form.MainForm.Item.Field.Event.OnChange",
         "main:Report.ParityReport.Form.MainForm.Item.Rows.Event.Selection",
-        "main:Report.ParityReport.Form.MainForm.Item.Rows.Item.Column.Event.OnChange",
+        "main:Report.ParityReport.Form.MainForm.Item.Column.Event.OnChange",
         "main:Report.ParityReport.Form.MainForm.Command.Regular.Event.Execute",
     ] {
         let event = service.view(ViewRequest::new(event_at).unwrap());
@@ -877,6 +883,7 @@ fn form_projection_uses_a_positive_nested_scalar_allowlist() {
 }
 
 /// rule: CTR.SOURCE.QUALIFIED-LOGICAL-ADDRESS
+/// rule: INV.SOURCE.LOCALIZED-STRING-NSTR
 #[test]
 fn form_metadata_has_its_own_descriptor_properties_and_resource_identity() {
     let fixture = RealReaderFixture::new();
@@ -922,7 +929,7 @@ fn form_metadata_has_its_own_descriptor_properties_and_resource_identity() {
         );
         assert_eq!(
             data["props"]["Synonym"],
-            json!({"kind":"localizedString","values":[{"language":"ru","content":"Описание формы"},{"language":"en","content":"Form declaration"}]})
+            "ru = 'Описание формы'; en = 'Form declaration'"
         );
         for (key, ru, en) in [
             (
@@ -932,10 +939,7 @@ fn form_metadata_has_its_own_descriptor_properties_and_resource_identity() {
             ),
             ("Explanation", "Пояснение", "Explanation"),
         ] {
-            assert_eq!(
-                data["props"][key],
-                json!({"kind":"localizedString","values":[{"language":"ru","content":ru},{"language":"en","content":en}]})
-            );
+            assert_eq!(data["props"][key], format!("ru = '{ru}'; en = '{en}'"));
         }
         assert!(data["limits"].as_array().unwrap().iter().any(|limit| limit
             .as_str()
@@ -959,14 +963,14 @@ fn form_metadata_has_its_own_descriptor_properties_and_resource_identity() {
             declaration["UsePurposes"],
             json!(["PlatformApplication", "MobilePlatformApplication"])
         );
-        // Localized text loses its observation wrapper, as node props do.
+        // Localized text is one NStr string, as node props are.
         assert_eq!(
             declaration["Synonym"],
-            json!([{"language":"ru","content":"Описание формы"},{"language":"en","content":"Form declaration"}])
+            "ru = 'Описание формы'; en = 'Form declaration'"
         );
         assert_eq!(
             declaration["Explanation"],
-            json!([{"language":"ru","content":"Пояснение"},{"language":"en","content":"Explanation"}])
+            "ru = 'Пояснение'; en = 'Explanation'"
         );
         assert!(declaration.get("uuid").is_none() && declaration.get("Name").is_none());
         assert!(root_data["limits"]

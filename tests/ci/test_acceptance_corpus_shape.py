@@ -5,6 +5,7 @@ Split out of `test_acceptance_scenarios.py`, whose helpers it uses.
 
 # The helpers stay in `test_acceptance_scenarios`: tests elsewhere patch them
 # there by module path, so they keep one home.
+from tests.ci.acceptance_profiles import DBGS_PROFILE, WEB_DEBUG_PROFILE
 from tests.ci.test_acceptance_scenarios import *  # noqa: F401,F403
 # Their own tests run in their own module, not again here.
 del AcceptanceCorpusRunTests, AcceptanceCorpusScheduleTests  # noqa: F821
@@ -51,6 +52,40 @@ class AcceptanceCorpusShapeTests(unittest.TestCase):
             "the corpus differs from tests/fixtures/acceptance/scenario-manifest/",
         )
 
+    def test_client_journey_requires_navigation_and_a_verified_result(self):
+        storage = corpus_storage()
+        case = next(d for d in self.corpus["scenarios"] if d["id"] == "S001")
+        storage.validate_journey(case)
+        find, read = storage.journey_steps(case)
+        for broken in (
+            {**case, "profile": "delivery"},
+            {**case, "journey": {**case["journey"], "first": 0}},
+            {**case, "journey": {**case["journey"], "outcome": " "}},
+            {**case, "wire": [{**find, "expect": ["ok", "provider"]}, read]},
+            {**case, "wire": [find, {**read, "assertions": []}]},
+            {**case, "wire": [find, {**read, "args": {"at": "main:Catalog.Валюты"}}]},
+            {**case, "wire": [{**find, "captures": {"owner": {"pointer": "/data/format"}}}, read]},
+        ):
+            with self.assertRaises(storage.CorpusError):
+                storage.validate_journey(broken)
+
+    def test_client_write_requires_preview_token_publication_and_readback(self):
+        storage = corpus_storage()
+        case = next(d for d in self.corpus["scenarios"] if d["id"] == "S038")
+        storage.validate_journey(case)
+        steps = storage.journey_steps(case)
+        for i, step in enumerate(steps):
+            if step["tool"] == "unica.apply":
+                for key in ["args", "assertions"]:
+                    broken = steps.copy()
+                    broken[i] = {**step, key: {} if key == "args" else []}
+                    if key == "args" and "executionToken" not in step["args"]:
+                        continue
+                    with self.assertRaises(storage.CorpusError):
+                        storage.validate_journey({**case, "wire": broken})
+        with self.assertRaises(storage.CorpusError):
+            storage.validate_journey({**case, "journey": {**case["journey"], "last": len(steps) - 1}})
+
     def test_all_scenarios_have_an_executable_profile(self) -> None:
         source = {s["id"] for s in select_profile(self.corpus, "source")["scenarios"]}
         delivery = {s["id"] for s in select_profile(self.corpus, "delivery")["scenarios"]}
@@ -58,9 +93,12 @@ class AcceptanceCorpusShapeTests(unittest.TestCase):
         fault = {s["id"] for s in select_profile(self.corpus, "fault-injection")["scenarios"]}
         self.assertFalse(fault & (source | delivery | agent))
         self.assertFalse(source & delivery or source & agent or delivery & agent)
-        runtime = {s["id"] for s in select_profile(self.corpus, "runtime-fault")["scenarios"]}
-        self.assertFalse(runtime & (source | delivery | agent | fault))
-        self.assertEqual(source | delivery | agent | fault | runtime, {s["id"] for s in self.corpus["scenarios"]})
+        native_dbgs = {s["id"] for s in select_profile(self.corpus, DBGS_PROFILE)["scenarios"]}
+        self.assertFalse(native_dbgs & (source | delivery | agent | fault))
+        covered = source | delivery | agent | fault | native_dbgs
+        web_debug = {s["id"] for s in select_profile(self.corpus, WEB_DEBUG_PROFILE)["scenarios"]}
+        self.assertFalse(web_debug & covered)
+        self.assertEqual(covered | web_debug, {s["id"] for s in self.corpus["scenarios"]})
         # The closed S### block keeps its profiles; a per-file scenario
         # declares its own and is admitted by select_profile, so two added
         # scenarios never edit these sets.
@@ -75,7 +113,7 @@ class AcceptanceCorpusShapeTests(unittest.TestCase):
             workspace = scenario.get("workspace", self.corpus["workspace"])
             self.assertIn(
                 workspace,
-                SOURCE_WORKSPACES | {SYMBOL_WORKSPACE, DIAGNOSTICS_WORKSPACE, FORM_RUNTIME_WORKSPACE, PULL_VALIDATION_WORKSPACE},
+                SOURCE_WORKSPACES | {SYMBOL_WORKSPACE, DIAGNOSTICS_WORKSPACE, FORM_RUNTIME_WORKSPACE},
                 f"{scenario['id']}: a scenario runs on one of the registered fixture workspaces",
             )
             for index, step in enumerate(scenario["wire"]):

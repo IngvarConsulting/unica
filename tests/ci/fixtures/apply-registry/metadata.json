@@ -2,6 +2,36 @@
   "family": "Metadata",
   "operations": [
     {
+      "variant": "ConfigurationCreate",
+      "operation": "configuration.create",
+      "applicability": "DeclaredConfigurationRoot",
+      "skeleton": "Values"
+    },
+    {
+      "variant": "ExtensionCreate",
+      "operation": "extension.create",
+      "applicability": "DeclaredExtensionRoot",
+      "skeleton": "Values"
+    },
+    {
+      "variant": "ExtensionImport",
+      "operation": "extension.import",
+      "applicability": "DeclaredExtensionRoot",
+      "skeleton": "Values"
+    },
+    {
+      "variant": "ExtensionUpdate",
+      "operation": "extension.update",
+      "applicability": "ExtensionRoot",
+      "skeleton": "Values"
+    },
+    {
+      "variant": "ExternalCreate",
+      "operation": "external.create",
+      "applicability": "DeclaredExternalRoot",
+      "skeleton": "Values"
+    },
+    {
       "variant": "ObjectBorrow",
       "operation": "object.borrow",
       "applicability": "ExtensionRoot",
@@ -14,10 +44,46 @@
       "skeleton": "Values"
     },
     {
+      "variant": "ObjectCopy",
+      "operation": "object.copy",
+      "applicability": "ObjectCopyCollection",
+      "skeleton": "Values"
+    },
+    {
+      "variant": "ObjectRename",
+      "operation": "object.rename",
+      "applicability": "RenamableCatalog",
+      "skeleton": "Values"
+    },
+    {
       "variant": "ObjectRemove",
       "operation": "object.remove",
-      "applicability": "MetadataOrCommonTemplate",
+      "applicability": "RemovableObject",
       "skeleton": "Target"
+    },
+    {
+      "variant": "ExternalTableAdd",
+      "operation": "table.add",
+      "applicability": "ExternalDataSourceRoot",
+      "skeleton": "Items"
+    },
+    {
+      "variant": "ExternalCubeAdd",
+      "operation": "cube.add",
+      "applicability": "ExternalDataSourceRoot",
+      "skeleton": "Items"
+    },
+    {
+      "variant": "ExternalFunctionAdd",
+      "operation": "function.add",
+      "applicability": "ExternalDataSourceRoot",
+      "skeleton": "Items"
+    },
+    {
+      "variant": "ExternalDimensionTableAdd",
+      "operation": "dimensionTable.add",
+      "applicability": "ExternalDataCube",
+      "skeleton": "Items"
     },
     {
       "variant": "ContentSet",
@@ -28,25 +94,25 @@
     {
       "variant": "RelationAdd",
       "operation": "relation.add",
-      "applicability": "Metadata",
+      "applicability": "MetadataRelations",
       "skeleton": "Values"
     },
     {
       "variant": "RelationRemove",
       "operation": "relation.remove",
-      "applicability": "Metadata",
+      "applicability": "MetadataRelations",
       "skeleton": "Values"
     },
     {
       "variant": "RelationReplace",
       "operation": "relation.replace",
-      "applicability": "Metadata",
+      "applicability": "MetadataRelations",
       "skeleton": "Values"
     },
     {
       "variant": "HelpCreate",
       "operation": "help.create",
-      "applicability": "Metadata",
+      "applicability": "MetadataWithHelp",
       "skeleton": "Values"
     },
     {
@@ -94,7 +160,7 @@
     {
       "variant": "DimensionAdd",
       "operation": "dimension.add",
-      "applicability": "MetadataDimensions",
+      "applicability": "MetadataDimensionsOrExternalCube",
       "skeleton": "Items"
     },
     {
@@ -112,7 +178,7 @@
     {
       "variant": "ResourceAdd",
       "operation": "resource.add",
-      "applicability": "MetadataResources",
+      "applicability": "MetadataResourcesOrExternalCube",
       "skeleton": "Items"
     },
     {
@@ -216,6 +282,12 @@
       "operation": "predefinedItem.remove",
       "applicability": "MetadataPredefinedItem",
       "skeleton": "Target"
+    },
+    {
+      "variant": "ExternalFieldAdd",
+      "operation": "field.add",
+      "applicability": "ExternalDataTable",
+      "skeleton": "Items"
     }
   ]
 }

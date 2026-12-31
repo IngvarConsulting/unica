@@ -1,8 +1,92 @@
 use super::*;
 
+/// rule: CTR.SOURCE.EMPTY-BRANCHES
+#[test]
+fn unreadable_tabular_children_do_not_advertise_zero_attributes() {
+    for body in [
+        "Lines",
+        "<Properties><Name>Lines</Name></Properties><ChildObjects><Attribute xmlns='urn:unknown'/></ChildObjects>",
+        "<Properties><Name>Lines</Name></Properties><ChildObjects/><ChildObjects/>",
+        "<Properties><Name>Lines</Name></Properties><ChildObjects>damaged</ChildObjects>",
+        "<Properties><Name>Lines</Name></Properties><ChildObjects><Attribute><Properties/><Properties/></Attribute></ChildObjects>",
+    ] {
+        let fixture = RealReaderFixture::new();
+        let path = fixture.source.join("Catalogs/Items.xml");
+        let xml = fs::read_to_string(&path).unwrap();
+        let (start, rest) = xml.split_once("<TabularSection>").unwrap();
+        let (_, end) = rest.split_once("</TabularSection>").unwrap();
+        fs::write(path, format!("{start}<TabularSection>{body}</TabularSection>{end}")).unwrap();
+        let at = "main:Catalog.Items.TabularSection.Lines";
+        let result = fixture.view_service().view(ViewRequest::new(at).unwrap());
+        if result.ok {
+            let node=result.data.unwrap();
+            assert!(!node["branches"].as_array().is_some_and(|branches| branches.contains(&json!({"at":format!("{at}.Attribute"),"count":0}))),"{body}: {node}");
+        }
+    }
+}
+
+/// rule: CTR.SOURCE.EMPTY-BRANCHES
+#[test]
+fn empty_nested_collections_are_discoverable_and_readable() {
+    let fixture = RealReaderFixture::new();
+    let path = fixture.source.join("Catalogs/Items.xml");
+    let xml = fs::read_to_string(&path).unwrap();
+    let field = "<Attribute><Properties><Name>Quantity</Name><Type><v8:Type>xs:decimal</v8:Type></Type></Properties></Attribute>";
+    assert!(xml.contains(field));
+    fs::write(&path, xml.replace(field, "")).unwrap();
+    let print = fixture
+        .source
+        .join("Reports/ParityReport/Templates/Print/Ext/Template.xml");
+    let mxl = fs::read_to_string(&print)
+        .unwrap()
+        .replace(
+            "<parameter>Title</parameter>",
+            "<tl><content>Title</content></tl>",
+        )
+        .replace("Period: [Since]", "Period");
+    fs::write(print, mxl).unwrap();
+    let service = fixture.view_service();
+    let read = |at: &str| {
+        let result = service.view(ViewRequest::new(at).unwrap());
+        assert!(result.ok, "{at}: {:?}", refusal_codes(&result));
+        result.data.unwrap()
+    };
+    for (owner, child) in [
+        ("main:Catalog.Items.TabularSection.Lines", "Attribute"),
+        (
+            "main:Report.ParityReport.Template.MainSchema",
+            "CalculatedField",
+        ),
+        (
+            "main:Report.ParityReport.Template.Print.Area.Header",
+            "Parameter",
+        ),
+    ] {
+        let node = read(owner);
+        let at = format!("{owner}.{child}");
+        assert!(
+            node["branches"]
+                .as_array()
+                .is_some_and(|branches| branches.contains(&json!({"at": at, "count": 0}))),
+            "{node}"
+        );
+        let collection = read(&at);
+        assert_eq!(collection["items"], json!([]), "{collection}");
+    }
+}
+
+/// rule: CTR.SOURCE.METADATA-COLLECTION-ROW
 #[test]
 fn metadata_kind_branch_lists_registered_objects_with_canonical_addresses() {
     let fixture = RealReaderFixture::new();
+    // Строка называет синоним и число подчинённых из `ChildObjects`: по ней
+    // агент выбирает объект, не открывая каждый (#548).
+    let owners = fixture.source.join("Catalogs/Владельцы.xml");
+    let xml = fs::read_to_string(&owners).unwrap().replace(
+        "<Name>Владельцы</Name>",
+        "<Name>Владельцы</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Владельцы номенклатуры</v8:content></v8:item></Synonym>",
+    );
+    fs::write(&owners, xml).unwrap();
     let cancellation = CancellationToken::new();
     let source_root =
         Arc::new(unica_workspace::read::open_source_directory(&fixture.source).unwrap());
@@ -24,14 +108,52 @@ fn metadata_kind_branch_lists_registered_objects_with_canonical_addresses() {
             {
                 "at": "main:Catalog.Items",
                 "kind": "Catalog",
-                "title": "Items"
+                "title": "Items",
+                "props": {"inExchangePlan": false, "children": 5}
             },
             {
                 "at": "main:Catalog.Владельцы",
                 "kind": "Catalog",
-                "title": "Владельцы"
+                "title": "Владельцы",
+                "props": {"inExchangePlan": false, "synonym": "ru = 'Владельцы номенклатуры'", "children": 0}
             }
         ]),
+    );
+}
+
+/// rule: CTR.SOURCE.METADATA-COLLECTION-ROW
+#[test]
+fn oversized_synonym_of_a_collection_row_is_readable_whole_at_its_limit_address() {
+    let fixture = RealReaderFixture::new();
+    let text = "С".repeat(1025);
+    let owners = fixture.source.join("Catalogs/Владельцы.xml");
+    let xml = fs::read_to_string(&owners).unwrap().replace(
+        "<Name>Владельцы</Name>",
+        &format!("<Name>Владельцы</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>{text}</v8:content></v8:item></Synonym>"),
+    );
+    fs::write(&owners, xml).unwrap();
+    let service = fixture.view_service();
+
+    let branch = service.view(ViewRequest::new("main:Catalog").unwrap());
+    assert!(branch.ok, "{:?}", refusal_codes(&branch));
+    let row = &branch.data.as_ref().unwrap()["items"][1];
+    assert_eq!(row["at"], "main:Catalog.Владельцы");
+    assert!(row["props"].get("synonym").is_none(), "{row}");
+    let address = "main:Catalog.Владельцы.Props.Synonym";
+    assert!(
+        row["limits"][0]
+            .as_str()
+            .is_some_and(|limit| limit.ends_with(&format!("read it whole at {address}"))),
+        "{row}"
+    );
+    // Адрес `<узел>.Props.<ключ>` читает узел с этим свойством целиком.
+    let whole = crate::infrastructure::v13_read_projection::with_whole_prop("Synonym", || {
+        service.view(ViewRequest::new("main:Catalog.Владельцы").unwrap())
+    });
+    assert!(whole.ok, "{:?}", refusal_codes(&whole));
+    assert_eq!(
+        whole.data.as_ref().unwrap()["props"]["Synonym"],
+        format!("ru = '{text}'")
     );
 }
 
@@ -98,14 +220,18 @@ fn catalog_standard_attribute_properties_reach_collection_and_detail() {
                                 .text()
                                 .unwrap_or("")
                         };
-                        json!({"language":text("lang"),"content":text("content")})
+                        format!(
+                            "{} = '{}'",
+                            text("lang"),
+                            text("content").replace('\'', "''")
+                        )
                     })
                     .collect::<Vec<_>>();
                 assert!(
                     !expected.is_empty(),
                     "the fixture must carry {key} translations"
                 );
-                assert_eq!(value, json!(expected));
+                assert_eq!(value, json!(expected.join("; ")));
             }
         }
     }
@@ -343,7 +469,7 @@ fn metadata_long_type_read_preserves_other_facts_and_names_the_size_limit() {
         && limit.as_str().unwrap().contains("2048")));
     assert!(data["props"].get("type").is_none());
     assert_eq!(data["props"]["required"], false);
-    assert_eq!(data["props"]["synonym"], "Long");
+    assert_eq!(data["props"]["synonym"], "ru = 'Long'");
     let control = service
         .view(ViewRequest::new("main:AccumulationRegister.Movements.Dimension.Small").unwrap());
     assert!(control.ok, "the call failed");
@@ -852,8 +978,9 @@ fn metadata_node_props_lay_out_the_per_kind_facts_by_role() {
 /// Сервис в том виде, в каком его выгружает Конфигуратор 8.3.27: у шаблона
 /// и метода есть `Synonym` и `<Comment/>` (#634).
 fn install_configurator_http_service(fixture: &RealReaderFixture, edit: impl Fn(&str) -> String) {
-    let xml = fixture_text("platform_8_3_27/meta_info/edge/http-service-configurator.xml")
-        .replace("<Name>ПроверкаСвязи</Name>", "<Name>ExternalAPI</Name>");
+    let xml =
+        fixture_text("formats/platform_xml/2.20/meta_info/edge/http-service-configurator.xml")
+            .replace("<Name>ПроверкаСвязи</Name>", "<Name>ExternalAPI</Name>");
     write(
         &fixture.source.join("HTTPServices/ExternalAPI.xml"),
         &edit(&xml),
@@ -913,7 +1040,7 @@ fn configurator_web_service_view_opens_its_operations_and_parameters() {
     let fixture = RealReaderFixture::new();
     write(
         &fixture.source.join("WebServices/Exchange.xml"),
-        &fixture_text("platform_8_3_27/meta_info/edge/web-service-configurator.xml")
+        &fixture_text("formats/platform_xml/2.20/meta_info/edge/web-service-configurator.xml")
             .replace("<Name>ОбменДанными</Name>", "<Name>Exchange</Name>"),
     );
     let service = fixture.view_service();
@@ -1139,7 +1266,19 @@ fn every_reference_of_an_object_answers_in_one_relation_branch() {
     );
     assert_eq!(
         sources("main:EventSubscription.ПриЗаписи.Relation"),
-        [("source".to_string(), "main:Catalog.Items".to_string())]
+        [
+            ("source".to_string(), "main:Catalog.Items".to_string()),
+            (
+                "handler".to_string(),
+                "main:CommonModule.РеактивныйСервер.Method.ПриЗаписи".to_string()
+            ),
+        ]
+    );
+    let subscription = service.view(ViewRequest::new("main:EventSubscription.ПриЗаписи").unwrap());
+    let subscription = serde_json::to_value(subscription).unwrap();
+    assert_eq!(
+        subscription["data"]["props"]["Handler"],
+        "main:CommonModule.РеактивныйСервер.Method.ПриЗаписи"
     );
     // Пакет XDTO бывает ссылкой и бывает пространством имён; в ветвь попадает
     // только адресуемый вариант, и это названная граница, а не потеря.

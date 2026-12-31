@@ -1,11 +1,14 @@
 """Removed Rust tests are found by diff and need a declaration before the queue (#1816)."""
 from __future__ import annotations
 
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import yaml
@@ -362,6 +365,43 @@ class RemovedPythonTestsTests(unittest.TestCase):
         self.assertEqual(removed_tests.python_moved(lost, ["tests.ci.test_b.Other.test_x"]), set())
 
 
+class RemovedScenarioTests(unittest.TestCase):
+    def test_removal_demotion_and_client_change_need_explicit_declarations(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "tests/fixtures/acceptance/scenarios"
+            directory.mkdir(parents=True)
+
+            def commit():
+                subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+                subprocess.run(["git", "-c", "user.email=ci@example.invalid", "-c", "user.name=CI",
+                                "commit", "-qm", "snapshot"], cwd=root, check=True, capture_output=True)
+
+            def write(name, client):
+                data = {"id": name, "wire": []}
+                if client:
+                    data["journey"] = {"client": client}
+                (directory / f"{name}.json").write_text(json.dumps(data), encoding="utf-8")
+
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            for number in range(1, 5):
+                write(f"S{number:03d}", "agent")
+            write("S005", None)
+            commit()
+            write("S001", None)
+            write("S002", "designer")
+            (directory / "S003.json").unlink()
+            write("S005", "agent")
+            write("S-9001-added", "designer")
+            commit()
+            expected = ["S001", "S002", "S003"]
+            self.assertEqual(removed_tests.removed_scenarios(root, "HEAD^"), expected)
+            for body in ("", "Removes-test: acceptance.*"):
+                self.assertEqual(len(removed_tests.check(root, "HEAD^", body)), 3)
+            declared = "\n".join("Removes-test: acceptance." + name for name in expected)
+            self.assertEqual(removed_tests.check(root, "HEAD^", declared), [])
+
+
 class NightlyInventoryTests(unittest.TestCase):
     """Pull request: removals counted also from the night's older inventory commit."""
 
@@ -371,23 +411,32 @@ class NightlyInventoryTests(unittest.TestCase):
             root = RemovedTestsTests.repository(self, temporary)
             night = subprocess.run(["git", "rev-parse", "main"], cwd=root, check=True,
                                    capture_output=True, text=True).stdout.strip()
-            environment = {"GITHUB_REPOSITORY": "o/r", "GITHUB_REPOSITORY_ID": "1"}
+            # Restoring os.environ with patch.dict can drop empty Git settings on Windows.
+            # Only the inventory lookup needs the synthetic repository identity.
+            environment = dict(os.environ, GITHUB_REPOSITORY="o/r", GITHUB_REPOSITORY_ID="1")
+            self.enterContext(mock.patch.object(removed_tests, "os", SimpleNamespace(environ=environment)))
 
             def document(removed):
                 return {"source": {"headSha": night}, "explanations": {"removedTests": removed}}
 
-            with mock.patch.dict(os.environ, environment),                  mock.patch.object(removed_tests.baseline, "baseline", return_value=document([])):
+            with mock.patch.object(removed_tests.baseline, "baseline", return_value=document([])):
                 problems = removed_tests.nightly_problems(root, "large", "HEAD")
             self.assertTrue(problems)
             self.assertTrue(all(problem.startswith("since the large inventory: ") for problem in problems))
             # Declarations merged since the night (or this pull request's own) explain it.
             declared = [line.split("Removes-test: ", 1)[1].split("'", 1)[0]
                         for line in problems if "Removes-test: " in line]
-            with mock.patch.dict(os.environ, environment),                  mock.patch.object(removed_tests.baseline, "baseline", return_value=document(declared)):
+            self.assertTrue(declared)
+            with mock.patch.object(removed_tests.baseline, "baseline", return_value=document(declared)):
                 self.assertEqual(removed_tests.nightly_problems(root, "large", "HEAD"), [])
             # No inventory found: a warning, not a verdict.
-            with mock.patch.dict(os.environ, environment),                  mock.patch.object(removed_tests.baseline, "baseline", side_effect=RuntimeError("gh api failed")):
+            with (
+                mock.patch.object(removed_tests.baseline, "baseline", side_effect=RuntimeError("gh api failed")),
+                mock.patch("sys.stderr", new_callable=io.StringIO) as warning,
+            ):
                 self.assertEqual(removed_tests.nightly_problems(root, "large", "HEAD"), [])
+            self.assertIn("the large inventory was not found", warning.getvalue())
+            self.assertIn("gh api failed", warning.getvalue())
 
 
 if __name__ == "__main__":

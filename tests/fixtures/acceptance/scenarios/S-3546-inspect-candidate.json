@@ -1,0 +1,48 @@
+{
+  "id": "S-3546-inspect-candidate",
+  "issue": 3546,
+  "area": "Исходники",
+  "task": "Узнать, можно ли подключить ещё не объявленный набор исходников",
+  "workspace": "tests/fixtures/acceptance/workspace-cfe-file-import",
+  "journey": {
+    "client": "agent",
+    "request": "Можно ли подключить папку imports к проекту? Проверь её содержимое без изменения проекта.",
+    "outcome": "В папке не найдено ни одного набора исходников, который можно подключить.",
+    "last": 2
+  },
+  "wire": [
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "imports"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "candidate": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.candidate"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "unsupported"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        }
+      ]
+    }
+  ]
+}

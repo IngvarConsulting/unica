@@ -9,8 +9,11 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -29,20 +32,46 @@ ALLOWED = {"scripts/ci/cargo_target.py", "scripts/dev/prune-build-caches.py"}
 MARKER = "# cargo-target: "
 
 
+def check_git_after_fixture() -> None:
+    # Let unittest run module cleanup before asking Git what the child inherited.
+    result = unittest.main(module=None, exit=False).result
+    if not result.wasSuccessful() or result.testsRun != 1 or result.skipped:
+        sys.exit(1)
+    value = subprocess.check_output(["git", "config", "--get", "demo.empty"])
+    if value != b"\n":
+        sys.exit(f"Expected an empty Git setting, got {value!r}")
+
+
 class CargoTargetTests(unittest.TestCase):
+    def test_build_directory_fixtures_preserve_empty_git_settings(self):
+        # On Windows, os.environ can retain an empty value that child processes lose.
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
+        env.update(
+            GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="demo.empty", GIT_CONFIG_VALUE_0="",
+            CARGO_TARGET_DIR="outside-target",
+        )
+        probe = "from test_cargo_target import check_git_after_fixture; check_git_after_fixture()"
+        for name in (
+            "test_cargo_target.CargoTargetTests.test_the_session_variable_wins_and_its_absence_keeps_the_workspace_target",
+            "test_gate_profiles.GateProfileCompositionTests.test_pr_gate_excludes_the_shared_medium_and_large_expressions",
+            "test_unica_workflow.UnicaWorkflowGuardrailTests.test_rust_cache_is_shared_without_a_lint_only_writer",
+        ):
+            with self.subTest(test=name):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-c", probe, name],
+                    cwd=Path(__file__).parent, env=env, capture_output=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+
     def test_the_session_variable_wins_and_its_absence_keeps_the_workspace_target(self):
         root = Path("/repo")
-        with mock.patch.dict(os.environ):
-            os.environ.pop("CARGO_TARGET_DIR", None)
+        env = {}
+        with mock.patch.object(cargo_target, "os", SimpleNamespace(environ=env)):
             self.assertEqual(cargo_target.cargo_target_dir(root), root / "target")
-            self.assertEqual(cargo_target.vendor_target_dir(root, "ureq"), root / "vendor/ureq/target")
-            self.assertEqual(cargo_target.vendor_target_arg(root, "ureq"), "target")
             absolute = Path("/builds/session").resolve()
-            os.environ["CARGO_TARGET_DIR"] = str(absolute)
+            env["CARGO_TARGET_DIR"] = str(absolute)
             self.assertEqual(cargo_target.cargo_target_dir(root), absolute)
-            self.assertEqual(cargo_target.vendor_target_dir(root, "ureq"), absolute / "ureq")
-            self.assertEqual(cargo_target.vendor_target_arg(root, "ureq"), str(absolute / "ureq"))
-            os.environ["CARGO_TARGET_DIR"] = "out"
+            env["CARGO_TARGET_DIR"] = "out"
             self.assertEqual(cargo_target.cargo_target_dir(root), root / "out")
 
     def test_scripts_take_the_build_directory_from_the_helper(self):

@@ -1,6 +1,6 @@
 {
   "area": "Навигация и чтение",
-  "task": "Найти все справочники, отфильтровав кандидатов по виду",
+  "task": "Найти «Валюты» среди справочников",
   "wire": [
     {
       "tool": "unica.search",
@@ -11,6 +11,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "names"
+        },
+        {
+          "pointer": "/data/matches/0/at",
+          "eq": "main:Catalog.Валюты"
+        },
+        {
+          "pointer": "/data/matches/1",
+          "absent": true
+        }
       ]
     }
   ],

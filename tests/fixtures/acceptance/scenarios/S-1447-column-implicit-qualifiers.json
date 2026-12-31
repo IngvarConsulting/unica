@@ -1,0 +1,205 @@
+{
+  "id": "S-1447-column-implicit-qualifiers",
+  "issue": 1447,
+  "area": "Формы",
+  "workspace": "tests/fixtures/acceptance/workspace-form-column-type",
+  "task": "В форме Main справочника Items задай строковой колонке LocalRows.Value длину 40 и проверь сохранённый тип.",
+  "journey": {
+    "client": "agent",
+    "request": "В форме Main справочника Items задай строковой колонке LocalRows.Value длину 40 и проверь сохранённый тип.",
+    "outcome": "Колонка LocalRows.Value имеет строковый тип с длиной 40.",
+    "last": 4
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.LocalRows.Column.Value"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "eq": "string"
+        },
+        {
+          "pointer": "/data/props/parentType",
+          "eq": "ValueTable"
+        },
+        {
+          "pointer": "/data/can",
+          "contains": {
+            "op": "props.set",
+            "args": "values"
+          }
+        }
+      ],
+      "captures": {
+        "column": {
+          "pointer": "/data/at"
+        },
+        "before": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Items/Forms/Main/Ext/Form.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.column",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "type": "string(40)"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "eq": "$capture.before"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Attributes/{http://v8.1c.ru/8.3/xcf/logform}Attribute[@name=\"LocalRows\"][@id=\"6\"]/{http://v8.1c.ru/8.3/xcf/logform}Type/{http://v8.1c.ru/8.1/data/core}Type",
+          "eq": [
+            "v8:ValueTable"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Attributes/{http://v8.1c.ru/8.3/xcf/logform}Attribute[@name=\"LocalRows\"][@id=\"6\"]/{http://v8.1c.ru/8.3/xcf/logform}Columns/{http://v8.1c.ru/8.3/xcf/logform}Column[@name=\"Value\"][@id=\"1\"]/{http://v8.1c.ru/8.3/xcf/logform}Type/{http://v8.1c.ru/8.1/data/core}StringQualifiers/{http://v8.1c.ru/8.1/data/core}Length",
+          "eq": [
+            "40"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Attributes/{http://v8.1c.ru/8.3/xcf/logform}Attribute[@name=\"LocalRows\"][@id=\"6\"]/{http://v8.1c.ru/8.3/xcf/logform}Columns/{http://v8.1c.ru/8.3/xcf/logform}Column[@name=\"Value\"][@id=\"1\"]/{http://v8.1c.ru/8.3/xcf/logform}Type/{http://v8.1c.ru/8.1/data/core}Type",
+          "eq": [
+            "xs:string"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Attributes/{http://v8.1c.ru/8.3/xcf/logform}Attribute[@name=\"LocalRows\"][@id=\"6\"]/{http://v8.1c.ru/8.3/xcf/logform}Columns/{http://v8.1c.ru/8.3/xcf/logform}Column[@name=\"Enabled\"][@id=\"2\"]/{http://v8.1c.ru/8.3/xcf/logform}Type/{http://v8.1c.ru/8.1/data/core}Type",
+          "eq": [
+            "xs:boolean"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.column"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "eq": "string(40)"
+        },
+        {
+          "pointer": "/data/props/parentType",
+          "eq": "ValueTable"
+        }
+      ],
+      "captures": {
+        "saved": {
+          "file": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Items.Form.Main.Attribute.LocalRows.Column.Value.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/required",
+          "eq": [
+            "type"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.column",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "type": "CatalogRef.Additional",
+                "unsupported": true
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: ops[0].args.values.unsupported: unknown argument; `props.set` writes only the arguments listed at `main:Catalog.Items.Form.Main.Attribute.LocalRows.Column.Value",
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items/Forms/Main/Ext/Form.xml",
+          "kind": "sha256",
+          "eq": "$capture.saved"
+        }
+      ]
+    }
+  ]
+}

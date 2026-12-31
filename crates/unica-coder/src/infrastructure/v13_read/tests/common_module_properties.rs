@@ -3,14 +3,14 @@ use super::*;
 /// rule: INV.SOURCE.MODULE-COMMON-PROPERTIES
 #[test]
 fn borrowed_common_module_keeps_missing_privileged_unknown() {
-    let borrowed = fixture_text("platform_8_3_27/cfe_borrow/extension-common-module.xml");
+    let borrowed = fixture_text("formats/platform_xml/2.20/cfe_borrow/extension-common-module.xml");
     let props =
         super::super::common_module_properties(borrowed.as_bytes(), SourceSetKind::Extension)
             .expect("platform borrowed CommonModule omits Privileged");
     let serialized = serde_json::to_value(props).unwrap();
     assert_eq!(serialized["privileged"], serde_json::Value::Null);
 
-    let ordinary = fixture_text("platform_8_3_27/cfe_borrow/parent-common-module.xml");
+    let ordinary = fixture_text("formats/platform_xml/2.20/cfe_borrow/parent-common-module.xml");
     let missing = ordinary.replace("<Privileged>false</Privileged>", "");
     assert_eq!(
         super::super::common_module_properties(missing.as_bytes(), SourceSetKind::Configuration)
@@ -24,14 +24,35 @@ fn borrowed_common_module_keeps_missing_privileged_unknown() {
             .code(),
         RefusalCode::ProviderUnavailable,
     );
-    let own_extension = borrowed.replace(
-        "<ExtendedConfigurationObject>ac847dc9-e222-45cf-af4a-6fa863c919a8</ExtendedConfigurationObject>",
-        "",
+    let without_id = without_parent_id(&borrowed);
+    let own_extension = without_id.replace(
+        "<ObjectBelonging>Adopted</ObjectBelonging>",
+        "<ObjectBelonging>Own</ObjectBelonging>",
     );
+    assert_ne!(own_extension, without_id);
     assert!(
         super::super::common_module_properties(own_extension.as_bytes(), SourceSetKind::Extension)
             .is_err(),
         "an extension's own CommonModule still requires Privileged",
+    );
+    let marker = "<ObjectBelonging>Adopted</ObjectBelonging>";
+    let unmarked = without_id.replace(marker, "");
+    assert!(
+        super::super::common_module_properties(unmarked.as_bytes(), SourceSetKind::Extension)
+            .is_err(),
+        "an unmarked CommonModule still requires Privileged",
+    );
+    let id_only = borrowed.replace(marker, "");
+    assert!(
+        super::super::common_module_properties(id_only.as_bytes(), SourceSetKind::Extension)
+            .is_ok(),
+        "the existing UUID-only form must still work",
+    );
+    let own_with_id = borrowed.replace(marker, "<ObjectBelonging>Own</ObjectBelonging>");
+    assert!(
+        super::super::common_module_properties(own_with_id.as_bytes(), SourceSetKind::Extension)
+            .is_err(),
+        "an explicit Own must not gain permission to omit Privileged",
     );
     for (raw, expected) in [("true", true), ("false", false)] {
         let explicit = borrowed.replace(
@@ -70,7 +91,7 @@ fn borrowed_common_module_view_serializes_unknown_privileged_without_losing_cont
     );
     write(
         &fixture.source.join("CommonModules/CorpusModule.xml"),
-        &fixture_text("platform_8_3_27/cfe_borrow/extension-common-module.xml"),
+        &fixture_text("formats/platform_xml/2.20/cfe_borrow/extension-common-module.xml"),
     );
     write(
         &fixture
@@ -99,7 +120,7 @@ fn borrowed_common_module_view_serializes_unknown_privileged_without_losing_cont
 #[test]
 fn borrowed_common_module_reads_platform_absent_properties_as_unknown() {
     let inherited =
-        fixture_text("platform_8_3_27/cfe_borrow/extension-common-module-inherited.xml");
+        fixture_text("formats/platform_xml/2.20/cfe_borrow/extension-common-module-inherited.xml");
     let props =
         super::super::common_module_properties(inherited.as_bytes(), SourceSetKind::Extension)
             .expect("platform borrowed CommonModule without properties");
@@ -109,8 +130,9 @@ fn borrowed_common_module_reads_platform_absent_properties_as_unknown() {
     }
     assert!(!props.execution_environment_known());
 
-    let environment =
-        fixture_text("platform_8_3_27/cfe_borrow/extension-common-module-environment-only.xml");
+    let environment = fixture_text(
+        "formats/platform_xml/2.20/cfe_borrow/extension-common-module-environment-only.xml",
+    );
     let props =
         super::super::common_module_properties(environment.as_bytes(), SourceSetKind::Extension)
             .expect("platform borrowed CommonModule without ReturnValuesReuse");
@@ -124,7 +146,8 @@ fn borrowed_common_module_reads_platform_absent_properties_as_unknown() {
     assert_eq!(props.return_values_reuse, None);
     assert!(props.execution_environment_known());
 
-    let parent = fixture_text("platform_8_3_27/cfe_borrow/parent-common-module-cache.xml");
+    let parent =
+        fixture_text("formats/platform_xml/2.20/cfe_borrow/parent-common-module-cache.xml");
     let props =
         super::super::common_module_properties(parent.as_bytes(), SourceSetKind::Configuration)
             .unwrap();
@@ -150,11 +173,16 @@ fn borrowed_common_module_reads_platform_absent_properties_as_unknown() {
             .is_err(),
         "outside an extension the borrowing marker proves nothing",
     );
-    let own_extension = inherited.replace(
+    let without_id = inherited.replace(
         "<ExtendedConfigurationObject>3f6c2a10-5b7e-4c1d-9e2f-0a1b2c3d4e51</ExtendedConfigurationObject>",
         "",
     );
-    assert_ne!(own_extension, inherited);
+    assert_ne!(without_id, inherited);
+    let own_extension = without_id.replace(
+        "<ObjectBelonging>Adopted</ObjectBelonging>",
+        "<ObjectBelonging>Own</ObjectBelonging>",
+    );
+    assert_ne!(own_extension, without_id);
     assert!(
         super::super::common_module_properties(own_extension.as_bytes(), SourceSetKind::Extension)
             .is_err(),
@@ -180,9 +208,8 @@ fn borrowed_common_module_reads_platform_absent_properties_as_unknown() {
 }
 
 /// Заимствованный модуль без свойств читается, его методы доступны.
-/// Контексты без флагов среды неизвестны и сериализуются `null`, фильтр по
-/// контексту отказывает типизированно; при записанных флагах контексты
-/// вычисляются как прежде, а неизвестные свойства остаются `null`.
+/// Вычисленные контексты остаются внутренними фактами при любых флагах
+/// среды, а неизвестные свойства модуля сериализуются как `null`.
 /// rule: INV.SOURCE.MODULE-COMMON-PROPERTIES
 #[test]
 fn borrowed_common_module_view_keeps_absent_properties_and_contexts_unknown() {
@@ -204,7 +231,9 @@ fn borrowed_common_module_view_keeps_absent_properties_and_contexts_unknown() {
     ] {
         write(
             &fixture.source.join(format!("CommonModules/{name}.xml")),
-            &fixture_text(&format!("platform_8_3_27/cfe_borrow/{descriptor}")),
+            &fixture_text(&format!(
+                "formats/platform_xml/2.20/cfe_borrow/{descriptor}"
+            )),
         );
         write(
             &fixture
@@ -231,20 +260,20 @@ fn borrowed_common_module_view_keeps_absent_properties_and_contexts_unknown() {
     let method = method.data.unwrap();
     assert_eq!(method["kind"], "Method");
     assert_eq!(method["props"]["export"], true);
-    assert_eq!(
-        method["props"]["compile"]["contexts"],
-        serde_json::Value::Null,
-        "contexts of a borrowed module without environment flags are unknown"
+    assert!(
+        method["props"].get("compile").is_none(),
+        "computed compilation facts stay internal"
     );
     let body = service
         .view(ViewRequest::new("main:CommonModule.КешЗначений.Method.ПР_Удвоенное.Body").unwrap());
     assert!(body.ok, "body must succeed");
     let methods = service.view(ViewRequest::new("main:CommonModule.КешЗначений.Method").unwrap());
     assert!(methods.ok, "methods of a borrowed module stay readable");
-    assert_eq!(
-        methods.data.unwrap()["items"][0]["props"]["compile"]["contexts"],
-        serde_json::Value::Null,
-        "the collection keeps the unknown contexts of its methods"
+    assert!(
+        methods.data.unwrap()["items"][0]["props"]
+            .get("compile")
+            .is_none(),
+        "computed compilation facts stay internal"
     );
 
     let view = service.view(ViewRequest::new("main:CommonModule.СерверныеФункции").unwrap());
@@ -257,25 +286,20 @@ fn borrowed_common_module_view_keeps_absent_properties_and_contexts_unknown() {
     let method = service
         .view(ViewRequest::new("main:CommonModule.СерверныеФункции.Method.ПР_Удвоенное").unwrap());
     assert!(method.ok, "method must succeed");
-    assert_eq!(
-        method.data.unwrap()["props"]["compile"]["contexts"],
-        json!([
-            "server",
-            "mobileAppServer",
-            "mobileStandaloneServer",
-            "externalConnection"
-        ])
+    assert!(
+        method.data.unwrap()["props"].get("compile").is_none(),
+        "computed compilation facts stay internal"
     );
 }
 
-/// Контексты известны только при всех четырёх флагах среды.
-/// Без любого одного из них контексты метода — `null`, а остальные
-/// записанные флаги читаются как есть.
+/// При отсутствии любого флага среды остальные записанные флаги читаются
+/// как есть, а вычисленные контексты метода остаются внутренними фактами.
 /// rule: INV.SOURCE.MODULE-COMMON-PROPERTIES
 #[test]
 fn borrowed_common_module_without_any_single_environment_flag_has_unknown_contexts() {
-    let environment =
-        fixture_text("platform_8_3_27/cfe_borrow/extension-common-module-environment-only.xml");
+    let environment = fixture_text(
+        "formats/platform_xml/2.20/cfe_borrow/extension-common-module-environment-only.xml",
+    );
     for (flag, element) in [
         (
             "clientManagedApplication",
@@ -327,10 +351,9 @@ fn borrowed_common_module_without_any_single_environment_flag_has_unknown_contex
             ViewRequest::new("main:CommonModule.СерверныеФункции.Method.ПР_Разность").unwrap(),
         );
         assert!(method.ok, "{flag}: method view must succeed");
-        assert_eq!(
-            method.data.unwrap()["props"]["compile"]["contexts"],
-            serde_json::Value::Null,
-            "{flag}"
+        assert!(
+            method.data.unwrap()["props"].get("compile").is_none(),
+            "computed compilation facts stay internal"
         );
     }
 }
@@ -338,7 +361,71 @@ fn borrowed_common_module_without_any_single_environment_flag_has_unknown_contex
 /// rule: INV.SOURCE.MODULE-COMMON-PROPERTIES
 #[test]
 fn borrowed_common_module_missing_reuse_preserves_methods_and_source() {
+    check_borrowed_module_read(&module_without_reuse());
+}
+
+/// rule: INV.SOURCE.MODULE-COMMON-PROPERTIES
+#[test]
+fn adopted_common_module_without_parent_id_preserves_methods_and_source() {
+    check_borrowed_module_read(&without_parent_id(&module_without_reuse()));
+}
+
+/// rule: INV.SOURCE.BORROWED-OBJECT-PARENT-ADDRESS
+/// rule: INV.SOURCE.MODULE-COMMON-PROPERTIES
+#[test]
+fn common_module_borrowing_separates_belonging_from_parent_identity() {
+    let project = |xml: &str| {
+        let borrowing = crate::infrastructure::family_codecs::metadata_read_codec()
+            .borrowing(xml.as_bytes())
+            .unwrap();
+        crate::infrastructure::v13_read_projection::borrowing_props(&borrowing)
+    };
+    let descriptor = module_without_reuse();
+    let without_id = without_parent_id(&descriptor);
+    let props = project(&without_id);
+    assert_eq!(props["belonging"], "borrowed");
+    assert_eq!(props["parentStatus"], "unavailable");
+    assert_eq!(props["overrides"], "Server");
+    assert_eq!(props["overridesCount"], 1);
+    assert_eq!(props["overridesComplete"], true);
+    assert!(!props.contains_key("parentId"));
+    assert!(!props.contains_key("extends"));
+
+    let marker = "<ObjectBelonging>Adopted</ObjectBelonging>";
+    let with_id = project(&descriptor.replace(marker, ""));
+    assert_eq!(with_id["belonging"], "borrowed");
+    assert_eq!(with_id["parentId"], "ac847dc9-e222-45cf-af4a-6fa863c919a8");
+    assert!(!with_id.contains_key("extends"));
+
+    for own in [
+        without_id.replace(marker, "<ObjectBelonging>Own</ObjectBelonging>"),
+        without_id.replace(marker, ""),
+        without_id.replace("CommonModule", "Configuration"),
+    ] {
+        let props = project(&own);
+        assert_eq!(props["belonging"], "own");
+        assert!(!props.contains_key("parentStatus"));
+        assert!(!props.contains_key("parentId"));
+        assert!(!props.contains_key("overrides"));
+    }
+}
+
+fn without_parent_id(descriptor: &str) -> String {
+    let without_id = descriptor.replace(
+        "<ExtendedConfigurationObject>ac847dc9-e222-45cf-af4a-6fa863c919a8</ExtendedConfigurationObject>",
+        "",
+    );
+    assert_ne!(descriptor, without_id);
+    without_id
+}
+
+fn module_without_reuse() -> String {
     // Synthetic omission; it is not a platform export.
+    fixture_text("formats/platform_xml/2.20/cfe_borrow/extension-common-module.xml")
+        .replace("<ReturnValuesReuse>DontUse</ReturnValuesReuse>", "")
+}
+
+fn check_borrowed_module_read(descriptor: &str) {
     let fixture = RealReaderFixture::new();
     let configuration = fs::read_to_string(fixture.source.join("Configuration.xml")).unwrap();
     write(
@@ -348,30 +435,45 @@ fn borrowed_common_module_missing_reuse_preserves_methods_and_source() {
             "<CommonModule>CorpusModule</CommonModule></ChildObjects>",
         ),
     );
-    let descriptor = fixture_text("platform_8_3_27/cfe_borrow/extension-common-module.xml")
-        .replace("<ReturnValuesReuse>DontUse</ReturnValuesReuse>", "");
     let path = fixture.source.join("CommonModules/CorpusModule.xml");
-    write(&path, &descriptor);
+    write(&path, descriptor);
     let module = fixture
         .source
         .join("CommonModules/CorpusModule/Ext/Module.bsl");
-    let source = "Процедура Проверка() Экспорт\nКонецПроцедуры\n";
+    let source = concat!(
+        "&ИзменениеИКонтроль(\"Проверка\")\n",
+        "Процедура Доп_Проверка() Экспорт\nКонецПроцедуры\n\n",
+        "Процедура Проверка() Экспорт\nКонецПроцедуры\n",
+    );
     write(&module, source);
     let service = fixture.extension_view_service();
     let view = service.view(ViewRequest::new("main:CommonModule.CorpusModule").unwrap());
     assert!(view.ok, "view must succeed");
     let data = view.data.unwrap();
-    assert_eq!(
-        data["props"]["commonModule"]["returnValuesReuse"],
-        serde_json::Value::Null
-    );
+    for field in ["returnValuesReuse", "privileged"] {
+        assert_eq!(
+            data["props"]["commonModule"].get(field),
+            Some(&serde_json::Value::Null)
+        );
+    }
+    let method = "main:CommonModule.CorpusModule.Method.Доп_Проверка";
     for at in [
         "main:CommonModule.CorpusModule.Method",
         "main:CommonModule.CorpusModule.Method.Проверка",
+        method,
+        "main:CommonModule.CorpusModule.Method.Доп_Проверка.Body",
         "main:CommonModule.CorpusModule.Body",
     ] {
         let view = service.view(ViewRequest::new(at).unwrap());
         assert!(view.ok, "{at}: view must succeed");
+        if at == method {
+            let data = view.data.unwrap();
+            assert_eq!(data["at"], method);
+            let extension = &data["props"]["extension"];
+            assert_eq!(extension["kind"], "changeAndValidate");
+            assert_eq!(extension["directive"], r#"&ИзменениеИКонтроль("Проверка")"#);
+            assert!(extension.get("targetAt").is_none());
+        }
     }
     assert_eq!(fs::read_to_string(path).unwrap(), descriptor);
     assert_eq!(fs::read_to_string(module).unwrap(), source);
@@ -381,7 +483,7 @@ fn borrowed_common_module_missing_reuse_preserves_methods_and_source() {
 #[test]
 fn common_module_present_damage_is_not_missing() {
     // Synthetic corruptions exercise reader boundaries, not platform validity.
-    let borrowed = fixture_text("platform_8_3_27/cfe_borrow/extension-common-module.xml");
+    let borrowed = fixture_text("formats/platform_xml/2.20/cfe_borrow/extension-common-module.xml");
     for value in [
         "<Server/>",
         "<Server>maybe</Server>",
@@ -441,7 +543,7 @@ fn platform_borrowed_common_module_preserves_unknown_contexts_and_independent_fa
         ),
     );
     let descriptor =
-        fixture_text("platform_8_3_27/incomplete_borrowed/extension-common-module.xml");
+        fixture_text("formats/platform_xml/2.20/incomplete_borrowed/extension-common-module.xml");
     let path = fixture.source.join("CommonModules/CorpusModule.xml");
     write(&path, &descriptor);
     let module = fixture
@@ -469,17 +571,12 @@ fn platform_borrowed_common_module_preserves_unknown_contexts_and_independent_fa
         .view(ViewRequest::new("main:CommonModule.CorpusModule.Method.Проверка").unwrap())
         .data
         .unwrap();
-    assert_eq!(
-        method["props"]["compile"]["contexts"],
-        serde_json::Value::Null
+    assert!(
+        method["props"].get("compile").is_none(),
+        "computed compilation facts stay internal"
     );
-    assert_eq!(method["props"]["compile"]["guard"], "Server");
     assert_eq!(method["props"]["export"], true);
-    let compilation = service
-        .view(ViewRequest::new("main:CommonModule.CorpusModule.Compilation").unwrap())
-        .data
-        .unwrap();
-    assert_eq!(compilation["items"][0]["contexts"], serde_json::Value::Null);
+    assert!(QualifiedAddress::parse("main:CommonModule.CorpusModule.Compilation").is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), descriptor);
     assert_eq!(fs::read_to_string(&module).unwrap(), source);
 
@@ -544,8 +641,10 @@ fn platform_borrowed_common_module_preserves_unknown_contexts_and_independent_fa
 /// rule: INV.SOURCE.MODULE-COMMON-PROPERTIES
 #[test]
 fn common_module_absence_policy_keeps_ordinary_properties_required() {
-    let ordinary = fixture_text("platform_8_3_27/incomplete_borrowed/parent-common-module.xml");
-    let borrowed = fixture_text("platform_8_3_27/incomplete_borrowed/extension-common-module.xml");
+    let ordinary =
+        fixture_text("formats/platform_xml/2.20/incomplete_borrowed/parent-common-module.xml");
+    let borrowed =
+        fixture_text("formats/platform_xml/2.20/incomplete_borrowed/extension-common-module.xml");
     for name in [
         "Global",
         "ClientManagedApplication",

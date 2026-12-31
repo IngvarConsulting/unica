@@ -1,6 +1,8 @@
 use super::super::protocol::InvocationRequest;
-use crate::domain::apply::ApplyRequest;
-use unica_analysis_services::provider_host::{LongWorkFailure, ProviderHostKey, ProviderHostOwner};
+use crate::domain::apply::{ApplyRequest, SourceCreation};
+use crate::infrastructure::analysis_composition::provider_host::{
+    LongWorkFailure, ProviderHostKey, ProviderHostOwner,
+};
 use unica_execution::invocation::InvocationResponseDeadline;
 use unica_execution::receipt_runtime::ports::ExecutionClass;
 use unica_source_contract::{ProjectSourceSet, SourceFormat, SourceProfile, SourceSetKind};
@@ -9,7 +11,7 @@ use unica_work_control::shared_work::{SharedWorkLease, SharedWorkProducer};
 use unica_execution::runtime_jobs::RuntimeResourceOwner;
 use unica_source_contract::read::SourceDirectory;
 type RuntimeJobService = unica_execution::runtime_jobs::RuntimeJobService<
-    unica_adapter_v8_runner::request::RuntimeJobRequest,
+    unica_coder::infrastructure::daemon_adapters::runtime::RuntimeJobRequest,
 >;
 use crate::infrastructure::source_workspace::{WorkspaceActor, WorkspaceActorRegistry};
 use crate::infrastructure::v13_large_configuration::RegistrationCache;
@@ -17,7 +19,7 @@ use std::io::BufRead;
 use std::sync::Arc;
 use unica_address::address::QualifiedAddress;
 use unica_execution_contract::invocation::{DomainResult, InvocationFailure, SafeIdentityHash};
-use unica_refusal::RefusalCode;
+use unica_refusal::{RefusalCode, RefusalDetail};
 use unica_work_control::cancellation::CancellationToken;
 use unica_work_control::provider_deadline::ProviderDeadline;
 use unica_workspace::actor::{
@@ -103,11 +105,15 @@ pub(crate) struct ActorBoundInvocation {
     tool: unica_execution::invocation_store::ToolIdentity,
     arguments: serde_json::Map<String, serde_json::Value>,
     response_deadline: InvocationResponseDeadline,
+    response_budget_bytes: Option<usize>,
     actor: Arc<WorkspaceActor>,
+    source_creation_receipt: Option<unica_workspace::actor::SavedSourceCreationReceipt>,
     provider_root: ProviderRootBinding,
     #[allow(dead_code)] // consumed only by the injected Task 14 service before Task 22
     read_sources: Arc<[ActorReadSourceBinding]>,
+    declared_source_names: Vec<String>,
     parent_source_names: Vec<String>,
+    relation_sources: Option<Arc<unica_source_contract::ProjectSourceMap>>,
     parent_source_selection:
         Arc<unica_workspace::selection_evidence::RetainedSourceSelectionEvidence>,
     workspace_identity_hash: SafeIdentityHash,
@@ -270,10 +276,66 @@ struct ActorLayoutReadLease {
 
 enum ActorLogicalReadRoute {
     Admitted,
+    SourceSetCandidate,
     Rejected(Box<DomainResult>),
 }
 
 impl ActorBoundInvocation {
+    fn draft_rejection(&self) -> Option<DomainResult> {
+        if self.tool != unica_execution::invocation_store::ToolIdentity::View
+            || (!self.arguments.contains_key("drafts") && !self.arguments.contains_key("edit"))
+        {
+            return None;
+        }
+        let at = self
+            .arguments
+            .get("at")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let drafts =
+            match crate::infrastructure::daemon::v13_service::module_relations::parse_drafts(
+                &self.arguments,
+            ) {
+                Ok(drafts) => drafts,
+                Err(message) => {
+                    return Some(DomainResult::canonical_rejection(
+                        at,
+                        RefusalCode::BadValue,
+                        message,
+                    ))
+                }
+            };
+        for draft in drafts.values() {
+            match self
+                .read_sources
+                .iter()
+                .find(|source| source.binding.source_set_name() == draft.at.source_set())
+            {
+                None => {
+                    return Some(DomainResult::canonical_rejection_detailed(
+                        at,
+                        RefusalDetail::ProviderAbsent,
+                        "draft source was not admitted",
+                    ))
+                }
+                Some(source)
+                    if !matches!(
+                        source.binding.source_kind(),
+                        SourceSetKind::Configuration | SourceSetKind::Extension
+                    ) =>
+                {
+                    return Some(DomainResult::canonical_rejection(
+                        at,
+                        RefusalCode::BadValue,
+                        "expected a configuration or extension module",
+                    ))
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     pub(crate) fn tool(&self) -> unica_execution::invocation_store::ToolIdentity {
         self.tool
     }
@@ -396,7 +458,12 @@ impl ActorBoundInvocation {
                     unica_execution::invocation_store::ToolIdentity::View
                     | unica_execution::invocation_store::ToolIdentity::Resolve => {
                         match self.arguments.get("at").and_then(serde_json::Value::as_str) {
+                            Some(at) if self.tool == unica_execution::invocation_store::ToolIdentity::View && crate::infrastructure::daemon::v13_service::candidate::is_candidate_address(at) => (Vec::new(), ActorLogicalReadRoute::SourceSetCandidate),
                             Some(at) => match QualifiedAddress::parse(at) {
+                                Ok(address) if self.relation_sources.is_some() && !valid_relations_owner(&address) => (
+                                    Vec::new(),
+                                    ActorLogicalReadRoute::Rejected(Box::new(invalid_view_address_result(at,"Relations requires a module or named method"))),
+                                ),
                                 Ok(address) => match self
                                 .read_sources
                                 .iter()
@@ -404,6 +471,14 @@ impl ActorBoundInvocation {
                                     source.binding.source_set_name() == address.source_set()
                                 })
                             {
+                                Some(source) if self.relation_sources.is_some() && !matches!(source.binding.source_kind(),SourceSetKind::Configuration | SourceSetKind::Extension) => (
+                                    Vec::new(),
+                                    ActorLogicalReadRoute::Rejected(Box::new(invalid_view_address_result(at,"Relations requires a configuration or extension"))),
+                                ),
+                                Some(_) if self.relation_sources.is_some() && !self.arguments.contains_key("cursor") => (
+                                    self.read_sources.iter().filter(|s| matches!(s.binding.source_kind(), SourceSetKind::Configuration | SourceSetKind::Extension)).collect(),
+                                    ActorLogicalReadRoute::Admitted,
+                                ),
                                 Some(source) => (vec![source], ActorLogicalReadRoute::Admitted),
                                     None => (
                                         Vec::new(),
@@ -439,6 +514,13 @@ impl ActorBoundInvocation {
                         self.read_sources.iter().collect(),
                         ActorLogicalReadRoute::Admitted,
                     ),
+                };
+                let (selected, route) = match self.draft_rejection() {
+                    Some(result) => (
+                        Vec::new(),
+                        ActorLogicalReadRoute::Rejected(Box::new(result)),
+                    ),
+                    None => (selected, route),
                 };
                 if matches!(route, ActorLogicalReadRoute::Admitted) && selected.is_empty() {
                     return Err("logical read admission selected no actor-owned source sets".into());
@@ -483,6 +565,25 @@ fn logical_read_deadline_result() -> DomainResult {
         RefusalCode::DeadlineExceeded,
         "Logical source read exceeded its operation deadline; retry the call.",
     )
+}
+
+fn valid_relations_owner(at: &QualifiedAddress) -> bool {
+    let [owner @ .., last] = at.segments() else {
+        return false;
+    };
+    if at.line_range().is_some() || last.name().is_some() {
+        return false;
+    }
+    let length = match owner.last() {
+        Some(segment)
+            if segment.kind() == unica_address::address::NodeKind::Method
+                && segment.name().is_some() =>
+        {
+            owner.len() - 1
+        }
+        _ => owner.len(),
+    };
+    length > 0 && unica_address::module_routes::module_route(&at.prefix(length)).is_some()
 }
 
 fn invalid_view_address_result(at: &str, detail: impl std::fmt::Display) -> DomainResult {
@@ -532,6 +633,12 @@ enum ActorExecutionRevision {
 }
 
 impl ActorBoundExecution {
+    pub(in crate::infrastructure::daemon) fn control_response_bytes(&self) -> usize {
+        self.invocation
+            .response_budget_bytes
+            .unwrap_or(unica_bootstrap::DEFAULT_RESPONSE_BUDGET)
+    }
+
     /// How long the caller still waits for a direct answer.
     pub(in crate::infrastructure::daemon) fn remaining_response_budget(
         &self,
@@ -569,6 +676,67 @@ impl ActorBoundExecution {
         &self,
     ) -> &unica_source_contract::workspace::WorkspaceContext {
         self.invocation.actor.context()
+    }
+
+    pub(in crate::infrastructure::daemon) fn relation_sources(
+        &self,
+    ) -> Option<&unica_source_contract::ProjectSourceMap> {
+        self.invocation.relation_sources.as_deref()
+    }
+
+    pub(in crate::infrastructure::daemon) fn project_source_set_names(
+        &self,
+    ) -> impl Iterator<Item = &str> {
+        self.invocation.parent_source_selection.source_set_names()
+    }
+
+    pub(in crate::infrastructure::daemon) fn source_is_declared(&self, name: &str) -> bool {
+        self.invocation
+            .declared_source_names
+            .iter()
+            .any(|declared| declared == name)
+    }
+
+    pub(in crate::infrastructure::daemon) fn can_create_source(
+        &self,
+        name: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, unica_workspace::selection_evidence::SourceSelectionEvidenceError> {
+        let ActorExecutionRevision::LogicalRead(lease) = &self.revision else {
+            return Ok(false);
+        };
+        let Some(source) = lease
+            .sources
+            .iter()
+            .find(|source| source.binding.source_set_name() == name)
+        else {
+            return Ok(false);
+        };
+        self.invocation.parent_source_selection.can_create_source(
+            &source.binding,
+            lease.deadline,
+            cancellation,
+        )
+    }
+
+    pub(in crate::infrastructure::daemon) fn can_update_extension_source(
+        &self,
+        name: &str,
+    ) -> bool {
+        let ActorExecutionRevision::LogicalRead(lease) = &self.revision else {
+            return false;
+        };
+        let Some(source) = lease
+            .sources
+            .iter()
+            .find(|source| source.binding.source_set_name() == name)
+        else {
+            return false;
+        };
+        self.invocation
+            .parent_source_selection
+            .can_update_extension_source(&source.binding)
+            .unwrap_or(false)
     }
 
     fn original_body_line_targets(&self) -> Vec<QualifiedAddress> {
@@ -620,9 +788,62 @@ impl ActorBoundExecution {
         self.issue_read_source(&source, ProviderDeadline::no_deadline())
     }
 
+    /// Reuse the normal ChangeControl view on the same actor. Its source
+    /// selection is narrowed to the two bindings already admitted for Apply.
+    pub(in crate::infrastructure::daemon) fn control_view(
+        &self,
+        method: &QualifiedAddress,
+        binding: &ProviderRootBinding,
+        admission: &ApplyAdmission,
+        cancellation: &CancellationToken,
+    ) -> Result<Self, ExecutionBoundaryError> {
+        let ActorExecutionRevision::UnpublishedApply(confirmed) = &self.revision else {
+            return Err("expected a control preview".into());
+        };
+        let dependencies = admission.read_dependency_sets();
+        let [(parent, SourceSetKind::Configuration)] = dependencies.as_slice() else {
+            return Err("expected one admitted control configuration".into());
+        };
+        if confirmed.load(std::sync::atomic::Ordering::Acquire)
+            || self.relation_sources().is_none()
+            || binding.source_kind() != SourceSetKind::Extension
+            || binding.source_set_name() != method.source_set()
+        {
+            return Err("expected an admitted extension method".into());
+        }
+        let sources = self
+            .invocation
+            .read_sources
+            .iter()
+            .filter(|s| [method.source_set(), *parent].contains(&s.binding.source_set_name()))
+            .cloned()
+            .collect::<Vec<_>>();
+        if sources.len() != 2 {
+            return Err("control sources unavailable".into());
+        }
+        let view = ActorBoundInvocation {
+            tool: unica_execution::invocation_store::ToolIdentity::View,
+            arguments: serde_json::Map::from_iter([(
+                "at".into(),
+                serde_json::Value::String(format!("{method}.ChangeControl")),
+            )]),
+            read_sources: sources.into(),
+            ..self.invocation.clone()
+        };
+        view.begin_execution(cancellation)
+    }
+
+    pub(in crate::infrastructure::daemon) fn apply_source_artifacts(
+        &self,
+        binding: &ProviderRootBinding,
+    ) -> Result<Arc<RegistrationCache>, String> {
+        self.invocation.actor.source_artifacts(binding)
+    }
+
     pub(in crate::infrastructure::daemon) fn admit_apply(
         &self,
         request: &ApplyRequest,
+        creation: Option<&SourceCreation>,
         cancellation: &CancellationToken,
     ) -> Result<(ProviderRootBinding, ApplyAdmission), ApplyAdmissionError> {
         if !matches!(self.revision, ActorExecutionRevision::UnpublishedApply(_)) {
@@ -651,6 +872,34 @@ impl ActorBoundExecution {
                 )
             })?;
         self.invocation.actor.validate_binding(&binding)?;
+        let deadline = ProviderDeadline::no_deadline();
+        #[cfg(test)]
+        test_control::record_apply_deadline(deadline);
+        if let Some(creation) = creation {
+            if binding.source_kind() != creation.kind() {
+                return Err(ApplyAdmissionError::InvalidState(
+                    "the declared source-set kind does not match the creation target".into(),
+                ));
+            }
+            let mut parents = Vec::new();
+            if let Some(parent) = creation.parent() {
+                let selected = self.invocation.read_sources.iter().find(|source| {
+                    source.binding.source_set_name() == parent.source_set()
+                        && source.binding.source_kind() == SourceSetKind::Configuration
+                        && !self.source_is_declared(parent.source_set())
+                }).ok_or_else(|| ApplyAdmissionError::InvalidState("source creation requires an admitted configuration parent with sources".into()))?;
+                parents.push(selected.binding.clone());
+            }
+            let admission = self.invocation.actor.admit_source_create(
+                &binding,
+                &parents,
+                request.if_rev(),
+                request.dry_run(),
+                deadline,
+                cancellation,
+            )?;
+            return Ok((binding, admission));
+        }
         let dependencies = request
             .ops()
             .iter()
@@ -678,9 +927,100 @@ impl ActorBoundExecution {
                     })
             })
             .collect::<Result<Vec<_>, ApplyAdmissionError>>()?;
-        let deadline = ProviderDeadline::no_deadline();
-        #[cfg(test)]
-        test_control::record_apply_deadline(deadline);
+        let mut dependencies = dependencies;
+        for op in request
+            .ops()
+            .iter()
+            .filter(|op| op.name() == "code.replace")
+        {
+            if let Some(control) = op.args().get("control") {
+                let parent = if let Some(from) = control.get("from") {
+                    from.as_str()
+                        .and_then(|s| QualifiedAddress::parse(s).ok())
+                        .map(|a| a.source_set().to_owned())
+                } else {
+                    self.relation_sources()
+                        .and_then(|map| {
+                            crate::infrastructure::v13_read::module_relations::control::parent_set(
+                                map,
+                                binding.source_set_name(),
+                            )
+                        })
+                        .map(str::to_owned)
+                }
+                .ok_or_else(|| {
+                    ApplyAdmissionError::InvalidState("missing control target".into())
+                })?;
+                let dependency = self
+                    .invocation
+                    .read_sources
+                    .iter()
+                    .find(|s| {
+                        s.binding.source_set_name() == parent
+                            && s.binding.source_kind() == SourceSetKind::Configuration
+                    })
+                    .ok_or_else(|| {
+                        ApplyAdmissionError::InvalidState("missing control configuration".into())
+                    })?;
+                if binding.source_kind() != SourceSetKind::Extension {
+                    return Err(ApplyAdmissionError::InvalidState(
+                        "control requires an extension".into(),
+                    ));
+                }
+                dependencies.push(dependency.binding.clone());
+            }
+        }
+        // A root edit of a compatibility mode reads the sets the mode is
+        // compared with: an extension its configuration, a configuration its
+        // extensions; the answer warns when an extension is above it.
+        const MODE_KEYS: &[&str] = &[
+            "CompatibilityMode",
+            "compatibilityMode",
+            "ConfigurationExtensionCompatibilityMode",
+            "configurationExtensionCompatibilityMode",
+        ];
+        let compares_modes = request.ops().iter().any(|operation| {
+            operation.name()
+                == unica_metadata::apply_operations::MetadataOperation::ExtensionUpdate.name()
+                || (operation.name() == "props.set"
+                    && matches!(
+                        operation.at().segments(),
+                        [root] if root.kind() == unica_address::address::NodeKind::Configuration
+                    )
+                    && operation
+                        .args()
+                        .get("values")
+                        .and_then(serde_json::Value::as_object)
+                        .is_some_and(|values| {
+                            values.keys().any(|key| MODE_KEYS.contains(&key.as_str()))
+                        }))
+        });
+        let compared = match binding.source_kind() {
+            unica_source_contract::SourceSetKind::Extension => {
+                Some(unica_source_contract::SourceSetKind::Configuration)
+            }
+            unica_source_contract::SourceSetKind::Configuration => {
+                Some(unica_source_contract::SourceSetKind::Extension)
+            }
+            _ => None,
+        };
+        if let (true, Some(compared)) = (compares_modes, compared) {
+            for source in self.invocation.read_sources.iter() {
+                let name = source.binding.source_set_name();
+                // Only a set the admission takes: a peer it would refuse
+                // leaves the edit without that comparison, never refused.
+                if source.binding.source_kind() == compared
+                    && source.binding.source_format() == SourceFormat::PlatformXml
+                    && source.binding.source_profile().is_writable_platform_xml()
+                    && name != binding.source_set_name()
+                    && dependencies.iter().all(|dependency: &ProviderRootBinding| {
+                        dependency.source_set_name() != name
+                    })
+                {
+                    dependencies.push(source.binding.clone());
+                }
+            }
+        }
         let admission = self.invocation.actor.admit_apply_with_dependencies(
             &binding,
             &dependencies,
@@ -765,6 +1105,11 @@ impl ActorBoundExecution {
         };
         #[cfg(test)]
         test_control::record_apply_deadline(deadline);
+        if let Some(receipt) = &self.invocation.source_creation_receipt {
+            let result = receipt.replay(deadline, cancellation)?;
+            confirmed.store(true, std::sync::atomic::Ordering::Release);
+            return Ok(result);
+        }
         let result =
             self.invocation
                 .actor
@@ -790,6 +1135,65 @@ impl ActorBoundExecution {
         let published = self.invocation.actor.publish_prepared_apply(prepared)?;
         confirmed.store(true, std::sync::atomic::Ordering::Release);
         Ok(published)
+    }
+
+    fn reference_source(
+        &self,
+        name: &str,
+    ) -> Option<(&ActorLogicalReadSourceLease, ProviderDeadline)> {
+        let ActorExecutionRevision::LogicalRead(lease) = &self.revision else {
+            return None;
+        };
+        lease
+            .sources
+            .iter()
+            .find(|source| source.binding.source_set_name() == name)
+            .map(|source| (source, lease.deadline))
+    }
+
+    pub(in crate::infrastructure::daemon) fn open_reference_index(&self, at: &QualifiedAddress) {
+        if !self.source_is_declared(at.source_set()) {
+            return;
+        }
+        if let Some((source, _)) = self.reference_source(at.source_set()) {
+            if self
+                .invocation
+                .actor
+                .validate_binding(&source.binding)
+                .is_ok()
+            {
+                source
+                    .registration_cache
+                    .open_reference_index(&source.binding);
+            }
+        }
+    }
+
+    pub(in crate::infrastructure::daemon) fn search_object_references(
+        &self,
+        at: &QualifiedAddress,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<serde_json::Value>, unica_source_contract::proposal::ApplyPlanError> {
+        use unica_source_contract::proposal::{ApplyPlanError, ApplyPlanErrorKind};
+        let (source, deadline) = self.reference_source(at.source_set()).ok_or_else(|| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::NotFound,
+                "reference source set was not admitted",
+            )
+        })?;
+        self.invocation
+            .actor
+            .validate_binding(&source.binding)
+            .map_err(|message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::ProviderUnavailable, message)
+            })?;
+        unica_coder::infrastructure::reference_search::search(
+            &source.binding,
+            &source.registration_cache,
+            at,
+            cancellation,
+            deadline,
+        )
     }
 
     #[allow(dead_code)]
@@ -857,6 +1261,30 @@ impl ActorBoundExecution {
         }
         *parents = fences;
         Ok(())
+    }
+
+    /// The retained no-follow root of every admitted source set with its name
+    /// and kind: what a check compares a set with, outside its revision.
+    pub(in crate::infrastructure::daemon) fn admitted_roots(
+        &self,
+    ) -> Vec<(String, SourceSetKind, Arc<SourceDirectory>)> {
+        self.invocation
+            .read_sources
+            .iter()
+            .map(|source| {
+                (
+                    source.binding.source_set_name().to_string(),
+                    source.binding.source_kind(),
+                    source.binding.retained_root(),
+                )
+            })
+            .collect()
+    }
+
+    pub(in crate::infrastructure::daemon) fn source_selection_evidence(
+        &self,
+    ) -> &unica_workspace::selection_evidence::RetainedSourceSelectionEvidence {
+        &self.invocation.parent_source_selection
     }
 
     /// Admitted roots for the `find` directory: the retained no-follow root of
@@ -930,7 +1358,7 @@ impl ActorBoundExecution {
             return None;
         };
         match &lease.route {
-            ActorLogicalReadRoute::Admitted => None,
+            ActorLogicalReadRoute::Admitted | ActorLogicalReadRoute::SourceSetCandidate => None,
             ActorLogicalReadRoute::Rejected(result) => Some(result.as_ref().clone()),
         }
     }
@@ -1087,7 +1515,10 @@ impl ActorBoundExecution {
                     .parent_sources
                     .into_inner()
                     .map_err(|_| "parent read leases are poisoned")?;
-                if !parent_sources.is_empty() {
+                if !parent_sources.is_empty()
+                    || (self.invocation.relation_sources.is_some()
+                        && !self.invocation.arguments.contains_key("cursor"))
+                {
                     if let Err(error) = self
                         .invocation
                         .parent_source_selection
@@ -1252,6 +1683,13 @@ pub(crate) trait CanonicalInvocationService: Send + Sync {
         cancellation: CancellationToken,
     ) -> Result<DomainResult, InvocationFailure>;
 
+    /// Share candidate addresses with workspace bootstrap before the first source set is declared.
+    fn candidate_registry(
+        &self,
+    ) -> Option<Arc<crate::infrastructure::daemon::v13_service::candidate::CandidateRegistry>> {
+        None
+    }
+
     /// The store that keeps this service's check snapshots. The workspace
     /// verdict saves its pages there too, so one retention budget covers
     /// every saved check result of the process.
@@ -1380,6 +1818,30 @@ fn bind_workspace_invocation_controlled(
     after_actor_admission: impl FnOnce(&mut [DiscoveredActorSource]),
 ) -> Result<ActorBoundInvocation, WorkspaceAdmissionError> {
     // Срока у допуска нет: обход идёт до конца или до явной отмены.
+    let relations = request.tool() == unica_execution::invocation_store::ToolIdentity::View
+        && request
+            .arguments()
+            .get("at")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|at| QualifiedAddress::parse(at).ok())
+            .is_some_and(|at| {
+                at.segments().last().is_some_and(|s| {
+                    matches!(
+                        s.kind(),
+                        unica_address::address::NodeKind::Relations
+                            | unica_address::address::NodeKind::ChangeControl
+                    )
+                })
+            });
+    let control_apply = request.tool() == unica_execution::invocation_store::ToolIdentity::Apply
+        && request
+            .arguments()
+            .get("ops")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|ops| {
+                ops.iter()
+                    .any(|op| op["op"] == "code.replace" && op["args"].get("control").is_some())
+            });
     let admitted = admit_workspace_actor(
         std::path::Path::new(request.workspace_hint()),
         actors,
@@ -1388,7 +1850,11 @@ fn bind_workspace_invocation_controlled(
             test_control::pause_admission(_workspace_root);
             cancellation.is_cancelled()
         },
-        |declared| view_extension_target(request, declared).is_some(),
+        |declared, source| {
+            relations
+                || (source.kind == SourceSetKind::Configuration
+                    && view_extension_target(request, declared).is_some())
+        },
         after_actor_admission,
     )?;
     let parent_source_names = admitted
@@ -1399,6 +1865,17 @@ fn bind_workspace_invocation_controlled(
         .filter(|source| source.kind == SourceSetKind::Configuration)
         .map(|source| source.name.clone())
         .collect::<Vec<_>>();
+    let source_map = admitted.source_admission.map();
+    let declared_source_names = source_map
+        .source_sets
+        .iter()
+        .filter(|source| {
+            source_map.config_path.is_some()
+                && source.source_format == SourceFormat::PlatformXml
+                && source.source_state == unica_source_contract::SourceSetState::Declared
+        })
+        .map(|source| source.name.clone())
+        .collect();
     let read_sources = admitted
         .bindings
         .into_iter()
@@ -1415,14 +1892,29 @@ fn bind_workspace_invocation_controlled(
                 stage: "no admitted source set could serve as the provider root",
             },
         })?;
+    let source_creation_receipt = (request.tool()
+        == unica_execution::invocation_store::ToolIdentity::Apply
+        && request.arguments().len() == 1)
+        .then(|| {
+            request
+                .arguments()
+                .get("executionToken")
+                .and_then(serde_json::Value::as_str)
+        })
+        .flatten()
+        .and_then(|token| actors.source_creation_receipt(&admitted.actor, token));
     Ok(ActorBoundInvocation {
         tool: request.tool(),
         arguments: request.arguments().clone(),
         response_deadline,
+        response_budget_bytes: request.response_budget_bytes,
         actor: admitted.actor,
+        source_creation_receipt,
         provider_root,
         read_sources: Arc::from(read_sources),
+        declared_source_names,
         parent_source_names,
+        relation_sources: (relations || control_apply).then(|| Arc::new(source_map.clone())),
         parent_source_selection: Arc::new(admitted.source_admission.into_evidence()),
         workspace_identity_hash: admitted.identity,
         deliveries: resources.deliveries,
@@ -1574,7 +2066,11 @@ pub(crate) mod test_control {
         }
 
         pub(crate) fn release(&self) {
-            self.gate.state.lock().unwrap().1 = true;
+            self.gate
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .1 = true;
             self.gate.changed.notify_all();
         }
     }
@@ -1582,7 +2078,10 @@ pub(crate) mod test_control {
     impl Drop for AdmissionPause {
         fn drop(&mut self) {
             self.release();
-            gates().lock().unwrap().remove(&self.workspace);
+            gates()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&self.workspace);
         }
     }
 
@@ -1749,7 +2248,7 @@ mod registration_cache_tests {
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-                "../../tests/fixtures/platform_8_3_27/support-edit-bin-only/src/Ext/ParentConfigurations.bin",
+                "../../tests/fixtures/formats/platform_xml/2.20/support-edit-bin-only/src/Ext/ParentConfigurations.bin",
             ),
             &marker,
         )
@@ -1900,7 +2399,9 @@ mod body_range_refusal_tests {
             let request = ApplyRequest::parse(&json!({"at":whole,"ops":[{"op":"code.replace","args":{"text":"Возврат;"}}],"dryRun":true}).as_object().unwrap().clone(), &["main"]).unwrap();
             test_control::take_apply_deadlines();
             assert!(
-                execution.admit_apply(&request, &cancellation).is_err(),
+                execution
+                    .admit_apply(&request, None, &cancellation)
+                    .is_err(),
                 "an op override cannot turn the original ranged call into mutation admission"
             );
             assert!(test_control::take_apply_deadlines().is_empty());
@@ -1923,7 +2424,7 @@ mod body_range_refusal_tests {
         let parsed = ApplyRequest::parse(&parsed, &["main"]).unwrap();
         assert!(
             ordinary
-                .admit_apply(&parsed, &CancellationToken::new())
+                .admit_apply(&parsed, None, &CancellationToken::new())
                 .is_err(),
             "a ranged parsed operation cannot acquire mutation admission"
         );

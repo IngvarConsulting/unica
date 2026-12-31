@@ -1,6 +1,6 @@
 {
   "area": "Код BSL",
-  "task": "Полный маршрут правки кода: найти вызов, изучить модуль, вставить код",
+  "task": "Найти упоминания НастройкиАвторизации и подготовить вставку комментария (предпросмотр)",
   "wire": [
     {
       "tool": "unica.search",
@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "literal"
+        },
+        {
+          "pointer": "/data/matches/0/snippet",
+          "contains": "НастройкиАвторизации"
+        }
       ]
     },
     {
@@ -18,6 +28,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Method"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 11
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:CommonModule.GoogleПереводчик.Method.ПеревестиТекст"
+        }
       ]
     },
     {
@@ -36,6 +60,20 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/operationCount",
+          "eq": 1
+        }
       ]
     }
   ],

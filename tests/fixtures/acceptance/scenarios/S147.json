@@ -1,6 +1,6 @@
 {
   "area": "Код BSL",
-  "task": "Найти, где определена функция ПеревестиТекст",
+  "task": "Найти строку объявления функции ПеревестиТекст",
   "wire": [
     {
       "tool": "unica.search",
@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "literal"
+        },
+        {
+          "pointer": "/data/matches/0/snippet",
+          "contains": "Функция ПеревестиТекст"
+        }
       ]
     }
   ],

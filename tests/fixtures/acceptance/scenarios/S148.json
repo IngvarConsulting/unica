@@ -1,6 +1,6 @@
 {
   "area": "Код BSL",
-  "task": "Найти все вызовы функции по конфигурации",
+  "task": "Найти вхождения ПеревестиТекст в области поиска",
   "wire": [
     {
       "tool": "unica.search",
@@ -9,6 +9,16 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "literal"
+        },
+        {
+          "pointer": "/data/matches/0/snippet",
+          "contains": "ПеревестиТекст("
+        }
       ]
     }
   ],

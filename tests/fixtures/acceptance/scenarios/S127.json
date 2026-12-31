@@ -1,6 +1,6 @@
 {
   "area": "Формы",
-  "task": "Назначить основную форму списка",
+  "task": "Проверить предпросмотр назначения основной формы списка справочника «Валюты»",
   "wire": [
     {
       "tool": "unica.apply",
@@ -19,6 +19,10 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/executable", "eq": true}
       ]
     }
   ],

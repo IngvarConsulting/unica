@@ -18,12 +18,11 @@
 //! квитанцию: размер и дайджест файла. Путь к платформе наружу не идёт.
 
 use super::protocol::InvocationRequest;
-use super::runner_015::Runner015ProcessRunner;
 use super::v13_infobase_exports::{
     closed_workspace_relative_path, configuration_source_set, digest_optional_workspace_file,
-    digest_required_workspace_file, missing_runner_rejection, resolve_bundled_runner,
-    runner_rejection, runner_start_rejection, valid_1c_identifier, RunnerAbsence, CONFIG_NAME,
-    LOCAL_CONFIG_NAME, RUNNER_OUTPUT_LIMIT,
+    digest_required_workspace_file, missing_runner_rejection, note_config_warnings,
+    resolve_bundled_runner, runner_envelope_refusal, runner_rejection, runner_start_rejection,
+    valid_1c_identifier, RunnerAbsence, CONFIG_NAME, LOCAL_CONFIG_NAME, RUNNER_OUTPUT_LIMIT,
 };
 use super::v13_source_set_name::{source_set_name_guidance, valid_source_set_name};
 use crate::infrastructure::platform_xml_owner::resolve_platform_xml_owners;
@@ -150,6 +149,15 @@ impl PreparedArtifactBuild {
         })
     }
 
+    /// The workspace root whose lane of source writes the execution holds.
+    pub(super) fn workspace_root(&self) -> &std::path::Path {
+        &self.context.workspace_root
+    }
+
+    /// A preview neither writes nor loads sources, so it takes no lane.
+    pub(super) fn is_preview(&self) -> bool {
+        self.dry_run
+    }
     pub(super) fn workspace_identity_hash(&self) -> SafeIdentityHash {
         let mut hasher = Sha256::new();
         hasher.update(b"unica-v13-artifact-build-workspace-v1\0");
@@ -158,7 +166,13 @@ impl PreparedArtifactBuild {
     }
 
     pub(super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
-        execute_with_runner(self, &Runner015ProcessRunner, cancellation)
+        super::runner::with_bundled_runner(
+            &self.context.workspace_root,
+            &self.context.cwd,
+            OPERATION,
+            cancellation,
+            |runner, cancellation| execute_with_runner(self, runner, cancellation),
+        )
     }
 }
 
@@ -610,39 +624,39 @@ fn execute_with_resolved_runner(
             }
         };
     }
-    let preview = match invoke_runner(
-        &runner_prepared,
-        planned.as_deref(),
-        tool,
-        runner,
-        &cancellation,
-        true,
-    ) {
-        Ok(envelope) => envelope,
-        Err(result) => return result,
-    };
-    let source_set = match validate_envelope(
-        &runner_prepared,
-        planned.as_deref(),
-        &before,
-        &preview,
-        false,
-    ) {
-        Ok(source_set) => source_set,
-        Err(result) => return result,
-    };
-    let after = match capture_inputs(prepared) {
-        Ok(inputs) => inputs,
-        Err(result) => return result,
-    };
-    if before != after {
-        return reject(
-            RefusalCode::ConcurrentChange,
-            "make inputs changed during preview; run dryRun: true again",
-        );
-    }
-
     if prepared.dry_run {
+        let preview = match invoke_runner(
+            &runner_prepared,
+            planned.as_deref(),
+            tool,
+            runner,
+            &cancellation,
+            true,
+        ) {
+            Ok(envelope) => envelope,
+            Err(result) => return result,
+        };
+        let source_set = match validate_envelope(
+            &runner_prepared,
+            planned.as_deref(),
+            &before,
+            &preview,
+            false,
+        ) {
+            Ok(source_set) => source_set,
+            Err(result) => return result,
+        };
+        let after = match capture_inputs(prepared) {
+            Ok(inputs) => inputs,
+            Err(result) => return result,
+        };
+        if before != after {
+            return reject(
+                RefusalCode::ConcurrentChange,
+                "make inputs changed during preview; run dryRun: true again",
+            );
+        }
+
         let mut result = DomainResult::success(format!(
             "make planned building the {} from source set `{source_set}` without publishing anything",
             prepared.arguments.kind.suffix()
@@ -674,6 +688,7 @@ fn execute_with_resolved_runner(
             },
             "reason": "execute with the current arguments"
         }));
+        note_config_warnings(&mut result, &preview);
         return result;
     }
     if cancellation.is_cancelled() {
@@ -693,7 +708,9 @@ fn execute_with_resolved_runner(
         Ok(envelope) => envelope,
         Err(result) => return result,
     };
-    let built_from = match validate_envelope(
+    // Исполнение не повторяет preview раннера: набор сборки берётся из
+    // ответа исполнения и сверяется с заказанным в `validate_envelope`.
+    let source_set = match validate_envelope(
         &runner_prepared,
         planned.as_deref(),
         &before,
@@ -703,12 +720,6 @@ fn execute_with_resolved_runner(
         Ok(source_set) => source_set,
         Err(result) => return result,
     };
-    if built_from != source_set {
-        return reject(
-            RefusalCode::InvalidResult,
-            "v8-runner built the artifact from a different source set than previewed",
-        );
-    }
     if before.external.is_some() {
         if let Err(result) = publish_external(
             prepared,
@@ -767,6 +778,7 @@ fn execute_with_resolved_runner(
         "kind": state,
     }));
     result.artifacts.push(artifact);
+    note_config_warnings(&mut result, &applied);
 
     result
 }
@@ -963,7 +975,15 @@ fn parse_runner_output(output: ProcessOutput) -> Result<Value, DomainResult> {
             .as_str()
             .map(redactor)
             .unwrap_or_else(|| "v8-runner failed without a typed message".to_string());
-        return Err(runner_rejection(Some(OPERATION.to_string()), code, message));
+        return Err(runner_envelope_refusal(
+            runner_rejection(
+                Some(OPERATION.to_string()),
+                code,
+                envelope["error"]["layer"].as_str(),
+                message,
+            ),
+            &envelope,
+        ));
     }
     Ok(envelope)
 }
@@ -999,6 +1019,7 @@ fn reject_absent_runner(absence: RunnerAbsence) -> DomainResult {
 
 #[cfg(test)]
 mod tests {
+    use super::super::runner::VERSION;
     use super::super::v13_infobase_exports::map_runner_code;
     use super::*;
     use std::fs;
@@ -1196,6 +1217,66 @@ mod tests {
         root
     }
 
+    /// rule: INV.WIRE.ARTIFACT-BUILD-PUBLISHES-INSIDE-THE-WORKSPACE
+    #[test]
+    fn make_passes_the_project_with_bound_extension_processor_and_report() {
+        let root = external_workspace(ArtifactKind::Epf);
+        let config = root.path().join(CONFIG_NAME);
+        let original = fs::read_to_string(&config).unwrap().replace("    path: ext-sales\n","    path: ext-sales\n    dependsOn: [main]\n")
+            + "    dependsOn: [main]\n  - name: reports\n    type: EXTERNAL_REPORTS\n    path: reports\n    dependsOn: [main]\n";
+        fs::write(&config, &original).unwrap();
+        fs::create_dir(root.path().join("reports")).unwrap();
+        let descriptor = fs::read_to_string(root.path().join("external/Тест.xml")).unwrap();
+        fs::write(
+            root.path().join("reports/Тест.xml"),
+            descriptor.replace("ExternalDataProcessor", "ExternalReport"),
+        )
+        .unwrap();
+        for (kind, set, path, extension) in [
+            (
+                ArtifactKind::Cfe,
+                "ext-sales",
+                "dist/test.cfe",
+                Some("Sales"),
+            ),
+            (ArtifactKind::Epf, "external", "dist/test.epf", None),
+            (ArtifactKind::Erf, "reports", "dist/test.erf", None),
+        ] {
+            let request = build_of(root.path(), path, Some(set), extension, true);
+            let commands = if kind.is_external() {
+                let runner = ExternalRunner {
+                    kind,
+                    behavior: "ok",
+                    calls: Mutex::new(vec![]),
+                };
+                let result = execute_with_resolved_runner(
+                    &request,
+                    &runner,
+                    CancellationToken::new(),
+                    &tool(root.path()),
+                    VERSION,
+                );
+                assert!(result.ok, "{result:?}");
+                runner.calls.into_inner().unwrap()
+            } else {
+                let runner = SequenceRunner::new(vec![process(
+                    envelope(&request.arguments.output, kind, set, extension, false),
+                    true,
+                )]);
+                let result = run(root.path(), &request, &runner);
+                assert!(result.ok, "{result:?}");
+                runner.calls.into_inner().unwrap()
+            };
+            assert_eq!(commands.len(), 1);
+            let args = &commands[0].args;
+            assert_eq!(args[0], "--config");
+            assert_eq!(Path::new(&args[1]), config);
+            assert_eq!(fs::read_to_string(&config).unwrap(), original);
+            assert_eq!(&args[2..5], ["--json-message", "make", set]);
+            assert_eq!(args.last().unwrap(), "--dry-run");
+        }
+    }
+
     struct ExternalRunner {
         kind: ArtifactKind,
         behavior: &'static str,
@@ -1238,16 +1319,13 @@ mod tests {
                     "linked" => {
                         let outside = command.cwd.join("keep.bin");
                         fs::write(&outside, b"outside").unwrap();
-                        if let Some(result) =
-                            unica_workspace::state_fs::test_support::create_file_symlink_for_test(
-                                &outside, &target,
+                        assert_eq!(
+                            unica_workspace::test_support::create_file_link_fixture_for_test(
+                                &outside, &target
                             )
-                        {
-                            result.unwrap();
-                        } else {
-                            // A directory is still an invalid regular-file output on hosts without links.
-                            fs::create_dir(&target).unwrap();
-                        }
+                            .unwrap(),
+                            unica_workspace::test_support::FileLinkFixtureOutcome::Created
+                        );
                     }
                     _ => fs::write(&target, b"external artifact").unwrap(),
                 }
@@ -1261,7 +1339,7 @@ mod tests {
                     fs::write(command.cwd.join("dist/renamed.epf"), b"concurrent").unwrap();
                 }
             }
-            let mut result = envelope(&output, self.kind, "external", None, applied);
+            let mut result = envelope(&output, self.kind, &command.args[4], None, applied);
             if applied && self.behavior == "forged" {
                 result["data"]["output_path"] = json!(command.cwd.join("dist"));
             }
@@ -1297,7 +1375,7 @@ mod tests {
                 &runner,
                 CancellationToken::new(),
                 &tool(root.path()),
-                "0.15.3",
+                VERSION,
             );
             assert!(result.ok, "{result:?}");
             assert_eq!(
@@ -1322,9 +1400,9 @@ mod tests {
                 if replacing { "replaced" } else { "created" }
             );
             let calls = runner.calls.lock().unwrap();
-            assert_eq!(calls.len(), 2);
+            assert_eq!(calls.len(), 1);
             let staging = Path::new(
-                &calls[1].args[calls[1]
+                &calls[0].args[calls[0]
                     .args
                     .iter()
                     .position(|arg| arg == "--output")
@@ -1356,7 +1434,7 @@ mod tests {
             &runner,
             CancellationToken::new(),
             &tool(root.path()),
-            "0.15.3",
+            VERSION,
         );
         assert!(result.ok, "{result:?}");
         let data = result.data.unwrap();
@@ -1372,59 +1450,82 @@ mod tests {
 
     /// rule: INV.WIRE.ARTIFACT-BUILD-PUBLISHES-INSIDE-THE-WORKSPACE
     #[test]
+    fn external_linked_output_is_rejected_and_preserves_previous_output() {
+        use unica_workspace::test_support::{
+            create_file_link_fixture_for_test, FileLinkFixtureOutcome,
+        };
+        let probe = tempfile::tempdir().unwrap();
+        let file = probe.path().join("target");
+        fs::write(&file, b"test").unwrap();
+        if create_file_link_fixture_for_test(&file, probe.path().join("link")).unwrap()
+            != FileLinkFixtureOutcome::Created
+        {
+            unica_process::test_support::skip_without_host_capability(
+                unica_process::test_support::HostCapability::Symlink,
+                "Создание ссылки требует полномочий ОС",
+            );
+            return;
+        }
+        check_external_refusal("linked");
+    }
+
+    #[test]
     fn external_invalid_builds_and_cancellation_preserve_previous_output() {
         for behavior in [
             "missing",
             "empty",
             "wrong-kind",
             "directory",
-            "linked",
             "multiple",
             "forged",
             "cancel",
             "race",
         ] {
-            let root = external_workspace(ArtifactKind::Epf);
-            fs::create_dir(root.path().join("dist")).unwrap();
-            fs::write(root.path().join("dist/renamed.epf"), b"previous").unwrap();
-            let prepared = build_of(
-                root.path(),
-                "dist/renamed.epf",
-                Some("external"),
-                None,
-                false,
-            );
-            let runner = ExternalRunner {
-                kind: ArtifactKind::Epf,
-                behavior,
-                calls: Mutex::new(vec![]),
-            };
-            let result = execute_with_resolved_runner(
-                &prepared,
-                &runner,
-                CancellationToken::new(),
-                &tool(root.path()),
-                "0.15.3",
-            );
-            assert!(!result.ok, "{behavior}: {result:?}");
-            let expected_code = match behavior {
-                "race" => "concurrent_change",
-                "cancel" => "cancelled",
-                _ => "invalid_result",
-            };
-            assert_eq!(
-                result.diagnostics[0]["code"], expected_code,
-                "{behavior}: {result:?}"
-            );
-            assert_eq!(
-                fs::read(root.path().join("dist/renamed.epf")).unwrap(),
-                if behavior == "race" {
-                    &b"concurrent"[..]
-                } else {
-                    &b"previous"[..]
-                }
-            );
+            check_external_refusal(behavior);
         }
+    }
+
+    fn check_external_refusal(behavior: &'static str) {
+        let root = external_workspace(ArtifactKind::Epf);
+        fs::create_dir(root.path().join("dist")).unwrap();
+        fs::write(root.path().join("dist/renamed.epf"), b"previous").unwrap();
+        let prepared = build_of(
+            root.path(),
+            "dist/renamed.epf",
+            Some("external"),
+            None,
+            false,
+        );
+        let runner = ExternalRunner {
+            kind: ArtifactKind::Epf,
+            behavior,
+            calls: Mutex::new(vec![]),
+        };
+        let result = execute_with_resolved_runner(
+            &prepared,
+            &runner,
+            CancellationToken::new(),
+            &tool(root.path()),
+            VERSION,
+        );
+        assert!(!result.ok, "{behavior}: {result:?}");
+        let expected_code = match behavior {
+            "race" => "concurrent_change",
+            "cancel" => "cancelled",
+            _ => "invalid_result",
+        };
+        assert_eq!(
+            result.diagnostics[0]["code"], expected_code,
+            "{behavior}: {result:?}"
+        );
+        assert_eq!(
+            fs::read(root.path().join("dist/renamed.epf")).unwrap(),
+            if behavior == "race" {
+                &b"concurrent"[..]
+            } else {
+                &b"previous"[..]
+            }
+        );
     }
 
     #[test]
@@ -1454,7 +1555,7 @@ mod tests {
                 &runner,
                 CancellationToken::new(),
                 &tool(root.path()),
-                "0.15.3",
+                VERSION,
             )
         });
         assert!(!result.ok, "{result:?}");
@@ -1522,7 +1623,7 @@ mod tests {
                                 &runner,
                                 worker_cancellation,
                                 &runner_tool,
-                                "0.15.3",
+                                VERSION,
                             )
                         },
                     )
@@ -1974,37 +2075,24 @@ mod tests {
 
         let prepared = build_of(root.path(), "dist/main.cf", None, None, false);
         let runner = SequenceRunner::publishing(
-            vec![
-                process(
-                    envelope(
-                        &prepared.arguments.output,
-                        ArtifactKind::Cf,
-                        "main",
-                        None,
-                        false,
-                    ),
+            vec![process(
+                envelope(
+                    &prepared.arguments.output,
+                    ArtifactKind::Cf,
+                    "main",
+                    None,
                     true,
                 ),
-                process(
-                    envelope(
-                        &prepared.arguments.output,
-                        ArtifactKind::Cf,
-                        "main",
-                        None,
-                        true,
-                    ),
-                    true,
-                ),
-            ],
+                true,
+            )],
             b"built cf",
         );
 
         let result = run(root.path(), &prepared, &runner);
 
         assert!(result.ok, "{result:?}");
-        assert_eq!(runner.call_count(), 2);
-        assert!(runner.joined_args(0).ends_with("--dry-run"));
-        assert!(!runner.joined_args(1).contains("--dry-run"));
+        assert_eq!(runner.call_count(), 1);
+        assert!(!runner.joined_args(0).contains("--dry-run"));
         let data = result.data.as_ref().unwrap();
         assert_eq!(data["artifact"]["path"], "dist/main.cf");
         assert_eq!(data["artifact"]["size"], 8);
@@ -2030,28 +2118,16 @@ mod tests {
             let root = workspace();
 
             let prepared = build_of(root.path(), "dist/main.cf", None, None, false);
-            let outputs = vec![
-                process(
-                    envelope(
-                        &prepared.arguments.output,
-                        ArtifactKind::Cf,
-                        "main",
-                        None,
-                        false,
-                    ),
+            let outputs = vec![process(
+                envelope(
+                    &prepared.arguments.output,
+                    ArtifactKind::Cf,
+                    "main",
+                    None,
                     true,
                 ),
-                process(
-                    envelope(
-                        &prepared.arguments.output,
-                        ArtifactKind::Cf,
-                        "main",
-                        None,
-                        true,
-                    ),
-                    true,
-                ),
-            ];
+                true,
+            )];
             let runner = match published {
                 Some(bytes) => SequenceRunner::publishing(outputs, bytes),
                 None => SequenceRunner::new(outputs),

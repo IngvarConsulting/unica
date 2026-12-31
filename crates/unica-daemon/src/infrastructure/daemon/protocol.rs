@@ -16,7 +16,6 @@ use unica_execution::invocation_store::ToolIdentity;
 // problem: неизвестно
 // on-reach: Отказ проверки запроса «canonical invocation response budget must be within 0..=7000 ms».
 // decision: закреплено правилом
-// decision-date: 2026-10-21
 // decision-source: arch/rules/runtime/invocation-handoff.md
 pub(crate) const MAX_TASK_WAIT_MS: u64 = 7_000;
 
@@ -30,6 +29,8 @@ pub(crate) struct InvocationRequest {
     workspace_hint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace_origin: Option<unica_bootstrap::WorkspaceOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) response_budget_bytes: Option<usize>,
     response_budget_ms: u64,
 }
 
@@ -61,6 +62,7 @@ impl InvocationRequest {
             arguments,
             workspace_hint: workspace_hint.into(),
             workspace_origin: None,
+            response_budget_bytes: None,
             response_budget_ms,
         };
         request.validate()?;
@@ -111,6 +113,19 @@ impl InvocationRequest {
 
     pub(crate) fn workspace_origin(&self) -> Option<&unica_bootstrap::WorkspaceOrigin> {
         self.workspace_origin.as_ref()
+    }
+
+    /// The same request of `tool` with other `arguments`: the same workspace,
+    /// its origin and the response budget.
+    pub(crate) fn with_call(&self, tool: ToolIdentity, arguments: Map<String, Value>) -> Self {
+        Self {
+            tool,
+            arguments,
+            workspace_hint: self.workspace_hint.clone(),
+            workspace_origin: self.workspace_origin.clone(),
+            response_budget_bytes: self.response_budget_bytes,
+            response_budget_ms: self.response_budget_ms,
+        }
     }
 
     pub(crate) fn workspace_hint(&self) -> &str {

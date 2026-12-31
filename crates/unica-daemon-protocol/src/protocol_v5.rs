@@ -58,7 +58,6 @@ pub const MAX_V5_ENDPOINT_RECORD_BYTES: usize = 16 * 1024;
 // problem: Число соединений не ограничено, поэтому неаутентифицированный пир может заставить демон держать не больше этого объёма.
 // on-reach: кадр отвергается ответом invalid_request, соединение закрывается
 // decision: закреплено правилом
-// decision-date: 2026-10-18
 // decision-source: arch/rules/runtime/daemon-request-framing.md
 pub const MAX_V5_HANDSHAKE_LINE_BYTES: usize = 16 * 1024;
 /// Bound of one authenticated request frame, `\n` included.
@@ -83,7 +82,6 @@ pub const MAX_V5_HANDSHAKE_LINE_BYTES: usize = 16 * 1024;
 // problem: Демон держит кадр, разобранные аргументы и их канонический хеш одновременно; предел делает этот расход конечным, а прежние 16 КиБ резали обычный apply.
 // on-reach: frontend отказывает до отправки: provider_limit_exceeded, исход fixCall, предел и фактический размер; демон отвергает больший кадр
 // decision: закреплено правилом
-// decision-date: 2026-10-18
 // decision-source: arch/rules/runtime/daemon-request-framing.md
 pub const MAX_V5_REQUEST_LINE_BYTES: usize = 64 * 1024 * 1024;
 // resource-limit: daemon.v5-response-line-bytes
@@ -98,7 +96,6 @@ pub const MAX_V5_REQUEST_LINE_BYTES: usize = 64 * 1024 * 1024;
 // on-reach: кадр отвергается ошибкой «v5 daemon response frame exceeds the byte limit»
 // issue: #1119
 // decision: закреплено правилом INV.WIRE.DAEMON-RESPONSE-SIZE
-// decision-date: 2026-09-22
 // decision-source: arch/rules/runtime/daemon-response-size.md
 // review: #1119 PR9
 pub const MAX_V5_RESPONSE_LINE_BYTES: usize =
@@ -114,7 +111,6 @@ pub const MAX_V5_RESPONSE_LINE_BYTES: usize =
 // problem: неизвестно
 // on-reach: запрос отвергается: «v5 invocation response budget exceeds 7000 ms» или «v5 task wait exceeds 7000 ms»
 // decision: закреплено правилом
-// decision-date: 2026-09-22
 // decision-source: arch/rules/runtime/daemon-protocol.md
 const MAX_V5_WAIT_MS: u64 = 7_000;
 
@@ -167,13 +163,17 @@ impl V5EndpointRecord {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_for_core(&CoreIdentity::production_v5())
+    }
+
+    fn validate_for_core(&self, expected: &CoreIdentity) -> Result<(), String> {
         if self.schema_version != V5_ENDPOINT_SCHEMA_VERSION {
             return Err("unsupported v5 daemon endpoint schema".to_string());
         }
         if self.protocol_version != DAEMON_PROTOCOL_VERSION {
             return Err("unsupported v5 daemon endpoint protocol".to_string());
         }
-        if self.core_identity != CoreIdentity::production_v5() {
+        if &self.core_identity != expected {
             return Err("v5 endpoint has a non-v5 core identity".to_string());
         }
         if self.pid == 0 || self.port == 0 || self.host != Ipv4Addr::LOCALHOST.to_string() {
@@ -206,13 +206,26 @@ impl V5EndpointRecord {
 }
 
 pub fn parse_v5_endpoint_record(bytes: &[u8]) -> Result<V5EndpointRecord, String> {
+    let record = decode_endpoint_record(bytes)?;
+    record.validate()?;
+    Ok(record)
+}
+
+/// Archive admission can recognize an abandoned endpoint of the known origin.
+/// This never returns credentials or opens a connection to the old daemon.
+pub(crate) fn validate_retained_v5_endpoint(
+    bytes: &[u8],
+    origin: &CoreIdentity,
+) -> Result<(), String> {
+    decode_endpoint_record(bytes)?.validate_for_core(origin)
+}
+
+fn decode_endpoint_record(bytes: &[u8]) -> Result<V5EndpointRecord, String> {
     if bytes.len() > MAX_V5_ENDPOINT_RECORD_BYTES {
         return Err("v5 daemon endpoint record exceeds the byte limit".to_string());
     }
-    let record: V5EndpointRecord = serde_json::from_slice(bytes)
-        .map_err(|_| "v5 daemon endpoint record is not strict JSON".to_string())?;
-    record.validate()?;
-    Ok(record)
+    serde_json::from_slice(bytes)
+        .map_err(|_| "v5 daemon endpoint record is not strict JSON".to_string())
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -307,9 +320,39 @@ pub struct V5InvocationRequest {
     /// the caller and is not part of the request identity.
     workspace_origin: unica_bootstrap::WorkspaceOrigin,
     response_budget_ms: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_bytes"
+    )]
+    response_budget_bytes: Option<usize>,
+}
+
+fn present_bytes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
+    usize::deserialize(d).map(Some)
 }
 
 impl V5InvocationRequest {
+    fn is_change_control(&self) -> bool {
+        self.tool == V5ToolIdentity::View
+            && self
+                .arguments
+                .get("at")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.ends_with(".ChangeControl"))
+    }
+    /// This affects delivery only. It is not a public tool argument.
+    pub fn with_control_budget(mut self, budget: unica_bootstrap::ResponseBudget) -> Self {
+        if self.is_change_control() {
+            self.response_budget_bytes = Some(budget.bytes());
+        }
+        self
+    }
+
+    pub fn response_budget_bytes(&self) -> Option<usize> {
+        self.response_budget_bytes
+    }
+
     pub fn new(
         invocation_id: InvocationId,
         reserved_task_id: TaskId,
@@ -326,6 +369,7 @@ impl V5InvocationRequest {
             workspace_hint: workspace.directory,
             workspace_origin: workspace.origin,
             response_budget_ms,
+            response_budget_bytes: None,
         };
         request.validate()?;
         Ok(request)
@@ -360,6 +404,11 @@ impl V5InvocationRequest {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if self.response_budget_bytes.is_some_and(|n| {
+            !self.is_change_control() || !(1024..=unica_bootstrap::MAX_RESPONSE_BUDGET).contains(&n)
+        }) {
+            return Err("invalid ChangeControl response size".into());
+        }
         if self.response_budget_ms > MAX_V5_WAIT_MS {
             return Err("v5 invocation response budget exceeds 7000 ms".to_string());
         }
@@ -459,6 +508,15 @@ pub enum V5ClientRequest {
     LspOpen {
         #[serde(rename = "workspaceFolders")]
         workspace_folders: Vec<V5LspWorkspaceFolder>,
+        /// The editor declared `workspace.diagnostics.refreshSupport`.
+        #[serde(
+            rename = "diagnosticsRefresh",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        diagnostics_refresh: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locale: Option<lsp::V5LspLocale>,
     },
     LspNotify {
         session: V5LspSessionId,
@@ -545,7 +603,9 @@ impl V5ClientRequest {
             Self::WaitTask { wait_ms, .. } if *wait_ms > MAX_V5_WAIT_MS => {
                 Err("v5 task wait exceeds 7000 ms".to_string())
             }
-            Self::LspOpen { workspace_folders } => lsp::validate_open(workspace_folders),
+            Self::LspOpen {
+                workspace_folders, ..
+            } => lsp::validate_open(workspace_folders),
             Self::LspNotify {
                 session,
                 notification,
@@ -620,9 +680,14 @@ impl fmt::Debug for V5ClientRequest {
             }
             Self::CancelInvocation { .. } => formatter.write_str("V5CancelInvocation"),
             Self::FenceInvocationReceipt { .. } => formatter.write_str("V5FenceInvocationReceipt"),
-            Self::LspOpen { workspace_folders } => formatter
+            Self::LspOpen {
+                workspace_folders,
+                diagnostics_refresh,
+                ..
+            } => formatter
                 .debug_struct("V5LspOpen")
                 .field("workspace_folders", &workspace_folders.len())
+                .field("diagnostics_refresh", diagnostics_refresh)
                 .finish(),
             Self::LspNotify { notification, .. } => formatter
                 .debug_struct("V5LspNotify")
@@ -1248,6 +1313,7 @@ pub mod task_frame_fixtures {
 
     pub fn completed_task_response(task_id: TaskId) -> serde_json::Value {
         let snapshot = V5DaemonTaskSnapshot::Completed {
+            choice_request: None,
             task_id,
             invocation_id: InvocationId::new(),
             receipt_key_digest: "07".repeat(32).parse().unwrap(),
@@ -1649,6 +1715,10 @@ mod medium_tests {
             (
                 V5ClientRequestKind::LspOpen,
                 "{\"kind\":\"lsp_open\",\"workspaceFolders\":[{\"uri\":\"file:///work\",\"name\":\"work\"}]}".into(),
+            ),
+            (
+                V5ClientRequestKind::LspOpen,
+                "{\"kind\":\"lsp_open\",\"workspaceFolders\":[],\"diagnosticsRefresh\":true}".into(),
             ),
             (
                 V5ClientRequestKind::LspNotify,
@@ -2096,7 +2166,7 @@ mod medium_tests {
                 "{{\"kind\":\"lsp_call\",\"session\":\"{LSP_SESSION}\",\"request\":1,\"budgetMs\":7001,\"call\":{{\"method\":\"textDocument/hover\",\"uri\":\"file:///a\",\"position\":{{\"line\":0,\"character\":0}}}}}}"
             ),
             format!(
-                "{{\"kind\":\"lsp_call\",\"session\":\"{LSP_SESSION}\",\"request\":1,\"budgetMs\":1,\"call\":{{\"method\":\"textDocument/signatureHelp\",\"uri\":\"file:///a\",\"position\":{{\"line\":0,\"character\":0}}}}}}"
+                "{{\"kind\":\"lsp_call\",\"session\":\"{LSP_SESSION}\",\"request\":1,\"budgetMs\":1,\"call\":{{\"method\":\"textDocument/typeDefinition\",\"uri\":\"file:///a\",\"position\":{{\"line\":0,\"character\":0}}}}}}"
             ),
             format!(
                 "{{\"kind\":\"lsp_call\",\"session\":\"{LSP_SESSION}\",\"request\":-1,\"budgetMs\":1,\"call\":{{\"method\":\"textDocument/hover\",\"uri\":\"file:///a\",\"position\":{{\"line\":0,\"character\":0}}}}}}"
@@ -2199,3 +2269,31 @@ mod medium_tests {
 #[cfg(test)]
 #[path = "../tests/pure/receipt_wire.rs"]
 mod receipt_wire_tests;
+
+#[cfg(test)]
+mod change_control_protocol_tests {
+    use super::*;
+    /// rule: CTR.WIRE.DAEMON-INVOCATION-PROTOCOL
+    #[test]
+    fn change_control_response_bytes_are_closed_and_bounded() {
+        let make = |address: &str, bytes: Value| {
+            let frame = serde_json::json!({"kind":"submit_invocation","invocation":{
+                "invocationId": InvocationId::new(),"reservedTaskId":TaskId::new(),
+                "workspaceHint":"sample","workspaceOrigin":{"channel":"launchCwd"},
+                "tool":"unica.view","arguments":{"at":address},"responseBudgetMs":7000,
+                "responseBudgetBytes":bytes
+            }});
+            decode_v5_client_request(&serde_json::to_vec(&frame).unwrap())
+        };
+        let address = "demo:CommonModule.Calc.ChangeControl";
+        assert!(make(address, 16384.into()).is_ok());
+        for value in [
+            Value::Null,
+            0.into(),
+            (unica_bootstrap::MAX_RESPONSE_BUDGET + 1).into(),
+        ] {
+            assert!(make(address, value).is_err());
+        }
+        assert!(make("demo:CommonModule.Calc.Relations", 16384.into()).is_err());
+    }
+}

@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use unica_code_intelligence::coordinator::CodeIntelligenceDeadlines;
 use unica_code_intelligence::coordinator::CodeSearchExecution;
-use unica_code_intelligence::deadlines::CodeIntelligenceDeadlines;
 use unica_code_intelligence::model::CodeIntelligenceContext;
 use unica_code_intelligence::model::CodeIntelligenceProvider;
 use unica_code_intelligence::model::CodeIntelligenceRegistry;
@@ -17,6 +17,9 @@ use unica_code_intelligence::model::ProviderSearchSection;
 use unica_code_intelligence::model::SearchOrdering;
 use unica_code_intelligence::model::SearchRanking;
 use unica_code_intelligence::model::SearchRequest;
+use unica_diagnostics::bsl_check::{
+    bsl_check_verdict, has_complete_check_evidence, BslCheckVerdict,
+};
 use unica_navigation::result_store::SearchCursorBinding;
 use unica_source_contract::workspace::ResolvedSourceRoot;
 use unica_source_contract::workspace::WorkspaceContext;
@@ -455,11 +458,11 @@ fn bsl_check_never_calls_a_truncated_analyzer_result_complete() {
         truncated: Some(true),
         items: Vec::new(),
     };
-    assert!(!super::bsl_result_proves_full_verdict(&result));
+    assert!(!has_complete_check_evidence(&result));
     result.truncated = Some(false);
     result.items_total = Some(0);
     result.items_returned = Some(0);
-    assert!(super::bsl_result_proves_full_verdict(&result));
+    assert!(has_complete_check_evidence(&result));
 }
 
 /// `check` модуля под базовой линией: доказанный фильтр — полный
@@ -518,8 +521,8 @@ fn bsl_check_passes_under_a_proven_baseline_and_names_a_broken_one() {
     };
 
     let filtered = result(true, None);
-    assert!(super::bsl_result_proves_full_verdict(&filtered));
-    assert!(super::bsl_findings_passed(&filtered.items));
+    assert!(has_complete_check_evidence(&filtered));
+    assert_eq!(bsl_check_verdict(&filtered, &[]), BslCheckVerdict::Passed);
     assert_eq!(
         super::bsl_suppression_facts(&filtered),
         vec![serde_json::json!({
@@ -533,7 +536,7 @@ fn bsl_check_passes_under_a_proven_baseline_and_names_a_broken_one() {
         .push(DiagnosticSuppression::Authors {
             count: std::num::NonZeroUsize::new(3).unwrap(),
         });
-    assert!(super::bsl_result_proves_full_verdict(&combined));
+    assert!(has_complete_check_evidence(&combined));
     assert_eq!(
         super::bsl_suppression_facts(&combined),
         vec![
@@ -555,7 +558,7 @@ fn bsl_check_passes_under_a_proven_baseline_and_names_a_broken_one() {
                 message:"CLI author filtering is configured; this analyzer does not report which findings it hid".to_string(),retryable:false,
             },
         });
-    assert!(!super::bsl_result_proves_full_verdict(&combined));
+    assert!(!has_complete_check_evidence(&combined));
     assert_eq!(super::bsl_incomplete_message(&combined),
             "BSL analysis did not complete, so the module is unproven: CLI author filtering is configured; this analyzer does not report which findings it hid");
 
@@ -566,7 +569,7 @@ fn bsl_check_passes_under_a_proven_baseline_and_names_a_broken_one() {
             detail: Some("baseline schema 7 is newer".to_string()),
         }),
     );
-    assert!(!super::bsl_result_proves_full_verdict(&broken));
+    assert!(!has_complete_check_evidence(&broken));
     assert_eq!(
         super::bsl_incomplete_message(&broken),
         "BSL analysis did not complete, so the module is unproven: \
@@ -640,7 +643,7 @@ fn bsl_check_preserves_only_canonical_jsonl_failure_recovery() {
         MISSING_START_MESSAGE.to_string(),
     ] {
         let failed = result("diagnostics_invalid", safe.clone());
-        assert!(!super::bsl_result_proves_full_verdict(&failed));
+        assert!(!has_complete_check_evidence(&failed));
         assert_eq!(
             super::bsl_incomplete_message(&failed),
             format!("{}: {safe}", super::BSL_INCOMPLETE_MESSAGE)
@@ -760,7 +763,7 @@ fn bsl_check_names_why_the_engine_gave_no_result_and_how_to_recover() {
         ),
     ] {
         let result = failed(code);
-        assert!(!super::bsl_result_proves_full_verdict(&result));
+        assert!(!has_complete_check_evidence(&result));
         let message = super::bsl_incomplete_message(&result);
         assert!(
             message.starts_with(&format!(
@@ -826,10 +829,34 @@ fn bsl_check_sees_an_error_after_two_hundred_warnings() {
         message: "finding".to_string(),
         tags: Vec::new(),
     };
-    let mut items = vec![finding(DiagnosticSeverity::Warning); 200];
-    assert!(super::bsl_findings_passed(&items));
-    items.push(finding(DiagnosticSeverity::Error));
-    assert!(!super::bsl_findings_passed(&items));
+
+    use unica_diagnostics::model::{
+        DiagnosticAction, DiagnosticResult, DiagnosticResultState, DiagnosticSelection,
+    };
+    let mut result = DiagnosticResult {
+        ok: true,
+        action: DiagnosticAction::Analyze,
+        selection: DiagnosticSelection {
+            source_set: "main".into(),
+            metadata_path: None,
+            target_kind: Some(TargetKind::Module),
+            providers: vec!["bsl-language-server"],
+            filter: None,
+            limit: None,
+        },
+        state: DiagnosticResultState::Completed,
+        complete: true,
+        providers: vec![],
+        items_total: Some(200),
+        items_returned: Some(200),
+        truncated: Some(false),
+        items: vec![finding(DiagnosticSeverity::Warning); 200],
+    };
+    assert_eq!(bsl_check_verdict(&result, &[]), BslCheckVerdict::Passed);
+    result.items.push(finding(DiagnosticSeverity::Error));
+    result.items_total = Some(201);
+    result.items_returned = Some(201);
+    assert_eq!(bsl_check_verdict(&result, &[]), BslCheckVerdict::Failed);
 }
 
 struct SectionSearchProvider {
@@ -1076,6 +1103,122 @@ fn single_path(workspace: &std::path::Path, path: &str) -> serde_json::Value {
     );
     assert!(result.ok, "{path}: {result:?}");
     result.data.unwrap()
+}
+
+/// rule: INV.SOURCE.SOURCE-PATH-RESOLUTION
+/// rule: CTR.SOURCE.QUALIFIED-LOGICAL-ADDRESS
+/// rule: INV.WIRE.RESOLVE-PATH-BATCH
+#[test]
+fn resolve_scheduled_job_schedule_uses_its_local_resource_and_registered_owner() {
+    use unica_execution::invocation_store::ToolIdentity;
+
+    const AT: &str = "main:ScheduledJob.KeyProbe.Schedule";
+    const RELATIVE: &str = "ScheduledJobs/KeyProbe/Ext/Schedule.xml";
+    const ORPHAN: &str = "ScheduledJobs/Orphan/Ext/Schedule.xml";
+    struct ScheduleFixture {
+        format: &'static str,
+        configuration: &'static [u8],
+        descriptor: &'static [u8],
+        schedule: &'static [u8],
+    }
+
+    let fixtures = [
+        ScheduleFixture {
+            format: "2.20",
+            configuration: include_bytes!("../../../../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/Configuration.xml"),
+            descriptor: include_bytes!("../../../../../../tests/fixtures/formats/platform_xml/2.20/all_kinds/src/ScheduledJobs/KeyProbe.xml"),
+            schedule: include_bytes!("../../../../../../tests/fixtures/acceptance/native-scheduled-job-schedule/2.20/Schedule.xml"),
+        },
+        ScheduleFixture {
+            format: "2.21",
+            configuration: include_bytes!("../../../../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/Configuration.xml"),
+            descriptor: include_bytes!("../../../../../../tests/fixtures/formats/platform_xml/2.21/all_kinds/src/ScheduledJobs/KeyProbe.xml"),
+            schedule: include_bytes!("../../../../../../tests/fixtures/acceptance/native-scheduled-job-schedule/2.21/Schedule.xml"),
+        },
+        ScheduleFixture {
+            format: "2.22",
+            configuration: include_bytes!("../../../../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/Configuration.xml"),
+            descriptor: include_bytes!("../../../../../../tests/fixtures/formats/platform_xml/2.22/all_kinds/src/ScheduledJobs/KeyProbe.xml"),
+            schedule: include_bytes!("../../../../../../tests/fixtures/acceptance/native-scheduled-job-schedule/2.22/Schedule.xml"),
+        },
+    ];
+    for ScheduleFixture {
+        format,
+        configuration,
+        descriptor,
+        schedule,
+    } in fixtures
+    {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let src = root.join("src");
+        std::fs::create_dir_all(src.join("ScheduledJobs/KeyProbe/Ext")).unwrap();
+        std::fs::write(
+            root.join("v8project.yaml"),
+            "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("Configuration.xml"), configuration).unwrap();
+        std::fs::write(src.join("ScheduledJobs/KeyProbe.xml"), descriptor).unwrap();
+        let refuse = |args| {
+            let result = invoke_exact_read(&root, ToolIdentity::Resolve, args);
+            assert!(!result.ok, "{format}: {result:?}");
+            assert_eq!(
+                result.diagnostics[0]["code"], "not_found",
+                "{format}: {result:?}"
+            );
+            result
+        };
+
+        let absent = invoke_exact_read(&root, ToolIdentity::View, json!({"at": AT}));
+        assert!(absent.ok, "{format}: {absent:?}");
+        assert_eq!(absent.data.unwrap()["props"], json!({"state": "absent"}));
+        refuse(json!({"at": AT}));
+        refuse(json!({"path": RELATIVE}));
+
+        std::fs::write(src.join(RELATIVE), schedule).unwrap();
+        let forward = invoke_exact_read(&root, ToolIdentity::Resolve, json!({"at": AT}));
+        assert!(forward.ok, "{format}: {forward:?}");
+        let forward = forward.data.unwrap();
+        assert_eq!(forward["at"], AT);
+        assert_eq!(forward["kind"], "Schedule");
+        assert_eq!(forward["path"], RELATIVE);
+        assert_eq!(forward["lines"], json!({"state": "notLineBased"}));
+        let prefixed = format!("src/{RELATIVE}");
+        let absolute = src.join(RELATIVE).to_str().unwrap().to_owned();
+        for path in [RELATIVE, prefixed.as_str(), absolute.as_str()] {
+            assert_eq!(single_path(&root, path), forward, "{format}: {path}");
+        }
+
+        let descriptor = std::fs::read_to_string(src.join("ScheduledJobs/KeyProbe.xml"))
+            .unwrap()
+            .replace("<Name>KeyProbe</Name>", "<Name>Orphan</Name>")
+            .replace(
+                "57b7516d-510c-5e3b-8ec9-35a5a00038b1",
+                "57b7516d-510c-5e3b-8ec9-35a5a0003800",
+            );
+        std::fs::write(src.join("ScheduledJobs/Orphan.xml"), descriptor).unwrap();
+        std::fs::create_dir_all(src.join("ScheduledJobs/Orphan/Ext")).unwrap();
+        std::fs::write(src.join(ORPHAN), schedule).unwrap();
+        let unregistered = refuse(json!({"path": ORPHAN}));
+        assert!(
+            unregistered.diagnostics[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("not registered"),
+            "{format}: {unregistered:?}"
+        );
+
+        let items = resolve_paths_items(&root, &[RELATIVE, ORPHAN, &prefixed, &absolute]);
+        for index in [0, 2, 3] {
+            assert_eq!(
+                items[index],
+                json!({"at": AT, "kind": "Schedule"}),
+                "{format}: {items:?}"
+            );
+        }
+        assert_eq!(items[1]["code"], "not_found", "{format}: {items:?}");
+    }
 }
 
 /// rule: INV.WIRE.RESOLVE-PATH-BATCH
@@ -1515,6 +1658,106 @@ fn resolve_metadata_point_matches_the_full_layout_directory() {
     );
 }
 
+/// rule: INV.SOURCE.SOURCE-PATH-RESOLUTION
+#[test]
+fn resolve_nested_subsystems_proves_only_the_requested_registration_chain() {
+    use unica_execution::invocation_store::ToolIdentity;
+
+    let workspace = resolve_exact_workspace();
+    let source = std::fs::canonicalize(workspace.path().join("src")).unwrap();
+    let configuration = source.join("Configuration.xml");
+    let registered = std::fs::read_to_string(&configuration).unwrap().replace(
+        "</ChildObjects>",
+        "<Subsystem>Level1</Subsystem></ChildObjects>",
+    );
+    std::fs::write(configuration, registered).unwrap();
+
+    let mut at = "main:".to_string();
+    let mut directory = std::path::PathBuf::new();
+    let mut relative = std::path::PathBuf::new();
+    let depth = 12;
+    for level in 1..=depth {
+        let name = format!("Level{level}");
+        let next = if level == depth {
+            String::new()
+        } else {
+            format!("<Subsystem>Level{}</Subsystem>", level + 1)
+        };
+        let descriptor = format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Subsystem uuid="f3317000-0000-4000-8000-0000000000{level:02}"><Properties><Name>{name}</Name><IncludeHelpInContents>false</IncludeHelpInContents><IncludeInCommandInterface>true</IncludeInCommandInterface><UseOneCommand>false</UseOneCommand><Content/></Properties><ChildObjects>{next}</ChildObjects></Subsystem></MetaDataObject>"#
+        );
+        directory.push("Subsystems");
+        std::fs::create_dir_all(source.join(&directory)).unwrap();
+        relative = directory.join(format!("{name}.xml"));
+        std::fs::write(source.join(&relative), descriptor).unwrap();
+        directory.push(&name);
+        if level > 1 {
+            at.push('.');
+        }
+        at.push_str(&format!("Subsystem.{name}"));
+    }
+
+    // A point lookup must not inspect a sibling or the optional command interface.
+    std::fs::write(source.join("Subsystems/Damaged.xml"), "<broken").unwrap();
+    let attachment = source.join(directory).join("Ext/CommandInterface.xml");
+    std::fs::create_dir_all(attachment.parent().unwrap()).unwrap();
+    std::fs::write(attachment, "<broken").unwrap();
+
+    let absolute = source.join(&relative);
+    let relative = relative.to_str().unwrap().replace('\\', "/");
+    let expected = json!({
+        "at": at, "kind": "Subsystem", "path": relative,
+        "lines": {"state": "notLineBased"}
+    });
+    for arguments in [
+        json!({"at": at}),
+        json!({"path": format!("src/{relative}")}),
+        json!({"path": absolute}),
+    ] {
+        let result = invoke_exact_read(workspace.path(), ToolIdentity::Resolve, arguments);
+        assert!(result.ok, "{result:?}");
+        assert_eq!(result.data.unwrap(), expected);
+    }
+
+    let collection = absolute.parent().unwrap();
+    let alternate = collection.with_file_name("subsystems");
+    let temporary = collection.with_file_name("subsystems-case-probe");
+    std::fs::rename(collection, &temporary).unwrap();
+    std::fs::rename(&temporary, &alternate).unwrap();
+    let plain_path = alternate.join(absolute.file_name().unwrap());
+    let alternate_path = plain_path.with_extension("XML");
+    let temporary_path = plain_path.with_extension("case-probe");
+    std::fs::rename(&plain_path, &temporary_path).unwrap();
+    std::fs::rename(&temporary_path, &alternate_path).unwrap();
+    let case_insensitive = absolute.is_file();
+    for arguments in [json!({"at": at}), json!({"path": alternate_path})] {
+        let result = invoke_exact_read(workspace.path(), ToolIdentity::Resolve, arguments);
+        assert_eq!(result.ok, case_insensitive, "{result:?}");
+        if case_insensitive {
+            assert_eq!(result.data.unwrap(), expected);
+        }
+    }
+    std::fs::rename(&alternate_path, &temporary_path).unwrap();
+    std::fs::rename(&temporary_path, &plain_path).unwrap();
+    std::fs::rename(&alternate, &temporary).unwrap();
+    std::fs::rename(&temporary, collection).unwrap();
+
+    let original = std::fs::read_to_string(&absolute).unwrap();
+    std::fs::write(
+        &absolute,
+        original.replace(&format!("<Name>Level{depth}</Name>"), "<Name>Wrong</Name>"),
+    )
+    .unwrap();
+    for arguments in [json!({"at": at}), json!({"path": absolute})] {
+        let result = invoke_exact_read(workspace.path(), ToolIdentity::Resolve, arguments);
+        assert!(!result.ok, "{result:?}");
+        assert!(result.diagnostics[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("instead of"));
+    }
+}
+
 /// rule: INV.WIRE.RESOLVED-SOURCE-LOCATION
 #[test]
 fn resolve_exact_tree_children_use_their_containing_xml() {
@@ -1542,7 +1785,7 @@ fn resolve_exact_tree_children_use_their_containing_xml() {
             "Catalogs/Items/Forms/Main/Ext/Form.xml",
         ),
         (
-            "Catalog.Items.Form.Main.Item.Group.Item.Inside",
+            "Catalog.Items.Form.Main.Item.Inside",
             "Item",
             "Catalogs/Items/Forms/Main/Ext/Form.xml",
         ),
@@ -1573,7 +1816,7 @@ fn resolve_exact_tree_children_use_their_containing_xml() {
         "Catalog.Items.Attribute.Missing",
         "Catalog.Items.TabularSection.Missing.Attribute.Amount",
         "Catalog.Items.Form.Main.Item.Missing",
-        "Catalog.Items.Form.Main.Item.Missing.Item.Value",
+        "Catalog.Items.Form.Main.Item.Value.Item.Inside",
         "Catalog.Items.Form.Main.Attribute.Missing",
         "CommonForm.Main.Item.Missing",
         "Catalog.Missing.Attribute.Value",
@@ -3615,14 +3858,15 @@ fn literal_search_reads_submodules_and_embedded_repositories() {
             );
             git(workspace.path(), &["add", "src/Aaa"]);
         }
-        let corpus = unica_adapter_lexical::lines::CandidateCorpus {
+        let corpus = unica_code_intelligence::candidate_lines::CandidateCorpus {
             subtree: None,
             excluded: Vec::new(),
             excluded_name_prefixes: Vec::new(),
         };
+        // Both roots lie inside the outer work tree, so the engine refuses a
+        // root exactly when it holds a work tree of its own.
         let foreign = |root: &std::path::Path| {
-            unica_adapter_lexical::lines::holds_foreign_work_tree(
-                unica_process::runner::system_process_runner(),
+            !crate::infrastructure::analysis_composition::candidate_lines().reads(
                 root,
                 &corpus,
                 1 << 16,

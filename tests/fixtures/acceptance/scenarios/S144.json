@@ -1,6 +1,6 @@
 {
   "area": "Формы",
-  "task": "Посмотреть формы объекта перед доработкой (в фикстуре их нет — пустой состав)",
+  "task": "Проверить, что у справочника «Валюты» доступны форма элемента и форма списка",
   "wire": [
     {
       "tool": "unica.view",
@@ -9,6 +9,23 @@
       },
       "expect": [
         "ok"
+      ],
+      "assertions": [
+        {"pointer": "/data/branches", "contains": {"at": "main:Catalog.Валюты.Form", "count": 2}}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "main:Catalog.Валюты.Form"},
+      "expect": ["ok"],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "sameItems": [
+            {"at": "main:Catalog.Валюты.Form.ФормаЭлемента", "kind": "Form", "title": "ФормаЭлемента"},
+            {"at": "main:Catalog.Валюты.Form.ФормаСписка", "kind": "Form", "title": "ФормаСписка"}
+          ]
+        }
       ]
     }
   ],

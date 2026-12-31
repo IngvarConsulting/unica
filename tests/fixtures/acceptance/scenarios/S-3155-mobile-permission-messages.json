@@ -1,0 +1,375 @@
+{
+  "id": "S-3155-mobile-permission-messages",
+  "issue": 3155,
+  "area": "Свойства конфигурации",
+  "workspace": "tests/fixtures/acceptance/workspace-configuration-purpose",
+  "task": "Прочитать сообщения двух мобильных разрешений. Изменить два перевода Camera по токену, убрать только английский и проверить повтор через тот же контракт. Сообщение Location и флаги сохраняются.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties/mobileApplicationPermissionMessages",
+          "eq": [
+            {
+              "permission": "Location",
+              "description": "ru = 'Геопозиция'; en = 'Location'"
+            },
+            {
+              "permission": "Camera",
+              "description": "ru = 'Камера'; en = 'Camera'"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "original": {
+          "kind": "sha256",
+          "file": "src/Configuration.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/mobileApplicationPermissionMessages/type",
+          "eq": "array"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/mobileApplicationPermissionMessages/items/additionalProperties",
+          "eq": false
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/mobileApplicationPermissionMessages/items/properties/permission/enum",
+          "contains": "Camera"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/mobileApplicationPermissionMessages/items/properties/description/type",
+          "eq": "string"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "mobileApplicationPermissionMessages": [
+                  {
+                    "permission": "Camera",
+                    "description": "ru = 'Камера'; en = 'Camera'"
+                  },
+                  {
+                    "permission": "Camera",
+                    "description": "ru = 'Фото'; en = 'Take a photo'"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: permission is listed twice",
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.original"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "mobileApplicationPermissionMessages": [
+                  {
+                    "permission": "Camera",
+                    "description": "ru = 'Фото'; en = 'Take a photo'"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "update": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.original"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.update"
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties/mobileApplicationPermissionMessages",
+          "eq": [
+            {
+              "permission": "Location",
+              "description": "ru = 'Геопозиция'; en = 'Location'"
+            },
+            {
+              "permission": "Camera",
+              "description": "ru = 'Фото'; en = 'Take a photo'"
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "twoLanguages": {
+          "kind": "sha256",
+          "file": "src/Configuration.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "mobileApplicationPermissionMessages": [
+                  {
+                    "permission": "Camera",
+                    "description": "ru = 'Фото'"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "clearEnglish": {
+          "pointer": "/data/executionToken"
+        }
+      },
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.twoLanguages"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.clearEnglish"
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties/mobileApplicationPermissionMessages",
+          "eq": [
+            {
+              "permission": "Location",
+              "description": "ru = 'Геопозиция'; en = 'Location'"
+            },
+            {
+              "permission": "Camera",
+              "description": "ru = 'Фото'"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/props/properties/usedMobileApplicationFunctionalities",
+          "eq": [
+            {
+              "functionality": "Location",
+              "use": false
+            },
+            {
+              "functionality": "Biometrics",
+              "use": true
+            }
+          ]
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}permissionMessage/{*}description/{*}item/{*}lang",
+          "eq": [
+            "ru",
+            "en",
+            "ru"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Configuration.xml",
+          "select": ".//{*}permissionMessage/{*}description/{*}item/{*}content",
+          "eq": [
+            "Геопозиция",
+            "Location",
+            "Фото"
+          ]
+        }
+      ],
+      "captures": {
+        "oneLanguage": {
+          "kind": "sha256",
+          "file": "src/Configuration.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "mobileApplicationPermissionMessages": [
+                  {
+                    "permission": "Camera",
+                    "description": "ru = 'Фото'"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "awaitTask": true,
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 0
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.oneLanguage"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration.Props.mobileApplicationPermissionMessages"
+      },
+      "expect": [
+        "refused"
+      ],
+      "refusal": "bad_value: invalid logical address; expected <sourceSet>:<Kind>[.<Name>...]: Configuration is the single un-named configuration-root address"
+    }
+  ]
+}

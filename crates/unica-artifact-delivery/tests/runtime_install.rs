@@ -1710,7 +1710,9 @@ fn zip_with_fake_end_record() -> Vec<u8> {
         writer.start_file(path, options).expect("zip entry");
         writer.write_all(contents).expect("zip contents");
     }
-    writer.set_raw_comment(fake.into());
+    writer
+        .set_raw_comment(fake.into())
+        .expect("set ZIP fixture comment");
     let archive = writer.finish().expect("finish zip").into_inner();
     rename_zip_entry(archive, "v8-runner-x/READMF.md", "v8-runner-x/README.md")
 }

@@ -1,0 +1,222 @@
+{
+  "id": "S-3386-approval-objects-create",
+  "issue": 3386,
+  "area": "Создание и удаление объектов",
+  "task": "Создать в основной конфигурации регистр бухгалтерии с числовым ресурсом, задачу, бизнес-процесс, подписку на событие и HTTP-сервис. Опубликовать пакет и прочитать каждый объект по его новому имени.",
+  "workspace": "tests/fixtures/acceptance/workspace-all-kinds",
+  "formats": [
+    "2.20",
+    "2.21",
+    "2.22"
+  ],
+  "wire": [
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "AccountingRegister",
+                "name": "ПроводкиСогласования"
+              }
+            }
+          },
+          {
+            "op": "resource.add",
+            "args": {
+              "at": "main:AccountingRegister.ПроводкиСогласования",
+              "items": [
+                {
+                  "name": "Сумма",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "number",
+                        "digits": 15,
+                        "fraction": 2,
+                        "sign": "any"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "Task",
+                "name": "ЗаданиеНаСогласование"
+              }
+            }
+          },
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "BusinessProcess",
+                "name": "СогласованиеЗаявки"
+              }
+            }
+          },
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "EventSubscription",
+                "name": "ПередЗаписьюЗаявки"
+              }
+            }
+          },
+          {
+            "op": "object.create",
+            "args": {
+              "values": {
+                "kind": "HTTPService",
+                "name": "СервисЗаявок"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "captures": {
+        "token": {
+          "pointer": "/data/executionToken"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.token"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:AccountingRegister.ПроводкиСогласования"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:AccountingRegister.ПроводкиСогласования"
+        },
+        {
+          "pointer": "/data/props/kind",
+          "eq": "AccountingRegister"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/AccountingRegisters/ПроводкиСогласования.xml",
+          "select": ".//{*}AccountingRegister/{*}ChildObjects/{*}Resource/{*}Properties/{*}Name",
+          "eq": [
+            "Сумма"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Task.ЗаданиеНаСогласование"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Task.ЗаданиеНаСогласование"
+        },
+        {
+          "pointer": "/data/props/kind",
+          "eq": "Task"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:BusinessProcess.СогласованиеЗаявки"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:BusinessProcess.СогласованиеЗаявки"
+        },
+        {
+          "pointer": "/data/props/kind",
+          "eq": "BusinessProcess"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:EventSubscription.ПередЗаписьюЗаявки"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:EventSubscription.ПередЗаписьюЗаявки"
+        },
+        {
+          "pointer": "/data/props/kind",
+          "eq": "EventSubscription"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:HTTPService.СервисЗаявок"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:HTTPService.СервисЗаявок"
+        },
+        {
+          "pointer": "/data/props/kind",
+          "eq": "HTTPService"
+        }
+      ]
+    }
+  ]
+}

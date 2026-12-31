@@ -1,18 +1,27 @@
 //! Canonical metadata descriptor/resource planning over an issued proposal and read observations.
+mod catalog_rename;
+mod document_copy;
+mod external_templates;
 mod predefined_code_type_plan;
+mod unreferenced;
 pub use predefined_code_type_plan::PredefinedCodeTypePlan;
 
 use crate::decode::*;
+use crate::dialect::root_version;
 use crate::edit::apply_typed_operations_to_image_with_seed;
-use crate::layout::metadata_layout;
+use crate::layout::creatable_layout;
 use crate::template_catalog::MetadataTemplateSource;
 use serde_json::{json, Map, Value};
 use sha2::Digest;
 use std::path::{Path, PathBuf};
 use unica_address::address::NodeKind;
 use unica_address::source_target::MetadataAddress;
+use unica_metadata::descriptor_operations::DescriptorProperty;
 use unica_metadata::property_input::DescriptorPropertyValue;
-use unica_metadata::{MetaCollection, MetaDiagnosticCode, MetaEditOperation, MetadataKind};
+use unica_metadata::{
+    MetaCollection, MetaDiagnosticCode, MetaEditOperation, MetadataKind, MetadataType,
+    MetadataTypeVariant,
+};
 use unica_source_contract::discovery::ProjectDiscoveryRead;
 use unica_source_contract::events::{DomainEvent, DomainEventKind};
 use unica_source_contract::portable_path::PortablePathExt;
@@ -34,16 +43,77 @@ type CreationSourceConsumer<'a, G> =
 
 pub trait MetadataPlanningRead {
     type Guard;
+    fn fresh_uuid(&self) -> String;
+    fn check_copy_xml_profile(
+        &self,
+        relative: &Path,
+        bytes: &[u8],
+        at: &str,
+    ) -> Result<(), ApplyPlanError>;
     fn with_creation_source(
         &self,
         op_index: usize,
         consume: CreationSourceConsumer<'_, Self::Guard>,
     ) -> Result<(), ApplyPlanError>;
     fn ordinary_read(&self) -> &dyn ProjectDiscoveryRead;
+    fn check_rename_support(
+        &self,
+        staged: &mut ApplyProposal<'_>,
+        at: &unica_address::address::QualifiedAddress,
+        include_owned_nodes: bool,
+    ) -> Result<Option<Value>, ApplyPlanError>;
     fn removal_observations(&self) -> crate::remove::RemoveObservationHooks {
         crate::remove::RemoveObservationHooks::NONE
     }
+    fn removal_candidates(&self) -> Option<&[PathBuf]> {
+        None
+    }
+    fn report_removal_scan(&self, _done: usize, _total: usize) {}
+    fn external_write_descriptor(
+        &self,
+        _staged: &mut ApplyProposal<'_>,
+        _target: &MetadataAddress,
+        at: &str,
+    ) -> Result<PathBuf, ApplyPlanError> {
+        Err(ApplyPlanError::new(
+            ApplyPlanErrorKind::ProviderUnavailable,
+            "external metadata descriptor has no write owner",
+        )
+        .at_path(at))
+    }
 }
+/// The `LanguageCode` of every language the staged configuration registers.
+fn staged_language_codes(
+    staged: &mut ApplyProposal<'_>,
+    owner_relative: &Path,
+    op_index: usize,
+) -> Result<Vec<String>, ApplyPlanError> {
+    let at_path = format!("ops[{op_index}].args.values.kind");
+    let owner = staged
+        .read(owner_relative)
+        .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
+        .unwrap_or_default();
+    let mut codes = Vec::new();
+    for language in crate::template_catalog::registered_names(&owner, "Language") {
+        let relative = Path::new("Languages").join(format!("{language}.xml"));
+        let Some(bytes) = staged
+            .read(&relative)
+            .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
+        else {
+            continue;
+        };
+        let code = crate::language_code::read_code(&bytes).map_err(|message| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidSource,
+                format!("language `{language}` has no readable LanguageCode: {message}"),
+            )
+            .at_path(at_path.clone())
+        })?;
+        codes.push(code);
+    }
+    Ok(codes)
+}
+
 /// Local composition belongs to the final descriptor, after every operation
 /// family has contributed its image. A borrowed descriptor contains only the
 /// extension's contribution and cannot establish the parent's composition.
@@ -272,7 +342,7 @@ fn final_object_inherits_composition(kind: MetadataKind, bytes: &[u8]) -> bool {
 
 pub fn plan_metadata_batch<R: MetadataPlanningRead>(
     reader: &R,
-    template_seed: TemplateSeedEmitter,
+    template_seed: crate::child_resources::TemplateSeedEmitters,
     staged: &mut ApplyProposal<'_>,
     authority: &dyn ApplySourceAuthority,
     operations: &[IndexedPlanOperation<MetadataPlanOperation>],
@@ -325,7 +395,12 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                 )?;
                 continue;
             }
-            MetadataPlanKind::Create { kind, name } => {
+            MetadataPlanKind::Create {
+                kind,
+                name,
+                metadata_type,
+                creation_namespace,
+            } => {
                 stage_object_create(
                     reader,
                     staged,
@@ -334,9 +409,23 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                     authority.source_root(),
                     *kind,
                     name,
+                    metadata_type.as_ref(),
+                    creation_namespace.as_deref(),
                     op_index,
                     &mut provisional,
                 )?;
+                continue;
+            }
+            MetadataPlanKind::ObjectCopy { kind, from, name } => {
+                provisional.push(document_copy::stage(
+                    reader, staged, authority, *kind, from, name, op_index,
+                )?);
+                continue;
+            }
+            MetadataPlanKind::CatalogRename { old_name, new_name } => {
+                provisional.extend(catalog_rename::stage(
+                    reader, staged, authority, old_name, new_name, op_index,
+                )?);
                 continue;
             }
             MetadataPlanKind::Remove {
@@ -356,11 +445,25 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                 )?;
                 continue;
             }
+            MetadataPlanKind::ExternalDataSourceAdd { at, items } => {
+                provisional.extend(crate::external_data_source_plan::add_items(
+                    staged, at, items, op_index,
+                )?);
+                continue;
+            }
+            MetadataPlanKind::ExternalDataSourceProperties { at, changes } => {
+                if let Some(effect) =
+                    crate::external_data_source_plan::set(staged, at, changes, op_index)?
+                {
+                    provisional.push(effect);
+                }
+                continue;
+            }
             MetadataPlanKind::TemplateAdd { owner, items } => {
                 stage_template_add(
+                    TemplateSource { reader, authority },
                     template_seed,
                     staged,
-                    authority,
                     owner,
                     items,
                     op_index,
@@ -374,8 +477,8 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                 values,
             } => {
                 stage_template_set(
+                    TemplateSource { reader, authority },
                     staged,
-                    authority,
                     owner,
                     name,
                     values,
@@ -385,7 +488,14 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                 continue;
             }
             MetadataPlanKind::TemplateRemove { owner, name } => {
-                stage_template_remove(staged, authority, owner, name, op_index, &mut provisional)?;
+                stage_template_remove(
+                    TemplateSource { reader, authority },
+                    staged,
+                    owner,
+                    name,
+                    op_index,
+                    &mut provisional,
+                )?;
                 continue;
             }
             MetadataPlanKind::DescriptorProperties {
@@ -395,7 +505,7 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
             } => {
                 stage_descriptor_properties(
                     staged,
-                    authority.source_kind(),
+                    authority,
                     name,
                     relative,
                     changes,
@@ -420,11 +530,14 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                 continue;
             }
         };
-        let relative =
+        let path = format!("ops[{op_index}].args.at");
+        let relative = if authority.source_kind().is_external() {
+            reader.external_write_descriptor(staged, target, &path)?
+        } else {
             metadata_descriptor_relative(target, authority.source_kind()).map_err(|message| {
-                ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message)
-                    .at_path(format!("ops[{op_index}].args.at"))
-            })?;
+                ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(&path)
+            })?
+        };
         let preimage = staged
             .read(&relative)
             .map_err(|error| ApplyPlanError::staging(error, format!("ops[{op_index}].args.at")))?
@@ -449,6 +562,26 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
             )
             .at_path(format!("ops[{op_index}].args.at"))
         })?;
+        if let MetaEditOperation::Add { collection, .. } = edit {
+            if authority.source_kind() == SourceSetKind::Extension
+                && unica_source_designer::extension_mode::descriptor_is_borrowed(&preimage)
+            {
+                use unica_source_contract::compatibility::ExtensionOperation;
+                let operation = match collection {
+                    MetaCollection::Attributes => ExtensionOperation::AddAttributeToBorrowed,
+                    MetaCollection::TabularSections => {
+                        ExtensionOperation::AddTabularSectionToBorrowed
+                    }
+                    _ => ExtensionOperation::AddChildToBorrowed,
+                };
+                unica_source_designer::extension_mode::admit_extension_operation(
+                    staged,
+                    authority.source_kind(),
+                    operation,
+                    &format!("ops[{op_index}]"),
+                )?;
+            }
+        }
         crate::edit_type::guard(
             staged,
             authority.source_kind(),
@@ -779,16 +912,89 @@ pub fn stage_object_create<R: MetadataPlanningRead>(
     source_kind: SourceSetKind,
     source_set_name: &str,
     root: &std::path::Path,
-    kind: MetadataKind,
+    kind: unica_metadata::CreatableKind,
     name: &str,
+    metadata_type: Option<&MetadataType>,
+    creation_namespace: Option<&str>,
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
 ) -> Result<(), ApplyPlanError> {
+    let own = match kind.typed() {
+        Some(MetadataKind::Catalog) => {
+            Some(unica_source_contract::compatibility::ExtensionOperation::AddOwnCatalog)
+        }
+        Some(MetadataKind::InformationRegister) => Some(
+            unica_source_contract::compatibility::ExtensionOperation::AddOwnInformationRegister,
+        ),
+        _ => None,
+    };
+    if let Some(operation) = own {
+        unica_source_designer::extension_mode::admit_extension_operation(
+            staged,
+            source_kind,
+            operation,
+            &format!("ops[{op_index}]"),
+        )?;
+    }
+    if source_kind == SourceSetKind::Extension && !kind.created_in_extension() {
+        return Err(ApplyPlanError::new(
+            ApplyPlanErrorKind::BadValue,
+            format!(
+                "an extension borrows `{}` from the main configuration instead of creating it",
+                kind.as_str()
+            ),
+        )
+        .at_path(format!("ops[{op_index}].args.values.kind")));
+    }
     reader.with_creation_source(op_index, &mut |source| {
-        // The new descriptor's synonym is written in the source set's default
-        // language, read from the staged image like every other edit (#909).
-        let language =
-            unica_source_designer::language::staged_text_language(staged, source_kind, op_index)?;
+        let descriptor_relative =
+            PathBuf::from(creatable_layout(kind).directory).join(format!("{name}.xml"));
+        unica_source_designer::registration::require_new_metadata_descriptor(
+            staged,
+            &descriptor_relative,
+            kind.as_str(),
+            name,
+            &format!("ops[{op_index}].args.values.name"),
+        )?;
+        if let Some(metadata_type) = metadata_type {
+            prove_creation_type_references(
+                staged,
+                source_kind,
+                source_set_name,
+                source.format_version,
+                metadata_type,
+                op_index,
+            )?;
+        }
+        let language = unica_source_designer::language::staged_object_creation_language(
+            staged,
+            source_kind,
+            op_index,
+        )?;
+        // A new language skips the codes of the staged image, which holds
+        // the languages an earlier operation of this batch created.
+        let language_codes = match kind
+            .template()
+            .and_then(|template| template.numbered_language_code)
+        {
+            Some(_) => Some(staged_language_codes(
+                staged,
+                &staged_relative(root, source.owner_path, op_index)?,
+                op_index,
+            )?),
+            None => None,
+        };
+        let script_variant = kind
+            .template()
+            .and_then(|template| template.module)
+            .map(|_| {
+                unica_source_designer::language::staged_script_variant(
+                    staged,
+                    source_kind,
+                    &format!("ops[{op_index}].args.values.kind"),
+                )
+            })
+            .transpose()?;
         let post_image = crate::template_catalog::minimal_object(
             source,
             kind,
@@ -796,24 +1002,16 @@ pub fn stage_object_create<R: MetadataPlanningRead>(
             crate::template_catalog::MetadataTemplateOperationOverrides {
                 source: false,
                 handler: false,
+                language_codes,
+                script_variant,
+                creation_type: metadata_type.cloned(),
+                creation_namespace: creation_namespace.map(str::to_owned),
             },
             source_set_name,
             &language,
         )
         .map_err(|failure| meta_failure_to_plan_error(failure, op_index))?;
         let owner_relative = staged_relative(root, source.owner_path, op_index)?;
-        let descriptor_relative =
-            PathBuf::from(metadata_layout(kind).directory).join(format!("{name}.xml"));
-        let existing = staged.read(&descriptor_relative).map_err(|error| {
-            ApplyPlanError::staging(error, format!("ops[{op_index}].args.values.name"))
-        })?;
-        if existing.is_some() {
-            return Err(ApplyPlanError::new(
-                ApplyPlanErrorKind::InvalidState,
-                format!("metadata object `{}.{name}` already exists", kind.as_str()),
-            )
-            .at_path(format!("ops[{op_index}].args.values.name")));
-        }
         let mut touched = Vec::new();
         for file in &post_image.files {
             let relative = file.relative_path.clone();
@@ -894,6 +1092,33 @@ pub fn stage_object_create<R: MetadataPlanningRead>(
                 }
             }
         }
+        if kind.as_str() == "CommonForm" {
+            touched.extend(stage_common_form_files(
+                staged,
+                &post_image.metadata_path,
+                source_kind,
+                source.format_version,
+                op_index,
+            )?);
+        }
+        if let Some(namespace) = creation_namespace {
+            let at = format!("ops[{op_index}].args.values.name");
+            let package = unica_source_designer::layout::attached_resource_relative(
+                &post_image.metadata_path,
+                "Package.bin",
+                source_kind,
+            )
+            .map_err(|error| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(at.clone())
+            })?;
+            staged
+                .create(
+                    &package,
+                    crate::template_catalog::empty_xdto_package(namespace),
+                )
+                .map_err(|error| ApplyPlanError::staging(error, at))?;
+            touched.push(package);
+        }
         // 8.3.27 lists a registrar's records in the order of the registers'
         // UUIDs; the new record moves to its place once every file of the new
         // register is staged and its UUID can be read.
@@ -970,6 +1195,41 @@ pub fn stage_object_create<R: MetadataPlanningRead>(
     })
 }
 
+fn stage_common_form_files(
+    staged: &mut ApplyProposal<'_>,
+    target: &MetadataAddress,
+    source_kind: SourceSetKind,
+    format_version: &str,
+    op_index: usize,
+) -> Result<[PathBuf; 2], ApplyPlanError> {
+    use unica_source_designer::layout::{attached_resource_relative, empty_managed_form_xml};
+    use unica_source_designer::module_layout::{form_module_target, platform_xml_module_relative};
+    use unica_xml_format::text::utf8_bom_bytes;
+
+    let at = format!("ops[{op_index}].args.values.name");
+    let script_variant =
+        unica_source_designer::language::staged_script_variant(staged, source_kind, &at)?;
+    let layout_error = |message| {
+        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at.clone())
+    };
+    let body = attached_resource_relative(target, "Form.xml", source_kind).map_err(layout_error)?;
+    let module = form_module_target(target)
+        .and_then(|address| platform_xml_module_relative(&address))
+        .map_err(layout_error)?;
+    for (path, content) in [
+        (
+            &body,
+            empty_managed_form_xml(format_version, script_variant),
+        ),
+        (&module, String::new()),
+    ] {
+        staged
+            .create(path, utf8_bom_bytes(&content))
+            .map_err(|error| ApplyPlanError::staging(error, at.clone()))?;
+    }
+    Ok([body, module])
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stage_object_remove<R: MetadataPlanningRead>(
     reader: &R,
@@ -982,10 +1242,10 @@ fn stage_object_remove<R: MetadataPlanningRead>(
     provisional: &mut Vec<ProvisionalApplyEffect>,
 ) -> Result<(), ApplyPlanError> {
     use crate::remove::{
-        meta_remove_composition, meta_remove_composition_image, meta_remove_references,
-        meta_remove_referrer, meta_remove_search_patterns, meta_remove_should_skip_file,
-        plan_meta_remove_subsystem_replacements, remove_composition_entries, MetaRemoveReference,
-        MetaRemoveSearch,
+        meta_remove_composition, meta_remove_composition_image, meta_remove_is_form,
+        meta_remove_references, meta_remove_referrer, meta_remove_searches,
+        meta_remove_should_skip_file, plan_meta_remove_subsystem_replacements,
+        remove_composition_entries, remove_form_command_group_entries, MetaRemoveReference,
     };
     let at_path = format!("ops[{op_index}].args.at");
     unica_source_designer::registration::require_untouched_staged_state(
@@ -1006,92 +1266,260 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             )
             .at_path(at_path.clone())
         })?;
+    let qualified = format!("{kind}.{name}");
+    let descriptor_owner = || {
+        let invalid = |message| {
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at_path)
+        };
+        let owner = unica_source_designer::owner::prove_already_read_metadata_owner(
+            &descriptor_relative,
+            &descriptor_preimage,
+        )
+        .map_err(|error| invalid(error.message))?;
+        if owner.artifact_kind() != kind || owner.artifact_name() != Some(name) {
+            return Err(invalid(format!(
+                "the descriptor does not identify {qualified}"
+            )));
+        }
+        Ok(owner)
+    };
+    let strict = NodeKind::parse(kind)
+        .is_ok_and(unica_metadata::applicability::requires_unreferenced_removal);
+    if kind == "WSReference" || strict {
+        descriptor_owner()?;
+    }
     let descriptor_absolute = root.join(&descriptor_relative);
-    let object_dir = root.join(layout.directory).join(name);
-    let files = staged
-        .enumerate_tree(Path::new(""))
-        .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
-    let code_patterns = meta_remove_search_patterns(kind, name, layout.directory);
-    // The bare `X.` of a common module is a call in code; in XML it would
-    // match a synonym such as «X.Печать» rather than the module.
-    let bare = format!("{name}.");
-    let mut metadata_patterns = code_patterns
-        .iter()
-        .filter(|pattern| **pattern != bare)
-        .cloned()
-        .collect::<Vec<_>>();
-    metadata_patterns.push(format!("{}.{name}", kind));
-    // A query names a table by the kind in either language: `Catalog.X`,
-    // `Справочник.X`.
-    let spellings =
-        unica_address::source_target::metadata_address_kind_spellings(kind).unwrap_or_default();
-    let mut query_patterns = metadata_patterns.clone();
-    query_patterns.extend(
-        spellings
-            .iter()
-            .map(|spelling| format!("{spelling}.{name}")),
-    );
-    // Module code names the object the same way and also by the Russian
-    // names of its derived types: `СправочникСсылка.X`,
-    // `РегистрСведенийНаборЗаписей.X`.
-    let mut code_patterns = code_patterns;
-    code_patterns.extend(query_patterns.iter().cloned());
-    if kind == "CommonTemplate" {
-        // Code takes a common template by its name in a string; in XML the
-        // same text is not a reference.
-        code_patterns.push(format!("ПолучитьОбщийМакет(\"{name}\")"));
-        code_patterns.push(format!("GetCommonTemplate(\"{name}\")"));
+    let object_relative = Path::new(layout.directory).join(name);
+    let object_dir = root.join(&object_relative);
+    let candidates = reader.removal_candidates();
+    let files = match candidates {
+        Some(_) if !strict => staged
+            .enumerate_tree_with_root_absence(&object_relative)
+            .map(|(files, _)| files),
+        _ => staged.enumerate_tree(Path::new("")),
     }
-    for derived in crate::remove::meta_remove_derived_type_names(kind) {
-        code_patterns.extend(
-            crate::remove::meta_remove_ru_derived_type_names(
-                kind,
-                &derived,
-                spellings.get(1..).unwrap_or_default(),
-            )
-            .into_iter()
-            .map(|spelling| format!("{spelling}.{name}")),
-        );
+    .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
+    let (mut metadata_search, code_search) =
+        meta_remove_searches(kind, name, layout.directory, &descriptor_preimage).map_err(
+            |message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(&at_path)
+            },
+        )?;
+    if NodeKind::parse(kind).is_ok_and(unica_metadata::applicability::tracks_removal_reference_ids)
+    {
+        metadata_search.owned_references =
+            crate::remove::OwnedRemovalReferences::read(kind, name, &descriptor_preimage, |form| {
+                let path = PathBuf::from(layout.directory)
+                    .join(name)
+                    .join("Forms")
+                    .join(format!("{form}.xml"));
+                staged
+                    .read(&path)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| {
+                        format!("the descriptor for {qualified}.Form.{form} was not found")
+                    })
+            })
+            .map_err(|error| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(&at_path)
+            })?;
     }
-    code_patterns.sort();
-    code_patterns.dedup();
-    let metadata_search = MetaRemoveSearch::new(name, &metadata_patterns, &query_patterns);
-    let code_search = MetaRemoveSearch::new(name, &code_patterns, &query_patterns);
     let source_set = authority.source_set_name();
     let removed = format!("{source_set}:{}", target.as_str());
-    let qualified = format!("{}.{name}", kind);
     let mut metadata_references = Vec::new();
+    let mut removed_uuid = None;
+    if let Ok(node_kind) = NodeKind::parse(kind) {
+        use unica_metadata::descriptor_operations::{
+            DescriptorPropertyKind, CONFIGURATION_REFERENCES, CONFIGURATION_REFERENCE_LISTS,
+        };
+        // The dedicated checks also recognize UUID references.
+        let dedicated_slots = crate::configuration_references::removal_slots(node_kind);
+        let properties = CONFIGURATION_REFERENCE_LISTS
+            .iter()
+            .chain(CONFIGURATION_REFERENCES)
+            .copied()
+            .filter(|property| {
+                property.reference_kinds().contains(&node_kind)
+                    && !dedicated_slots.contains(&property.names()[0])
+            })
+            .collect::<Vec<_>>();
+        let check_slots = !dedicated_slots.is_empty();
+        if check_slots || !properties.is_empty() || !metadata_search.owned_references.is_empty() {
+            let root = staged
+                .read(Path::new("Configuration.xml"))
+                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
+            if let Some(bytes) = root {
+                let (_, document) =
+                    unica_xml_format::read::parse_metadata_image(&bytes).map_err(|message| {
+                        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                            .at_path(&at_path)
+                    })?;
+                let configuration = crate::configuration_reference_lists::properties(&document)
+                    .map_err(|message| {
+                        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                            .at_path(&at_path)
+                    })?;
+                if configuration
+                    .parent_element()
+                    .is_some_and(|node| metadata_search.owned_references.duplicate_owner(node))
+                {
+                    return Err(ApplyPlanError::new(
+                        ApplyPlanErrorKind::InvalidSource,
+                        format!("a metadata UUID of {qualified} is also declared by Configuration"),
+                    )
+                    .at_path(&at_path));
+                }
+                if check_slots {
+                    let invalid = |message| {
+                        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                            .at_path(&at_path)
+                    };
+                    let owner = descriptor_owner()?;
+                    let uuid = owner
+                        .artifact_uuid()
+                        .filter(|id| {
+                            unica_metadata::configuration::cf_validate_guid(id)
+                                && *id != "00000000-0000-0000-0000-000000000000"
+                        })
+                        .ok_or_else(|| {
+                            invalid(format!("{qualified} has no valid descriptor UUID"))
+                        })?;
+                    let slots = crate::configuration_references::blocking_removal_slots(
+                        configuration,
+                        node_kind,
+                        &qualified,
+                        uuid,
+                    )
+                    .map_err(invalid)?;
+                    removed_uuid = Some(uuid.to_owned());
+                    metadata_references.extend(
+                        slots
+                            .into_iter()
+                            .map(|slot| format!("`{source_set}:Configuration` → {slot}")),
+                    );
+                }
+                let folded = qualified.to_lowercase();
+                for (form, uuid) in metadata_search.owned_references.forms() {
+                    let slots = crate::configuration_references::blocking_removal_slots(
+                        configuration,
+                        NodeKind::CommonForm,
+                        form,
+                        &uuid.to_string(),
+                    )
+                    .map_err(|error| {
+                        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error)
+                            .at_path(&at_path)
+                    })?;
+                    metadata_references.extend(
+                        slots
+                            .into_iter()
+                            .map(|slot| format!("`{source_set}:Configuration` → {slot}")),
+                    );
+                }
+                let names_target = |reference: &String| reference.to_lowercase() == folded;
+                for property in properties {
+                    let referenced = if property.kind() == DescriptorPropertyKind::Reference {
+                        crate::configuration_references::read(configuration, property)
+                            .map_err(|error| {
+                                format!(
+                                    "{} is an invalid metadata reference: {error:?}",
+                                    property.names()[0]
+                                )
+                            })
+                            .map(|reference| reference.as_ref().is_some_and(names_target))
+                    } else {
+                        crate::configuration_reference_lists::read(configuration, property)
+                            .map(|refs| refs.iter().flatten().any(names_target))
+                    }
+                    .map_err(|message| {
+                        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                            .at_path(&at_path)
+                    })?;
+                    if referenced {
+                        metadata_references.push(format!(
+                            "`{source_set}:Configuration` → {}",
+                            property.names()[0]
+                        ));
+                    }
+                }
+            }
+        }
+    }
     let mut code_references = Vec::new();
     // Compositions that list the object — role rights, command interfaces,
     // exchange plan and functional option content — lose its entries with it.
     let mut cleaned = Vec::new();
     let mut cleaned_files = Vec::new();
-    for relative in &files {
-        let extension = relative
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or("");
-        let search = if extension.eq_ignore_ascii_case("xml") {
-            &metadata_search
-        } else if extension.eq_ignore_ascii_case("bsl") {
-            &code_search
-        } else {
-            continue;
-        };
-        let absolute = root.join(relative);
-        let skipped = meta_remove_should_skip_file(
-            &absolute,
-            root,
-            &descriptor_absolute,
-            &object_dir,
-            true,
-            true,
-        );
-        let composition =
-            meta_remove_composition(relative).filter(|_| !absolute.starts_with(&object_dir));
-        if skipped && composition.is_none() {
-            continue;
-        }
+    // The strict kinds reject every reference in the original snapshot.
+    // Only the other kinds may rewrite compositions or warn about code.
+    let cleanup_inputs = if strict {
+        metadata_references.extend(unreferenced::blocking_references(
+            reader,
+            staged,
+            source_set,
+            layout,
+            name,
+            &descriptor_preimage,
+            &files,
+            &at_path,
+        )?);
+        &[][..]
+    } else {
+        candidates.unwrap_or(&files)
+    };
+    let reference_inputs = cleanup_inputs
+        .iter()
+        .filter_map(|relative| {
+            let extension = relative
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("");
+            let search = if extension.eq_ignore_ascii_case("xml") {
+                &metadata_search
+            } else if extension.eq_ignore_ascii_case("bsl") {
+                &code_search
+            } else {
+                return None;
+            };
+            let absolute = root.join(relative);
+            let skipped = meta_remove_should_skip_file(
+                &absolute,
+                root,
+                &descriptor_absolute,
+                &object_dir,
+                true,
+                true,
+            );
+            // A form's command interface places commands into command groups.
+            let form_groups = kind == "CommandGroup" && meta_remove_is_form(relative);
+            let subsystem_parents =
+                candidates.and_then(|_| crate::remove::subsystem_parent_descriptors(relative));
+            let composition = if subsystem_parents.is_some() {
+                Some((crate::remove::SUBSYSTEM_CONTENT, "Content"))
+            } else {
+                meta_remove_composition(relative)
+            }
+            .filter(|_| !form_groups && !absolute.starts_with(&object_dir));
+            (!skipped || composition.is_some() || form_groups).then_some((
+                relative,
+                search,
+                skipped,
+                composition,
+                form_groups,
+                subsystem_parents,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let total = reference_inputs.len();
+    if total > 0 {
+        reader.report_removal_scan(0, total);
+    }
+    // Keep work observations bounded on large configurations. The final
+    // count records completion of the scan, before any other planning work.
+    let report_interval = total.div_ceil(100).max(1);
+    for (index, (relative, search, skipped, composition, form_groups, subsystem_parents)) in
+        reference_inputs.into_iter().enumerate()
+    {
         let bytes = staged
             // #1119: every XML and BSL file of the reference scan is read
             // whole; a large module must not refuse the removal.
@@ -1110,11 +1538,49 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             )
         })?;
         let mut text = text.trim_start_matches('\u{feff}').to_string();
-        if let Some((rules, property)) = composition {
-            let (updated, removed_entries) = remove_composition_entries(&text, rules, &qualified)
+        let mut reachable = true;
+        for parent in subsystem_parents.into_iter().flatten() {
+            if staged
+                .read(&parent)
+                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
+                .is_none()
+            {
+                reachable = false;
+                break;
+            }
+        }
+        if let Some((rules, property)) = composition.filter(|_| reachable) {
+            if kind == "SessionParameter" && property == "Rights" {
+                let (role, _) = meta_remove_referrer(relative);
+                let referenced = crate::remove::role_restrictions_use_session_parameter(
+                    &text, name,
+                )
                 .map_err(|error| {
-                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error)
-                    .at_path(at_path.clone())
+                    ApplyPlanError::new(
+                        ApplyPlanErrorKind::InvalidSource,
+                        format!(
+                            "cannot inspect access restrictions in `{source_set}:{role}`: {error}"
+                        ),
+                    )
+                    .at_path(&at_path)
+                })?;
+                if referenced {
+                    metadata_references.push(format!("`{source_set}:{role}` → {property}"));
+                }
+            }
+            let result = match (property, kind, removed_uuid.as_deref()) {
+                ("HomePageWorkArea", "CommonForm" | "Role", Some(uuid)) => {
+                    crate::remove::remove_home_page_assignments(&text, &qualified, Some(uuid))
+                }
+                _ => remove_composition_entries(
+                    &text,
+                    rules,
+                    &qualified,
+                    &metadata_search.owned_references,
+                ),
+            };
+            let (updated, removed_entries) = result.map_err(|error| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(&at_path)
             })?;
             if removed_entries > 0 {
                 let (referrer, _) = meta_remove_referrer(relative);
@@ -1127,19 +1593,111 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                 text = updated;
             }
         }
-        if skipped {
-            continue;
-        }
-        for reference in meta_remove_references(source_set, relative, &text, search) {
-            match reference {
-                MetaRemoveReference::Metadata { at, property } => {
-                    metadata_references.push(format!("`{at}` → {property}"));
-                }
-                MetaRemoveReference::Code { at, line } => code_references.push((at, line)),
+        if form_groups {
+            let (updated, removed_entries) = remove_form_command_group_entries(&text, &qualified)
+                .map_err(|error| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error)
+                    .at_path(at_path.clone())
+            })?;
+            if removed_entries > 0 {
+                let (referrer, _) = meta_remove_referrer(relative);
+                cleaned.push((format!("{source_set}:{referrer}"), "CommandInterface"));
+                cleaned_files.push((
+                    relative.clone(),
+                    bytes.clone(),
+                    meta_remove_composition_image(&bytes, updated.clone()),
+                ));
+                text = updated;
             }
+        }
+        if !skipped {
+            let references = if relative
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("bsl"))
+            {
+                crate::remove::reference_query::module_references(
+                    source_set,
+                    relative,
+                    &text,
+                    search,
+                    (kind == "FunctionalOption").then_some(name),
+                )
+            } else {
+                meta_remove_references(source_set, relative, &text, search)
+            };
+            for reference in references {
+                match reference {
+                    MetaRemoveReference::Metadata { at, property } => {
+                        metadata_references.push(format!("`{at}` → {property}"));
+                    }
+                    MetaRemoveReference::Code { at, line } => code_references.push((at, line)),
+                }
+            }
+        }
+        let done = index + 1;
+        if done == total || done.is_multiple_of(report_interval) {
+            reader.report_removal_scan(done, total);
+        }
+    }
+    let subsystems_dir = root.join("Subsystems");
+    if !strict
+        && candidates.is_none()
+        && unica_source_designer::read::path_is_dir(reader.ordinary_read(), &subsystems_dir)
+    {
+        let mut replacements = Vec::new();
+        let mut reads = Vec::new();
+        plan_meta_remove_subsystem_replacements(
+            reader.ordinary_read(),
+            reader.removal_observations(),
+            &subsystems_dir,
+            target.as_str(),
+            &metadata_search.owned_references,
+            &mut replacements,
+            &mut reads,
+        )
+        .map_err(|error| {
+            ApplyPlanError::new(ApplyPlanErrorKind::ProviderUnavailable, error)
+                .at_path(at_path.clone())
+        })?;
+        for read in reads {
+            let relative = staged_relative(root, &read.path, op_index)?;
+            let observed = staged
+                .read(&relative)
+                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
+            if observed.as_deref() != Some(read.raw.as_slice()) {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidState,
+                    "subsystem input changed while planning",
+                ));
+            }
+        }
+        for replacement in replacements {
+            let relative = staged_relative(root, &replacement.path, op_index)?;
+            let (referrer, _) = meta_remove_referrer(&relative);
+            cleaned.push((format!("{source_set}:{referrer}"), "Content"));
+            cleaned_files.push((relative, replacement.original, replacement.replacement));
         }
     }
     if !metadata_references.is_empty() {
+        let diagnostics = std::iter::once(serde_json::json!({
+            "code": "blocking_references",
+            "references": metadata_references,
+        }))
+        .chain(cleaned.iter().map(|(at, property)| {
+            serde_json::json!({
+                "code": "composition_cleanup_pending",
+                "at": at,
+                "property": property,
+            })
+        }))
+        .chain(code_references.iter().map(|(at, line)| {
+            serde_json::json!({
+                "code": "code_reference",
+                "at": at,
+                "line": line,
+            })
+        }))
+        .collect();
         let mut shown = metadata_references
             .iter()
             .take(10)
@@ -1155,14 +1713,14 @@ fn stage_object_remove<R: MetadataPlanningRead>(
                 "`{removed}` is referenced by other metadata: {shown}; remove these references first"
             ),
         )
-        .at_path(at_path));
+        .at_path(at_path)
+        .with_diagnostics(diagnostics));
     }
     // References only in module code or query-language text do not block
     // the removal: the plan names them, and executing its token confirms it.
     let code_warning = (!code_references.is_empty()).then(|| {
         let places = code_references
             .iter()
-            .take(20)
             .map(|(at, line)| serde_json::json!({"at": at, "line": line}))
             .collect::<Vec<_>>();
         let mut shown = code_references
@@ -1202,44 +1760,6 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             .remove(relative, &preimage)
             .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
         touched.push(relative.clone());
-    }
-    let subsystems_dir = root.join("Subsystems");
-    if unica_source_designer::read::path_is_dir(reader.ordinary_read(), &subsystems_dir) {
-        let mut replacements = Vec::new();
-        let mut reads = Vec::new();
-        plan_meta_remove_subsystem_replacements(
-            reader.ordinary_read(),
-            reader.removal_observations(),
-            &subsystems_dir,
-            target.as_str(),
-            &mut replacements,
-            &mut reads,
-        )
-        .map_err(|error| {
-            ApplyPlanError::new(ApplyPlanErrorKind::ProviderUnavailable, error)
-                .at_path(at_path.clone())
-        })?;
-        for read in reads {
-            let relative = staged_relative(root, &read.path, op_index)?;
-            let observed = staged
-                .read(&relative)
-                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
-            if observed.as_deref() != Some(read.raw.as_slice()) {
-                return Err(ApplyPlanError::new(
-                    ApplyPlanErrorKind::InvalidState,
-                    "subsystem input changed while planning",
-                ));
-            }
-        }
-        for replacement in replacements {
-            let relative = staged_relative(root, &replacement.path, op_index)?;
-            let (referrer, _) = meta_remove_referrer(&relative);
-            cleaned.push((format!("{source_set}:{referrer}"), "Content"));
-            staged
-                .replace(&relative, &replacement.original, replacement.replacement)
-                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?;
-            touched.push(relative);
-        }
     }
     for (relative, original, replacement) in cleaned_files {
         staged
@@ -1315,10 +1835,15 @@ fn stage_object_remove<R: MetadataPlanningRead>(
             "count": cleaned.len(),
             "entries": cleaned
                 .iter()
-                .take(20)
                 .map(|(at, property)| serde_json::json!({"at": at, "property": property}))
                 .collect::<Vec<_>>(),
-            "message": format!("the removal also takes `{removed}` out of {shown}"),
+            "message": if kind == "CommandGroup" {
+                format!(
+                    "the removal also takes `{removed}` out of {shown}; the commands placed in it return to their default groups"
+                )
+            } else {
+                format!("the removal also takes `{removed}` out of {shown}")
+            },
         }));
     }
     provisional.push(effect);
@@ -1338,6 +1863,23 @@ pub fn set_ml_property(
 ) -> Option<String> {
     edit_descriptor_property(text, tag, |source, property| {
         unica_xml_format::localized::replace_language_value(source, property, indent, lang, value)
+    })
+}
+
+/// Writes a multilingual property of the descriptor's own `<Properties>` as
+/// exactly the given languages (#2163).
+fn set_localized_property(
+    text: &str,
+    tag: &str,
+    indent: &str,
+    items: &[unica_metadata::LocalizedItem],
+) -> Option<String> {
+    let values = items
+        .iter()
+        .map(|item| (item.language.clone(), item.content.clone()))
+        .collect::<Vec<_>>();
+    edit_descriptor_property(text, tag, |source, property| {
+        unica_xml_format::localized::replace_language_values(source, property, indent, &values)
     })
 }
 
@@ -1361,6 +1903,77 @@ fn set_plain_property(text: &str, tag: &str, value: &str) -> Option<String> {
             )
         }
     })
+}
+
+fn set_configuration_name(source: &str, value: &str) -> Result<String, String> {
+    use unica_source_designer::owner::{validate_source_set_owner, MD_CLASSES_NS};
+    use unica_xml_format::read::{child_element_in_namespace, child_elements_in_namespace};
+
+    let doc = roxmltree::Document::parse(source).map_err(|error| error.to_string())?;
+    let root = doc.root_element();
+    validate_source_set_owner(
+        root,
+        SourceSetKind::Configuration,
+        Path::new("Configuration.xml"),
+    )
+    .map_err(|error| error.message)?;
+    let artifact = child_element_in_namespace(root, "Configuration", MD_CLASSES_NS)
+        .expect("validated configuration owner");
+    let properties = child_elements_in_namespace(artifact, "Properties", MD_CLASSES_NS);
+    let [properties] = properties.as_slice() else {
+        return Err("the configuration root must have one Properties element".into());
+    };
+    let names = child_elements_in_namespace(*properties, "Name", MD_CLASSES_NS);
+    let [name] = names.as_slice() else {
+        return Err("the configuration root must have one Name property".into());
+    };
+    if name.children().any(|child| child.is_element()) {
+        return Err("the configuration Name must contain only text".into());
+    }
+    // Configuration view reports the first DOM text node. Use the same
+    // value for the no-op check, including when comments split the text.
+    if name.text().unwrap_or_default() == value {
+        return Ok(source.to_string());
+    }
+
+    let range = name.range();
+    let tag = source[range.start + 1..range.end]
+        .split(|ch: char| ch.is_whitespace() || ch == '>' || ch == '/')
+        .next()
+        .expect("parsed Name element");
+    let escaped = unica_xml_format::text::escape_xml_text(value).replace('\r', "&#13;");
+    let mut updated = source.to_string();
+    updated.replace_range(range, &format!("<{tag}>{escaped}</{tag}>"));
+    Ok(updated)
+}
+
+/// Rewrites the named parts of the composite property `tag` of the first
+/// `<Properties>`, each in its own spelling; a part the file lacks gives
+/// `None`. The values are closed platform names and need no escaping.
+fn set_property_parts(text: &str, tag: &str, parts: &[(&str, String)]) -> Option<String> {
+    let document = roxmltree::Document::parse(text).ok()?;
+    let property = document
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "Properties")?
+        .children()
+        .find(|node| node.is_element() && node.tag_name().name() == tag)?;
+    let mut edits = Vec::new();
+    for (part, value) in parts {
+        let node = property
+            .children()
+            .find(|node| node.is_element() && node.tag_name().name() == *part)?;
+        let open = &text[node.range().start + 1..];
+        let name = &open[..open
+            .find(|ch: char| ch.is_whitespace() || ch == '>' || ch == '/')
+            .unwrap_or(open.len())];
+        edits.push((node.range(), format!("<{name}>{value}</{name}>")));
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut updated = text.to_string();
+    for (range, replacement) in edits {
+        updated.replace_range(range, &replacement);
+    }
+    Some(updated)
 }
 
 /// Rewrites the property `tag` of the first `<Properties>` of the document,
@@ -1415,15 +2028,287 @@ fn replace_default_property_block(text: &str, tag: &str, replacement: &str) -> O
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stage_descriptor_properties(
+fn plan_configuration_references(
+    staged: &mut ApplyProposal<'_>,
+    root: &[u8],
+    source_set: &str,
+    property: unica_metadata::descriptor_operations::DescriptorProperty,
+    values: &[String],
+    path: &str,
+) -> Result<Vec<String>, ApplyPlanError> {
+    let invalid_source =
+        |message| ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(path);
+    let registered = unica_source_designer::owner::prove_already_read_source_set_owner(
+        Path::new("Configuration.xml"),
+        root,
+        SourceSetKind::Configuration,
+    )
+    .map_err(|error| invalid_source(error.message))?;
+    let mut references = Vec::with_capacity(values.len());
+    let mut seen = std::collections::HashSet::with_capacity(values.len());
+    for (index, raw) in values.iter().enumerate() {
+        let item_path = format!("{path}[{index}]");
+        let invalid = |message| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(&item_path)
+        };
+        let address = crate::configuration_reference_lists::target(property, raw, source_set)
+            .map_err(invalid)?;
+        let logical = address.logical_path();
+        if !seen.insert(logical.clone()) {
+            return Err(invalid(format!("`{address}` is listed twice")));
+        }
+        prove_configuration_reference_target(staged, &registered, &address, &item_path)?;
+        references.push(logical);
+    }
+    Ok(references)
+}
+
+fn prove_configuration_reference_target(
+    staged: &mut ApplyProposal<'_>,
+    registered: &unica_source_designer::owner::PlatformXmlSourceSetOwnerEvidence,
+    address: &unica_address::address::QualifiedAddress,
+    path: &str,
+) -> Result<(), ApplyPlanError> {
+    let owner = &address.segments()[0];
+    let kind = crate::configuration_references::xml_kind(owner.kind());
+    let name = owner.name().expect("a root reference names an object");
+    let invalid_source =
+        |message| ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(path);
+    if !registered.registers(kind, name) {
+        return Err(ApplyPlanError::new(
+            ApplyPlanErrorKind::NotFound,
+            format!("`{address}` is not registered in Configuration.xml"),
+        )
+        .at_path(path));
+    }
+    let relative = if owner.kind() == NodeKind::OrdinaryInterface {
+        Path::new(unica_source_designer::layout::ORDINARY_INTERFACE_DIRECTORY)
+            .join(format!("{name}.xml"))
+    } else {
+        let target = MetadataAddress::parse_logical(&address.logical_path()).map_err(|error| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, error.to_string()).at_path(path)
+        })?;
+        metadata_descriptor_relative(&target, SourceSetKind::Configuration)
+            .map_err(invalid_source)?
+    };
+    let bytes = staged
+        .read_guarded_bounded(&relative, usize::MAX)
+        .map_err(|error| ApplyPlanError::staging(error, path.to_string()))?
+        .ok_or_else(|| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::NotFound,
+                format!("descriptor for `{address}` was not found"),
+            )
+            .at_path(path)
+        })?;
+    if owner.kind() == NodeKind::OrdinaryInterface {
+        use unica_metadata::read_codec::MetadataReadCodec;
+        crate::read_codec::DesignerMetadataReadCodec
+            .ordinary_interface_synonym(&bytes, name)
+            .map_err(invalid_source)?;
+    } else {
+        let descriptor =
+            unica_source_designer::owner::prove_already_read_metadata_owner(&relative, &bytes)
+                .map_err(|error| invalid_source(error.message))?;
+        if descriptor.artifact_kind() != kind || descriptor.artifact_name() != Some(name) {
+            return Err(invalid_source(format!(
+                "descriptor does not identify `{address}`"
+            )));
+        }
+        if owner.kind() == NodeKind::Language {
+            let code = crate::language_code::read_code(&bytes).map_err(invalid_source)?;
+            if code.trim().is_empty() {
+                return Err(invalid_source(format!(
+                    "Language {name} has empty LanguageCode"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn plan_required_references(
+    staged: &mut ApplyProposal<'_>,
+    registered: &unica_source_designer::owner::PlatformXmlSourceSetOwnerEvidence,
+    configuration: roxmltree::Node<'_, '_>,
+    source_set: &str,
+    changes: &unica_metadata::property_input::RequiredReferenceChanges,
+    path: &str,
+) -> Result<Vec<String>, ApplyPlanError> {
+    let mut result = Vec::with_capacity(changes.references.len());
+    let mut seen = std::collections::HashSet::new();
+    for (index, raw) in changes.references.iter().enumerate() {
+        let item_path = format!("{path}[{index}]");
+        let invalid = |message| {
+            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(&item_path)
+        };
+        let address = crate::configuration_reference_lists::target(changes.field, raw, source_set)
+            .map_err(invalid)?;
+        let logical = address.logical_path();
+        if !seen.insert(logical.to_lowercase()) {
+            return Err(invalid(format!("`{address}` is listed twice")));
+        }
+        let owner = &address.segments()[0];
+        let kind = owner.kind().as_str();
+        let name = owner.name().expect("the reference names an object");
+        crate::configuration_reference_lists::require_registration(configuration, kind, name)
+            .map_err(invalid)?;
+        let target = MetadataAddress::parse_logical(&format!("{kind}.{name}"))
+            .map_err(|error| invalid(error.to_string()))?;
+        let (descriptor, bytes) = prove_registered_root_reference(
+            staged,
+            SourceSetKind::Configuration,
+            registered,
+            &target,
+            &logical,
+            &item_path,
+        )?;
+        if descriptor.version() != registered.version() {
+            return Err(invalid(format!(
+                "`{address}` has a different source format"
+            )));
+        }
+        crate::configuration_reference_lists::require_target(&bytes, &address).map_err(invalid)?;
+        result.push(logical);
+    }
+    Ok(result)
+}
+
+fn prove_creation_type_references(
     staged: &mut ApplyProposal<'_>,
     source_kind: SourceSetKind,
+    source_set: &str,
+    expected_format: &str,
+    metadata_type: &MetadataType,
+    op_index: usize,
+) -> Result<(), ApplyPlanError> {
+    let references = metadata_type
+        .variants
+        .iter()
+        .enumerate()
+        .filter_map(|(index, variant)| match variant {
+            MetadataTypeVariant::Reference { metadata_path }
+            | MetadataTypeVariant::DefinedType { metadata_path } => Some((index, metadata_path)),
+            _ => None,
+        });
+    let mut references = references.peekable();
+    let Some((index, _)) = references.peek() else {
+        return Ok(());
+    };
+    let first_ref = format!("ops[{op_index}].args.values.type.variants[{index}].metadataPath");
+    let root_path = Path::new("Configuration.xml");
+    let root = staged
+        .read(root_path)
+        .map_err(|error| ApplyPlanError::staging(error, &first_ref))?
+        .ok_or_else(|| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::NotFound,
+                "Configuration.xml was not found",
+            )
+            .at_path(&first_ref)
+        })?;
+    let registered = unica_source_designer::owner::prove_already_read_source_set_owner(
+        root_path,
+        &root,
+        source_kind,
+    )
+    .map_err(|error| {
+        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error.message).at_path(&first_ref)
+    })?;
+    for (index, target) in references {
+        let path = format!("ops[{op_index}].args.values.type.variants[{index}].metadataPath");
+        let (descriptor, _) = prove_registered_root_reference(
+            staged,
+            source_kind,
+            &registered,
+            target,
+            &format!("{source_set}:{target}"),
+            &path,
+        )?;
+        if descriptor.version() != Some(expected_format) {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidSource,
+                format!("type target `{target}` uses a different descriptor format"),
+            )
+            .at_path(path));
+        }
+    }
+    Ok(())
+}
+
+fn prove_registered_root_reference(
+    staged: &mut ApplyProposal<'_>,
+    source_kind: SourceSetKind,
+    registered: &unica_source_designer::owner::PlatformXmlSourceSetOwnerEvidence,
+    target: &MetadataAddress,
+    label: &str,
+    path: &str,
+) -> Result<
+    (
+        unica_source_designer::owner::PlatformXmlSourceSetOwnerEvidence,
+        Vec<u8>,
+    ),
+    ApplyPlanError,
+> {
+    let invalid_source =
+        |message| ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(path);
+    let mut segments = target.segments();
+    let kind = segments.next().expect("top-level reference kind");
+    let name = segments.next().expect("top-level reference name");
+    if !registered.registers(kind, name) {
+        return Err(ApplyPlanError::new(
+            ApplyPlanErrorKind::NotFound,
+            format!("`{label}` is not registered in Configuration.xml"),
+        )
+        .at_path(path));
+    }
+    let relative = metadata_descriptor_relative(target, source_kind).map_err(invalid_source)?;
+    let bytes = staged
+        .read(&relative)
+        .map_err(|error| ApplyPlanError::staging(error, path))?
+        .ok_or_else(|| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::NotFound,
+                format!("descriptor for `{label}` was not found"),
+            )
+            .at_path(path)
+        })?;
+    let descriptor =
+        unica_source_designer::owner::prove_already_read_metadata_owner(&relative, &bytes)
+            .map_err(|error| invalid_source(error.message))?;
+    if descriptor.artifact_kind() != kind || descriptor.artifact_name() != Some(name) {
+        return Err(invalid_source(format!(
+            "descriptor does not identify `{label}`"
+        )));
+    }
+    Ok((descriptor, bytes))
+}
+
+fn edits_configuration_xml_in_place(
+    (property, value): &(DescriptorProperty, DescriptorPropertyValue),
+) -> bool {
+    matches!(
+        value,
+        DescriptorPropertyValue::Mobile(_) | DescriptorPropertyValue::PermissionMessages(_)
+    ) || matches!(
+        property,
+        DescriptorProperty::UsePurposes
+            | DescriptorProperty::UsedMobileApplicationFunctionalities
+            | DescriptorProperty::DefaultLanguage
+            | DescriptorProperty::ScriptVariant
+    )
+}
+
+fn stage_descriptor_properties(
+    staged: &mut ApplyProposal<'_>,
+    authority: &dyn ApplySourceAuthority,
     name: &str,
     relative: &std::path::Path,
     changes: &DescriptorPropertyChanges,
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
 ) -> Result<(), ApplyPlanError> {
+    let source_kind = authority.source_kind();
     let at_path = format!("ops[{op_index}].args.at");
     let preimage = staged
         .read(relative)
@@ -1446,6 +2331,8 @@ fn stage_descriptor_properties(
         )
         .at_path(at_path.clone())
     })?;
+    let contains_in_place_edit = matches!(changes, DescriptorPropertyChanges::Configuration(configuration)
+        if configuration.changes.iter().any(edits_configuration_xml_in_place));
     let (kind, postimage_text) = match changes {
         DescriptorPropertyChanges::LanguageCode { code, comment } => {
             let invalid = |message: String| {
@@ -1495,6 +2382,65 @@ fn stage_descriptor_properties(
             let base = commented.as_deref().unwrap_or(&source);
             let text = crate::language_code::replace(base, name, code).map_err(invalid)?;
             (NodeKind::Language, text)
+        }
+        DescriptorPropertyChanges::FormDescriptor(target) => {
+            let not_registered = |what: &str| {
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::NotFound,
+                    format!("{what} is not registered"),
+                )
+                .at_path(at_path.clone())
+            };
+            let read = |staged: &mut ApplyProposal<'_>, path: &Path, what: &str| {
+                staged
+                    .read(path)
+                    .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
+                    .ok_or_else(|| {
+                        ApplyPlanError::new(
+                            ApplyPlanErrorKind::NotFound,
+                            format!("{what} was not found"),
+                        )
+                        .at_path(at_path.clone())
+                    })
+            };
+            if let Some((kind, owner)) = &target.registered {
+                let root_path = Path::new("Configuration.xml");
+                let root = read(staged, root_path, "configuration descriptor")?;
+                let root = unica_source_designer::owner::prove_already_read_source_set_owner(
+                    root_path,
+                    &root,
+                    source_kind,
+                )
+                .map_err(|error| {
+                    ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error.message)
+                        .at_path(at_path.clone())
+                })?;
+                if !root.registers(kind, owner) {
+                    return Err(not_registered("metadata owner"));
+                }
+            }
+            if let Some(owner_relative) = &target.owner_relative {
+                let owner = read(staged, owner_relative, "form owner descriptor")?;
+                if !crate::form_descriptor::owner_registers_form(&owner, name) {
+                    return Err(not_registered("form"));
+                }
+            }
+            let kind = if target.values.common {
+                NodeKind::CommonForm
+            } else {
+                NodeKind::Form
+            };
+            let text = crate::form_descriptor::set_form_descriptor_properties(
+                &source,
+                kind,
+                name,
+                &target.values.changes,
+            )
+            .map_err(|message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                    .at_path(at_path.clone())
+            })?;
+            (kind, text)
         }
         DescriptorPropertyChanges::CommentOnly { kind, comment } => {
             let root_path = std::path::Path::new("Configuration.xml");
@@ -1595,8 +2541,8 @@ fn stage_descriptor_properties(
             )
             .map_err(|error| invalid(error.message))?;
             if source_kind != SourceSetKind::Configuration
-                || root.version() != Some("2.20")
-                || owner.version() != Some("2.20")
+                || !root_version::is_writable(root.version())
+                || !root_version::is_writable(owner.version())
                 || !root.registers("WSReference", name)
                 || owner.artifact_kind() != "WSReference"
                 || owner.artifact_name() != Some(name)
@@ -1612,6 +2558,91 @@ fn stage_descriptor_properties(
                 text
             };
             (NodeKind::WsReference, text)
+        }
+        DescriptorPropertyChanges::Queue(values) => {
+            let invalid = |message: String| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                    .at_path(at_path.clone())
+            };
+            let root_path = std::path::Path::new("Configuration.xml");
+            let root = staged
+                .read(root_path)
+                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
+                .ok_or_else(|| invalid("configuration descriptor was not found".to_string()))?;
+            let root = unica_source_designer::owner::prove_already_read_source_set_owner(
+                root_path,
+                &root,
+                source_kind,
+            )
+            .map_err(|error| invalid(error.message))?;
+            let owner = unica_source_designer::owner::prove_already_read_metadata_owner(
+                relative, &preimage,
+            )
+            .map_err(|error| invalid(error.message))?;
+            if source_kind != SourceSetKind::Configuration
+                || !root.registers("Queue", name)
+                || owner.artifact_kind() != "Queue"
+                || owner.artifact_name() != Some(name)
+            {
+                return Err(invalid(
+                    "Queue must match an existing registered configuration descriptor".to_string(),
+                ));
+            }
+            let mut text = source.clone();
+            for (key, value) in values.descriptor_values() {
+                text = crate::queue_write::patch_property(&text, name, key, &value)
+                    .map_err(invalid)?;
+            }
+            let text = if let Some(comment) = &values.comment {
+                crate::descriptor_comment::set_comment(&text, NodeKind::Queue, name, comment)
+                    .map_err(invalid)?
+            } else {
+                text
+            };
+            (NodeKind::Queue, text)
+        }
+        DescriptorPropertyChanges::PaletteColor(values) => {
+            let invalid = |message: String| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                    .at_path(at_path.clone())
+            };
+            let root_path = std::path::Path::new("Configuration.xml");
+            let root = staged
+                .read(root_path)
+                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
+                .ok_or_else(|| invalid("configuration descriptor was not found".to_string()))?;
+            let root = unica_source_designer::owner::prove_already_read_source_set_owner(
+                root_path,
+                &root,
+                source_kind,
+            )
+            .map_err(|error| invalid(error.message))?;
+            let owner = unica_source_designer::owner::prove_already_read_metadata_owner(
+                relative, &preimage,
+            )
+            .map_err(|error| invalid(error.message))?;
+            if source_kind != SourceSetKind::Configuration
+                || !root.registers("PaletteColor", name)
+                || owner.artifact_kind() != "PaletteColor"
+                || owner.artifact_name() != Some(name)
+            {
+                return Err(invalid(
+                    "PaletteColor must match an existing registered configuration descriptor"
+                        .to_string(),
+                ));
+            }
+            let text = match &values.color {
+                Some(color) => crate::palette_color_write::patch_color(&source, name, color)
+                    .map_err(invalid)?,
+                None => source.clone(),
+            };
+            let text = if let Some(comment) = &values.comment {
+                crate::descriptor_comment::set_comment(&text, NodeKind::PaletteColor, name, comment)
+                    .map_err(invalid)?
+            } else {
+                text
+            };
+            (NodeKind::PaletteColor, text)
         }
         DescriptorPropertyChanges::StyleItem(values) => {
             let color = &values.color;
@@ -1702,6 +2733,132 @@ fn stage_descriptor_properties(
             };
             (NodeKind::FunctionalOption, text)
         }
+        DescriptorPropertyChanges::RequiredReferences(values) => {
+            let invalid = |message: String| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                    .at_path(at_path.clone())
+            };
+            let root_path = Path::new("Configuration.xml");
+            let root = staged
+                .read(root_path)
+                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
+                .ok_or_else(|| invalid("configuration descriptor was not found".into()))?;
+            let (_, document) =
+                unica_source_designer::owner::parse_platform_xml_document(root_path, &root)
+                    .map_err(|error| invalid(error.message))?;
+            let configuration =
+                crate::descriptor_comment::direct(document.root_element(), "Configuration")
+                    .map_err(invalid)?;
+            crate::configuration_reference_lists::require_registration(
+                configuration,
+                values.owner.as_str(),
+                name,
+            )
+            .map_err(invalid)?;
+            let root = unica_source_designer::owner::prove_already_read_source_set_owner(
+                root_path,
+                &root,
+                source_kind,
+            )
+            .map_err(|error| invalid(error.message))?;
+            let owner = unica_source_designer::owner::prove_already_read_metadata_owner(
+                relative, &preimage,
+            )
+            .map_err(|error| invalid(error.message))?;
+            if source_kind != SourceSetKind::Configuration
+                || root.is_configuration_extension()
+                || !root_version::is_writable(root.version())
+                || owner.version() != root.version()
+            {
+                return Err(invalid(
+                    "expected a registered object of this configuration format".into(),
+                ));
+            }
+            let path = format!("ops[{op_index}].args.values.{}", values.field.names()[0]);
+            let refs = plan_required_references(
+                staged,
+                &root,
+                configuration,
+                authority.source_set_name(),
+                values,
+                &path,
+            )?;
+            let mut text = crate::configuration_reference_lists::replace_required(
+                &source,
+                values.owner,
+                name,
+                values.field,
+                &refs,
+            )
+            .map_err(invalid)?;
+            if let Some(comment) = &values.comment {
+                text = crate::descriptor_comment::set_comment(&text, values.owner, name, comment)
+                    .map_err(invalid)?;
+            }
+            (values.owner, text)
+        }
+        DescriptorPropertyChanges::CommonCommand { group, comment } => {
+            use unica_source_designer::owner::prove_already_read_source_set_owner;
+            let invalid = |message: String| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                    .at_path(at_path.clone())
+            };
+            let root_path = Path::new("Configuration.xml");
+            let root = staged
+                .read(root_path)
+                .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
+                .ok_or_else(|| invalid("configuration descriptor was not found".to_string()))?;
+            let root = prove_already_read_source_set_owner(root_path, &root, source_kind)
+                .map_err(|error| invalid(error.message))?;
+            if !root.registers("CommonCommand", name) {
+                return Err(invalid("CommonCommand is not registered".to_string()));
+            }
+            if let Some(group_name) = group.strip_prefix("CommandGroup.") {
+                let group_path = format!("ops[{op_index}].args.values.Group");
+                let unavailable = || {
+                    ApplyPlanError::new(
+                        ApplyPlanErrorKind::BadValue,
+                        format!("Group {group} must name a registered CommandGroup in this configuration"),
+                    )
+                    .at_path(group_path.clone())
+                };
+                if !root.registers("CommandGroup", group_name) {
+                    return Err(unavailable());
+                }
+                let address = MetadataAddress::parse_logical(group).map_err(|_| unavailable())?;
+                let descriptor = unica_source_designer::layout::metadata_descriptor_relative(
+                    &address,
+                    source_kind,
+                )
+                .map_err(|_| unavailable())?;
+                let bytes = staged
+                    .read(&descriptor)
+                    .map_err(|error| ApplyPlanError::staging(error, group_path.clone()))?
+                    .ok_or_else(unavailable)?;
+                crate::common_command_group::prove_group_descriptor(&bytes, group_name).map_err(
+                    |message| {
+                        ApplyPlanError::new(
+                            ApplyPlanErrorKind::InvalidSource,
+                            format!("Group {group} descriptor is unreadable: {message}"),
+                        )
+                        .at_path(group_path)
+                    },
+                )?;
+            }
+            let text = crate::common_command_group::patch(&source, name, group).map_err(invalid)?;
+            let text = if let Some(comment) = comment {
+                crate::descriptor_comment::set_comment(
+                    &text,
+                    NodeKind::CommonCommand,
+                    name,
+                    comment,
+                )
+                .map_err(invalid)?
+            } else {
+                text
+            };
+            (NodeKind::CommonCommand, text)
+        }
         DescriptorPropertyChanges::Role(unica_metadata::property_input::RolePropertyChanges {
             synonym,
             comment,
@@ -1709,13 +2866,8 @@ fn stage_descriptor_properties(
             let mut text = source.clone();
             let indent = "\t\t\t";
             if let Some(synonym) = synonym {
-                let lang = unica_source_designer::language::staged_text_language(
-                    staged,
-                    source_kind,
-                    op_index,
-                )?;
                 text =
-                    set_ml_property(&text, "Synonym", indent, &lang, synonym).ok_or_else(|| {
+                    set_localized_property(&text, "Synonym", indent, synonym).ok_or_else(|| {
                         ApplyPlanError::new(
                             ApplyPlanErrorKind::InvalidSource,
                             "the role descriptor has no Synonym property",
@@ -1771,40 +2923,17 @@ fn stage_descriptor_properties(
                 )
                 .at_path(at_path.clone())
             };
-            let lang = if synonym.is_some() || explanation.is_some() {
-                Some(unica_source_designer::language::staged_text_language(
-                    staged,
-                    source_kind,
-                    op_index,
-                )?)
-            } else {
-                None
-            };
             if let Some(synonym) = synonym {
-                text = set_ml_property(
-                    &text,
-                    "Synonym",
-                    indent,
-                    lang.as_deref()
-                        .expect("localized patch retained its language"),
-                    synonym,
-                )
-                .ok_or_else(|| missing("Synonym"))?;
+                text = set_localized_property(&text, "Synonym", indent, synonym)
+                    .ok_or_else(|| missing("Synonym"))?;
             }
             if let Some(comment) = comment {
                 text = set_plain_property(&text, "Comment", comment)
                     .ok_or_else(|| missing("Comment"))?;
             }
             if let Some(explanation) = explanation {
-                text = set_ml_property(
-                    &text,
-                    "Explanation",
-                    indent,
-                    lang.as_deref()
-                        .expect("localized patch retained its language"),
-                    explanation,
-                )
-                .ok_or_else(|| missing("Explanation"))?;
+                text = set_localized_property(&text, "Explanation", indent, explanation)
+                    .ok_or_else(|| missing("Explanation"))?;
             }
             if let Some(value) = include_help_in_contents {
                 text = set_plain_property(&text, "IncludeHelpInContents", &value.to_string())
@@ -1831,34 +2960,155 @@ fn stage_descriptor_properties(
                 )
                 .at_path(at_path.clone())
             };
-            let lang = if changes.iter().any(|(property, _)| property.localized()) {
-                Some(unica_source_designer::language::staged_text_language(
-                    staged,
-                    source_kind,
-                    op_index,
-                )?)
-            } else {
-                None
-            };
-            for (property, value) in changes {
+            for change in changes {
+                let (property, value) = change;
                 let tag = property.names()[0];
-                let value = match value {
-                    DescriptorPropertyValue::Text(value) => value.clone(),
-                    DescriptorPropertyValue::Boolean(value) => value.to_string(),
-                };
-                text = if property.localized() {
-                    set_ml_property(
-                        &text,
-                        tag,
-                        "\t\t\t",
-                        lang.as_deref()
-                            .expect("localized patch retained its language"),
-                        &value,
-                    )
-                } else {
-                    set_plain_property(&text, tag, &value)
+                let updated = match value {
+                    DescriptorPropertyValue::Languages(items) => {
+                        set_localized_property(&text, tag, "\t\t\t", items)
+                    }
+                    DescriptorPropertyValue::Text(value) if tag == "Name" => {
+                        Some(set_configuration_name(&text, value).map_err(|message| {
+                            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                .at_path(at_path.clone())
+                        })?)
+                    }
+                    DescriptorPropertyValue::Text(value)
+                        if *property == DescriptorProperty::ScriptVariant =>
+                    {
+                        Some(
+                            crate::configuration_references::set_script_variant(&text, value)
+                                .map_err(|message| {
+                                    ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                        .at_path(format!("ops[{op_index}].args.values.{tag}"))
+                                })?,
+                        )
+                    }
+                    DescriptorPropertyValue::Text(value) => set_plain_property(&text, tag, value),
+                    DescriptorPropertyValue::Boolean(value) => {
+                        set_plain_property(&text, tag, &value.to_string())
+                    }
+                    DescriptorPropertyValue::Parts(parts) => set_property_parts(&text, tag, parts),
+                    DescriptorPropertyValue::List(items)
+                        if *property == DescriptorProperty::UsePurposes =>
+                    {
+                        Some(
+                            crate::form_descriptor::set_purposes(
+                                &text,
+                                NodeKind::Configuration,
+                                items,
+                            )
+                            .map_err(|message| {
+                                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                    .at_path(format!("ops[{op_index}].args.values.{tag}"))
+                            })?,
+                        )
+                    }
+                    DescriptorPropertyValue::List(items)
+                        if *property
+                            == DescriptorProperty::UsedMobileApplicationFunctionalities =>
+                    {
+                        Some(
+                            crate::configuration::set_mobile_functionalities(&text, items)
+                                .map_err(|message| {
+                                    ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                        .at_path(at_path.clone())
+                                })?,
+                        )
+                    }
+                    DescriptorPropertyValue::List(_) => return Err(missing(tag)),
+                    DescriptorPropertyValue::Reference(target) => {
+                        let path = format!("ops[{op_index}].args.values.{tag}");
+                        let target = target
+                            .as_deref()
+                            .map(|raw| {
+                                crate::configuration_reference_lists::target(
+                                    *property,
+                                    raw,
+                                    authority.source_set_name(),
+                                )
+                                .map_err(|message| {
+                                    ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message)
+                                        .at_path(&path)
+                                })
+                            })
+                            .transpose()?;
+                        if let Some(target) = &target {
+                            let registered =
+                                unica_source_designer::owner::prove_already_read_source_set_owner(
+                                    Path::new("Configuration.xml"),
+                                    &preimage,
+                                    SourceSetKind::Configuration,
+                                )
+                                .map_err(|error| {
+                                    ApplyPlanError::new(
+                                        ApplyPlanErrorKind::InvalidSource,
+                                        error.message,
+                                    )
+                                    .at_path(&path)
+                                })?;
+                            prove_configuration_reference_target(
+                                staged,
+                                &registered,
+                                target,
+                                &path,
+                            )?;
+                        }
+                        Some(
+                            crate::configuration_references::replace(
+                                &text,
+                                *property,
+                                target.as_ref(),
+                            )
+                            .map_err(|message| {
+                                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                    .at_path(&path)
+                            })?,
+                        )
+                    }
+                    DescriptorPropertyValue::PermissionMessages(value) => Some(
+                        crate::configuration::set_mobile_permission_messages(&text, value)
+                            .map_err(|message| {
+                                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                    .at_path(format!("ops[{op_index}].args.values.{tag}"))
+                            })?,
+                    ),
+                    DescriptorPropertyValue::Mobile(value) => Some(
+                        crate::configuration_mobile_lists::replace(&text, *property, value)
+                            .map_err(|message| {
+                                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                    .at_path(format!("ops[{op_index}].args.values.{tag}"))
+                            })?,
+                    ),
+                    DescriptorPropertyValue::References(references) => {
+                        let path = format!("ops[{op_index}].args.values.{tag}");
+                        let references = plan_configuration_references(
+                            staged,
+                            &preimage,
+                            authority.source_set_name(),
+                            *property,
+                            references,
+                            &path,
+                        )?;
+                        Some(
+                            crate::configuration_reference_lists::replace(
+                                &text,
+                                *property,
+                                &references,
+                            )
+                            .map_err(|message| {
+                                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                                    .at_path(&path)
+                            })?,
+                        )
+                    }
                 }
                 .ok_or_else(|| missing(tag))?;
+                text = if contains_in_place_edit && !edits_configuration_xml_in_place(change) {
+                    unica_xml_format::text::preserve_inserted_line_endings(&text, &updated)
+                } else {
+                    updated
+                };
             }
             (NodeKind::Configuration, text)
         }
@@ -1866,9 +3116,17 @@ fn stage_descriptor_properties(
     let postimage = if matches!(
         changes,
         DescriptorPropertyChanges::CommentOnly { .. }
+            | DescriptorPropertyChanges::RequiredReferences(_)
+            | DescriptorPropertyChanges::CommonCommand { .. }
+            | DescriptorPropertyChanges::FormDescriptor(_)
             | DescriptorPropertyChanges::StyleItem(_)
+            | DescriptorPropertyChanges::PaletteColor(_)
+            | DescriptorPropertyChanges::Queue(_)
             | DescriptorPropertyChanges::WSReference(_)
     ) || matches!(changes, DescriptorPropertyChanges::FunctionalOption(values) if values.comment.is_some())
+        || contains_in_place_edit
+        || matches!(changes, DescriptorPropertyChanges::Configuration(configuration)
+            if configuration.changes.iter().all(|(_, value)| matches!(value, DescriptorPropertyValue::References(_) | DescriptorPropertyValue::Reference(_))))
     {
         let mut image = preimage[..preimage.len() - source.len()].to_vec();
         image.extend_from_slice(postimage_text.as_bytes());
@@ -1895,10 +3153,10 @@ fn stage_descriptor_properties(
                 _ if source_kind == SourceSetKind::Extension => DomainEventKind::CfeChanged,
                 _ => DomainEventKind::ConfigXmlChanged,
             },
-            if kind == NodeKind::Configuration {
-                name.to_string()
-            } else {
-                format!("{}.{name}", kind.as_str())
+            match changes {
+                DescriptorPropertyChanges::FormDescriptor(target) => target.form.clone(),
+                _ if kind == NodeKind::Configuration => name.to_string(),
+                _ => format!("{}.{name}", kind.as_str()),
             },
         ),
         op_index,
@@ -1926,7 +3184,7 @@ fn template_descriptor_xml(
     };
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<MetaDataObject {} version=\"{format_version}\">\r\n\t<Template uuid=\"{uuid}\">\r\n\t\t<Properties>\r\n\t\t\t<Name>{name}</Name>\r\n{synonym_xml}\r\n\t\t\t<Comment/>\r\n\t\t\t<TemplateType>{}</TemplateType>\r\n\t\t</Properties>\r\n\t</Template>\r\n</MetaDataObject>",
-        unica_source_designer::layout::full_md_namespace_declarations(),
+        unica_source_designer::layout::full_md_namespace_declarations(format_version),
         kind.as_str()
     )
 }
@@ -2092,17 +3350,18 @@ fn stage_exchange_content(
         .read(&relative)
         .map_err(|e| ApplyPlanError::staging(e, path.clone()))?;
     let template = if borrowed {
-        crate::exchange_content::EMPTY_EXTENSION_CONTENT.as_bytes()
+        crate::exchange_content::empty_extension_content(authority.expected_format())
     } else {
-        crate::exchange_content::EMPTY_CONTENT.as_bytes()
+        crate::exchange_content::empty_content(authority.expected_format())
     };
-    let text = std::str::from_utf8(before.as_deref().unwrap_or(template)).map_err(|_| {
-        ApplyPlanError::new(
-            ApplyPlanErrorKind::InvalidSource,
-            "ExchangePlan Content.xml is not UTF-8",
-        )
-        .at_path(path.clone())
-    })?;
+    let text =
+        std::str::from_utf8(before.as_deref().unwrap_or(template.as_bytes())).map_err(|_| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidSource,
+                "ExchangePlan Content.xml is not UTF-8",
+            )
+            .at_path(path.clone())
+        })?;
     let after = crate::exchange_content::update_content(text, items, borrowed)
         .map_err(|e| {
             ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, e).at_path(path.clone())
@@ -2110,7 +3369,7 @@ fn stage_exchange_content(
         .into_bytes();
     let changed = match before {
         Some(before) if before != after => staged.replace(&relative, &before, after).map(|()| true),
-        None if after != template => staged.create(&relative, after).map(|()| true),
+        None if after != template.as_bytes() => staged.create(&relative, after).map(|()| true),
         _ => Ok(false),
     };
     let changed = changed.map_err(|e| ApplyPlanError::staging(e, path))?;
@@ -2143,20 +3402,22 @@ pub fn final_exchange_content(
             ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path("ops")
         };
         let relative = metadata_descriptor_relative(&owner, source_kind).map_err(fail)?;
-        if staged
+        let Some(descriptor) = staged
             .read(&relative)
             .map_err(|e| ApplyPlanError::staging(e, "ops"))?
-            .is_none()
-        {
+        else {
             continue;
-        }
+        };
         let content = relative.with_extension("").join("Ext/Content.xml");
         let bytes = staged
             .read(&content)
             .map_err(|e| ApplyPlanError::staging(e, "ops"))?;
         // An absent file is the platform's empty composition.
-        let bytes =
-            bytes.unwrap_or_else(|| crate::exchange_content::EMPTY_CONTENT.as_bytes().to_vec());
+        let bytes = bytes.unwrap_or_else(|| {
+            let version =
+                crate::dialect::root_version::of_set(&String::from_utf8_lossy(&descriptor));
+            crate::exchange_content::empty_content(&version).into_bytes()
+        });
         let text = std::str::from_utf8(&bytes).map_err(|e| fail(e.to_string()))?;
         let observed = crate::exchange_content::read_content(text).map_err(fail)?;
         if !observed.errors.is_empty() {
@@ -2188,6 +3449,35 @@ fn owner_descriptor_and_text(
         metadata_descriptor_relative(owner, authority.source_kind()).map_err(|message| {
             ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message).at_path(at_path.clone())
         })?;
+    descriptor_and_text_at(staged, relative, at_path)
+}
+
+struct TemplateSource<'a, R> {
+    reader: &'a R,
+    authority: &'a dyn ApplySourceAuthority,
+}
+
+impl<R: MetadataPlanningRead> TemplateSource<'_, R> {
+    fn owner_and_text(
+        &self,
+        staged: &mut ApplyProposal<'_>,
+        owner: &MetadataAddress,
+        op_index: usize,
+    ) -> Result<(PathBuf, Vec<u8>, String), ApplyPlanError> {
+        if !self.authority.source_kind().is_external() {
+            return owner_descriptor_and_text(staged, self.authority, owner, op_index);
+        }
+        let at = format!("ops[{op_index}].args.at");
+        let relative = self.reader.external_write_descriptor(staged, owner, &at)?;
+        descriptor_and_text_at(staged, relative, at)
+    }
+}
+
+fn descriptor_and_text_at(
+    staged: &mut ApplyProposal<'_>,
+    relative: PathBuf,
+    at_path: String,
+) -> Result<(PathBuf, Vec<u8>, String), ApplyPlanError> {
     let preimage = staged
         .read(&relative)
         .map_err(|error| ApplyPlanError::staging(error, at_path.clone()))?
@@ -2220,25 +3510,38 @@ fn bom_bytes(text: &str) -> Vec<u8> {
     bytes
 }
 
-fn stage_template_add(
-    template_seed: TemplateSeedEmitter,
+fn stage_template_add<R: MetadataPlanningRead>(
+    source: TemplateSource<'_, R>,
+    template_seed: crate::child_resources::TemplateSeedEmitters,
     staged: &mut ApplyProposal<'_>,
-    authority: &dyn ApplySourceAuthority,
     owner: &MetadataAddress,
     items: &[(String, unica_metadata::MetaTemplateKind)],
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
 ) -> Result<(), ApplyPlanError> {
+    let authority = source.authority;
     use unica_metadata::MetaTemplateKind;
     let (owner_relative, owner_preimage, owner_source) =
-        owner_descriptor_and_text(staged, authority, owner, op_index)?;
-    // The registration writes `<Template>` in the default namespace; a
-    // prefixed owner is edited in that form and restored before writing.
-    let (mut owner_text, owner_form) =
+        source.owner_and_text(staged, owner, op_index)?;
+    if unica_source_designer::extension_mode::descriptor_is_borrowed(&owner_preimage) {
+        unica_source_designer::extension_mode::admit_extension_operation(
+            staged,
+            authority.source_kind(),
+            unica_source_contract::compatibility::ExtensionOperation::AddChildToBorrowed,
+            &format!("ops[{op_index}]"),
+        )?;
+    }
+    let (mut owner_text, owner_form) = if authority.source_kind().is_external() {
+        (
+            owner_source.clone(),
+            unica_xml_format::prefix_form::PrefixForm::Default,
+        )
+    } else {
         unica_xml_format::prefix_form::PrefixForm::normalize(&owner_source).map_err(|message| {
             ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
                 .at_path(format!("ops[{op_index}].args.at"))
-        })?;
+        })?
+    };
     let templates_dir = owner_relative.with_extension("").join("Templates");
     let lang = unica_source_designer::language::staged_text_language(
         staged,
@@ -2248,18 +3551,63 @@ fn stage_template_add(
     let mut touched = Vec::new();
     for (index, (name, kind)) in items.iter().enumerate() {
         let name_path = format!("ops[{op_index}].args.items[{index}].name");
-        if owner_text.contains(&format!("<Template>{name}</Template>")) {
+        if !authority.source_kind().is_external()
+            && owner_text.contains(&format!("<Template>{name}</Template>"))
+        {
             return Err(ApplyPlanError::new(
                 ApplyPlanErrorKind::InvalidState,
                 format!("template `{name}` already exists on `{}`", owner.as_str()),
             )
             .at_path(name_path));
         }
-        let content = match kind {
-            MetaTemplateKind::SpreadsheetDocument => {
-                (template_seed.0)()
+        let payload_dir = templates_dir.join(name);
+        if authority.source_kind().is_external()
+            && !staged
+                .enumerate_tree_with_root_absence(&payload_dir)
+                .map_err(|error| ApplyPlanError::staging(error, name_path.clone()))?
+                .1
+        {
+            return Err(ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidState,
+                "template payload directory already exists",
+            )
+            .at_path(name_path));
+        }
+        let mut resources = Vec::new();
+        if authority.source_kind().is_external() {
+            use unica_metadata::validation_subject::MetadataTemplateType;
+            let template_type = MetadataTemplateType::from_descriptor_value(kind.as_str())
+                .expect("closed template kind");
+            // Designer omits the sidecar of a new empty external text document.
+            if template_type != MetadataTemplateType::TextDocument {
+                resources.push((
+                    payload_dir.join(crate::edit::typed_template_primary_path(template_type)),
+                    crate::child_resources::typed_template_initial_content(
+                        template_seed,
+                        template_type,
+                        authority.expected_format(),
+                    ),
+                ));
             }
-            MetaTemplateKind::DataCompositionSchema => empty_data_composition_schema_xml(),
+            if template_type == MetadataTemplateType::HtmlDocument {
+                resources.push((
+                    payload_dir.join(crate::edit::typed_template_page_path("ru")),
+                    (template_seed.html_page)().as_bytes().to_vec(),
+                ));
+            }
+        } else {
+            let content = match kind {
+            MetaTemplateKind::SpreadsheetDocument => unica_source_designer::layout::declare_format_namespaces(
+                (template_seed.spreadsheet.0)(),
+                authority.expected_format(),
+            ),
+            MetaTemplateKind::DataCompositionSchema => {
+                unica_source_designer::layout::declare_element_format_namespaces(
+                    empty_data_composition_schema_xml(),
+                    "dcsset:settings",
+                    authority.expected_format(),
+                )
+            }
             MetaTemplateKind::TextDocument | MetaTemplateKind::HtmlDocument | MetaTemplateKind::BinaryData => {
                 return Err(ApplyPlanError::new(
                     ApplyPlanErrorKind::BadValue,
@@ -2271,6 +3619,8 @@ fn stage_template_add(
                 .at_path(format!("ops[{op_index}].args.items[{index}].templateType")))
             }
         };
+            resources.push((payload_dir.join("Ext/Template.xml"), bom_bytes(&content)));
+        }
         let uuid = {
             use sha2::Digest;
             let digest = sha2::Sha256::digest(format!(
@@ -2287,13 +3637,10 @@ fn stage_template_add(
         let descriptor =
             template_descriptor_xml(name, *kind, authority.expected_format(), &uuid, &lang);
         let descriptor_relative = templates_dir.join(format!("{name}.xml"));
-        let content_relative = templates_dir.join(name).join("Ext/Template.xml");
-        for (relative, text) in [
-            (&descriptor_relative, &descriptor),
-            (&content_relative, &content),
-        ] {
+        resources.insert(0, (descriptor_relative, bom_bytes(&descriptor)));
+        for (relative, bytes) in resources {
             if staged
-                .read(relative)
+                .read(&relative)
                 .map_err(|error| ApplyPlanError::staging(error, name_path.clone()))?
                 .is_some()
             {
@@ -2304,17 +3651,23 @@ fn stage_template_add(
                 .at_path(name_path));
             }
             staged
-                .create(relative, bom_bytes(text))
+                .create(&relative, bytes)
                 .map_err(|error| ApplyPlanError::staging(error, name_path.clone()))?;
-            touched.push(relative.clone());
+            touched.push(relative);
         }
-        owner_text = register_owner_child_ref(&owner_text, "Template", name).ok_or_else(|| {
-            ApplyPlanError::new(
-                ApplyPlanErrorKind::InvalidSource,
-                "the owner descriptor has no ChildObjects block to register the template",
-            )
-            .at_path(format!("ops[{op_index}].args.at"))
-        })?;
+        owner_text = if authority.source_kind().is_external() {
+            external_templates::register(&owner_text, owner, name).map_err(|error| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error).at_path(&name_path)
+            })?
+        } else {
+            register_owner_child_ref(&owner_text, "Template", name).ok_or_else(|| {
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidSource,
+                    "the owner descriptor has no ChildObjects block to register the template",
+                )
+                .at_path(format!("ops[{op_index}].args.at"))
+            })?
+        };
     }
     let owner_text = owner_form.restore(&owner_text).map_err(|message| {
         ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
@@ -2337,24 +3690,26 @@ fn stage_template_add(
     Ok(())
 }
 
-fn stage_template_set(
+fn stage_template_set<R: MetadataPlanningRead>(
+    source: TemplateSource<'_, R>,
     staged: &mut ApplyProposal<'_>,
-    authority: &dyn ApplySourceAuthority,
     owner: &MetadataAddress,
     name: &str,
     values: &Map<String, Value>,
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
 ) -> Result<(), ApplyPlanError> {
+    let authority = source.authority;
     let at_path = format!("ops[{op_index}].args.at");
-    let (owner_relative, _, owner_source) =
-        owner_descriptor_and_text(staged, authority, owner, op_index)?;
+    let (owner_relative, _, owner_source) = source.owner_and_text(staged, owner, op_index)?;
     let owner_source = unica_xml_format::prefix_form::PrefixForm::normalize(&owner_source)
         .map_err(|message| {
             ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at_path.clone())
         })?
         .0;
-    if !owner_source.contains(&format!("<Template>{name}</Template>")) {
+    if !authority.source_kind().is_external()
+        && !owner_source.contains(&format!("<Template>{name}</Template>"))
+    {
         return Err(ApplyPlanError::new(
             ApplyPlanErrorKind::NotFound,
             format!("`{}` has no template `{name}`", owner.as_str()),
@@ -2375,6 +3730,43 @@ fn stage_template_set(
             )
             .at_path(at_path.clone())
         })?;
+    if authority.source_kind().is_external() {
+        crate::validation::validate_external_template_format(
+            &preimage,
+            authority.expected_format(),
+        )
+        .map_err(|why| {
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, why).at_path(&at_path)
+        })?;
+        let identity = crate::validation::validate_template_removal_identity(
+            &owner_source,
+            &preimage,
+            owner,
+            name,
+            false,
+        )
+        .map_err(|why| {
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, why).at_path(&at_path)
+        })?;
+        if let Some(next) = values.get("templateType").and_then(Value::as_str) {
+            if identity.is_main_data_composition_schema && next != "DataCompositionSchema" {
+                return Err(ApplyPlanError::new(ApplyPlanErrorKind::InvalidState,
+                    "the main data composition schema of an external report must remain a DataCompositionSchema")
+                    .at_path(format!("ops[{op_index}].args.values.templateType")));
+            }
+            if identity.template_type.as_deref() != Some(next)
+                && !staged
+                    .enumerate_tree_with_root_absence(&relative.with_extension(""))
+                    .map_err(|error| ApplyPlanError::staging(error, &at_path))?
+                    .0
+                    .is_empty()
+            {
+                return Err(ApplyPlanError::new(ApplyPlanErrorKind::InvalidState,
+                    "changing the type of an external template with existing resources would discard its content on export")
+                    .at_path(format!("ops[{op_index}].args.values.templateType")));
+            }
+        }
+    }
     let (_, body) = match preimage.strip_prefix(b"\xef\xbb\xbf") {
         Some(body) => (&b"\xef\xbb\xbf"[..], body),
         None => (&b""[..], preimage.as_slice()),
@@ -2387,80 +3779,85 @@ fn stage_template_set(
         .at_path(at_path.clone())
     })?;
     let source_text = text.clone();
-    // The template descriptor is edited in the default-namespace spelling and
-    // gets its own prefix back before writing.
-    let (normalized, template_form) = unica_xml_format::prefix_form::PrefixForm::normalize(&text)
-        .map_err(|message| {
-        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at_path.clone())
-    })?;
-    text = normalized;
-    let string_value = |key: &str| -> Result<Option<String>, ApplyPlanError> {
-        match values.get(key) {
-            None => Ok(None),
-            Some(Value::String(text)) => Ok(Some(text.clone())),
-            Some(_) => Err(ApplyPlanError::new(
-                ApplyPlanErrorKind::BadValue,
-                format!("`{key}` must be a string"),
-            )
-            .at_path(format!("ops[{op_index}].args.values.{key}"))),
-        }
-    };
-    let indent = "\t\t\t";
-    if let Some(synonym) = string_value("synonym")? {
-        let lang = unica_source_designer::language::staged_text_language(
-            staged,
-            authority.source_kind(),
-            op_index,
-        )?;
-        text = set_ml_property(&text, "Synonym", indent, &lang, &synonym).ok_or_else(|| {
-            ApplyPlanError::new(
-                ApplyPlanErrorKind::InvalidSource,
-                "the template descriptor has no Synonym property",
-            )
-            .at_path(at_path.clone())
-        })?;
-    }
-    if let Some(comment) = string_value("comment")? {
-        let block = if comment.is_empty() {
-            format!("{indent}<Comment/>")
-        } else {
-            format!(
-                "{indent}<Comment>{}</Comment>",
-                comment
-                    .replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;")
-            )
+    let text = if authority.source_kind().is_external() {
+        external_templates::set_properties(&source_text, values, op_index)?
+    } else {
+        // The template descriptor is edited in the default-namespace spelling and
+        // gets its own prefix back before writing.
+        let (normalized, template_form) =
+            unica_xml_format::prefix_form::PrefixForm::normalize(&text).map_err(|message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message)
+                    .at_path(at_path.clone())
+            })?;
+        text = normalized;
+        let string_value = |key: &str| -> Result<Option<String>, ApplyPlanError> {
+            match values.get(key) {
+                None => Ok(None),
+                Some(Value::String(text)) => Ok(Some(text.clone())),
+                Some(_) => Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::BadValue,
+                    format!("`{key}` must be a string"),
+                )
+                .at_path(format!("ops[{op_index}].args.values.{key}"))),
+            }
         };
-        text = replace_property_block(&text, "Comment", &block).ok_or_else(|| {
-            ApplyPlanError::new(
-                ApplyPlanErrorKind::InvalidSource,
-                "the template descriptor has no Comment property",
+        let indent = "\t\t\t";
+        if let Some(synonym) = string_value("synonym")? {
+            // The whole value in NStr form names its languages (#2163).
+            let items = unica_metadata::parse_nstr(&synonym).map_err(|message| {
+                ApplyPlanError::new(ApplyPlanErrorKind::BadValue, message)
+                    .at_path(format!("ops[{op_index}].args.values.synonym"))
+            })?;
+            text = set_localized_property(&text, "Synonym", indent, &items).ok_or_else(|| {
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidSource,
+                    "the template descriptor has no Synonym property",
+                )
+                .at_path(at_path.clone())
+            })?;
+        }
+        if let Some(comment) = string_value("comment")? {
+            let block = if comment.is_empty() {
+                format!("{indent}<Comment/>")
+            } else {
+                format!(
+                    "{indent}<Comment>{}</Comment>",
+                    comment
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;")
+                )
+            };
+            text = replace_property_block(&text, "Comment", &block).ok_or_else(|| {
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidSource,
+                    "the template descriptor has no Comment property",
+                )
+                .at_path(at_path.clone())
+            })?;
+        }
+        if let Some(kind) = string_value("templateType")? {
+            let kind = unica_metadata::MetaTemplateKind::parse(&kind).map_err(|diagnostic| {
+                ApplyPlanError::new(ApplyPlanErrorKind::BadValue, diagnostic.message)
+                    .at_path(format!("ops[{op_index}].args.values.templateType"))
+            })?;
+            text = replace_property_block(
+                &text,
+                "TemplateType",
+                &format!("{indent}<TemplateType>{}</TemplateType>", kind.as_str()),
             )
-            .at_path(at_path.clone())
-        })?;
-    }
-    if let Some(kind) = string_value("templateType")? {
-        let kind = unica_metadata::MetaTemplateKind::parse(&kind).map_err(|diagnostic| {
-            ApplyPlanError::new(ApplyPlanErrorKind::BadValue, diagnostic.message)
-                .at_path(format!("ops[{op_index}].args.values.templateType"))
-        })?;
-        text = replace_property_block(
-            &text,
-            "TemplateType",
-            &format!("{indent}<TemplateType>{}</TemplateType>", kind.as_str()),
-        )
-        .ok_or_else(|| {
-            ApplyPlanError::new(
-                ApplyPlanErrorKind::InvalidSource,
-                "the template descriptor has no TemplateType property",
-            )
-            .at_path(at_path.clone())
-        })?;
-    }
-    let text = template_form.restore(&text).map_err(|message| {
-        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at_path.clone())
-    })?;
+            .ok_or_else(|| {
+                ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidSource,
+                    "the template descriptor has no TemplateType property",
+                )
+                .at_path(at_path.clone())
+            })?;
+        }
+        template_form.restore(&text).map_err(|message| {
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, message).at_path(at_path.clone())
+        })?
+    };
     let postimage = unica_source_designer::registration::preserve_descriptor_image(
         &preimage,
         &source_text,
@@ -2526,14 +3923,15 @@ fn emptied_child_objects_edit(
     Some((parent, replacement))
 }
 
-fn stage_template_remove(
+fn stage_template_remove<R: MetadataPlanningRead>(
+    source: TemplateSource<'_, R>,
     staged: &mut ApplyProposal<'_>,
-    authority: &dyn ApplySourceAuthority,
     owner: &MetadataAddress,
     name: &str,
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
 ) -> Result<(), ApplyPlanError> {
+    let authority = source.authority;
     let at_path = format!("ops[{op_index}].args.at");
     unica_source_designer::registration::require_untouched_staged_state(
         staged,
@@ -2541,7 +3939,7 @@ fn stage_template_remove(
         &at_path,
     )?;
     let (owner_relative, owner_preimage, owner_source) =
-        owner_descriptor_and_text(staged, authority, owner, op_index)?;
+        source.owner_and_text(staged, owner, op_index)?;
     let owner_source = owner_source.trim_start_matches('\u{feff}').to_string();
     let templates_dir = owner_relative.with_extension("").join("Templates");
     let descriptor_relative = templates_dir.join(format!("{name}.xml"));
@@ -2581,6 +3979,15 @@ fn stage_template_remove(
     } else {
         false
     };
+    if authority.source_kind().is_external() {
+        crate::validation::validate_external_template_format(
+            &descriptor_preimage,
+            authority.expected_format(),
+        )
+        .map_err(|why| {
+            ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, why).at_path(&at_path)
+        })?;
+    }
     let identity = crate::validation::validate_template_removal_identity(
         &owner_source,
         &descriptor_preimage,
@@ -2595,7 +4002,16 @@ fn stage_template_remove(
     // описанием, без каталога `Ext` (#2027): удалять у него нечего, кроме
     // описания и регистрации.
     let empty_binary = payload_absent && identity.template_type.as_deref() == Some("BinaryData");
-    if !inherited && !empty_binary && files.is_empty() {
+    // An external template without resource files can round-trip as its
+    // descriptor alone in all five externally creatable kinds.
+    let empty_external = authority.source_kind().is_external()
+        && files.is_empty()
+        && identity
+            .template_type
+            .as_deref()
+            .is_some_and(|kind| unica_metadata::MetaTemplateKind::parse(kind).is_ok());
+    let empty_content = empty_binary || empty_external;
+    if !inherited && !empty_content && files.is_empty() {
         return Err(ApplyPlanError::new(
             ApplyPlanErrorKind::InvalidSource,
             "template content is missing",
@@ -2615,7 +4031,7 @@ fn stage_template_remove(
                                 .at_path(at_path.clone())
                         })?
                 }
-                None if inherited || empty_binary => {}
+                None if inherited || empty_content => {}
                 None => {
                     return Err(ApplyPlanError::new(
                         ApplyPlanErrorKind::InvalidSource,
@@ -2913,6 +4329,23 @@ fn stage_help_create<R: MetadataPlanningRead>(
 
 #[cfg(test)]
 mod prefixed_property_block_tests {
+    #[test]
+    fn configuration_name_noop_uses_the_value_observed_by_view() {
+        let prefixed = concat!(
+            "<md:MetaDataObject xmlns:md=\"http://v8.1c.ru/8.3/MDClasses\">",
+            "<md:Configuration><md:Properties><md:Name>A<!--memo-->B</md:Name></md:Properties>",
+            "</md:Configuration></md:MetaDataObject>"
+        );
+        assert_eq!(
+            super::set_configuration_name(prefixed, "A").unwrap(),
+            prefixed
+        );
+        assert_eq!(
+            super::set_configuration_name(prefixed, "AB").unwrap(),
+            prefixed.replace("A<!--memo-->B", "AB")
+        );
+    }
+
     #[test]
     fn a_prefixed_descriptor_keeps_its_prefix_in_the_replaced_block() {
         let prefixed = concat!(

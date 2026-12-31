@@ -124,7 +124,9 @@ pub(crate) fn replace(text: &str, name: &str, code: &str) -> Result<String, Stri
     Ok(result)
 }
 
-fn same(left: &str, right: &str) -> bool {
+/// Whether two language codes collide: the platform compares them
+/// without case.
+pub(crate) fn same(left: &str, right: &str) -> bool {
     left.to_lowercase() == right.to_lowercase()
 }
 fn error(kind: ApplyPlanErrorKind, path: &Path, message: impl Into<String>) -> ApplyPlanError {
@@ -140,6 +142,13 @@ fn registration(bytes: &[u8], target: &str) -> Result<Vec<String>, String> {
     let text = source_text(bytes)?;
     let document = Document::parse(text).map_err(|error| error.to_string())?;
     let configuration = owner(&document, "Configuration")?;
+    additional_language_registration(configuration, target)
+}
+
+pub(crate) fn additional_language_registration(
+    configuration: Node<'_, '_>,
+    target: &str,
+) -> Result<Vec<String>, String> {
     let properties = child(configuration, "Properties")?;
     let (_, default) = scalar(properties, "Configuration", "DefaultLanguage")?;
     let default = default

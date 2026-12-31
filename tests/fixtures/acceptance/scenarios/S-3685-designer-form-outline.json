@@ -1,0 +1,121 @@
+{
+  "id": "S-3685-designer-form-outline",
+  "issue": 3685,
+  "area": "Код BSL",
+  "task": "Открыть вкладку «Структура» модуля формы списка «Команды» и найти процедуру открытия формы.",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Команды.Form.ФормаСписка",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/5/at",
+          "eq": "main:Catalog.Команды.Form.ФормаСписка.Module"
+        }
+      ],
+      "captures": {
+        "modules": {
+          "pointer": "/data/branches/5/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.modules",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Команды.Form.ФормаСписка.Module.Form"
+        },
+        {
+          "pointer": "/data/items/0/props/role",
+          "eq": "Form"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Команды.Form.ФормаСписка.Module.Form.Method",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/title",
+          "eq": "SharedHandler"
+        },
+        {
+          "pointer": "/data/items/0/props/declarationLine",
+          "eq": 2
+        }
+      ],
+      "captures": {
+        "method": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Команды.Form.ФормаСписка.Module.Form.Region",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Команды.Form.ФормаСписка.Event",
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/18/props/eventId",
+          "eq": "OnOpen"
+        },
+        {
+          "pointer": "/data/items/18/props/state",
+          "eq": "implemented"
+        },
+        {
+          "pointer": "/data/items/18/props/implementationAt",
+          "eq": "$capture.method"
+        }
+      ]
+    }
+  ],
+  "workspace": "tests/fixtures/acceptance/workspace-form-handler-binding",
+  "journey": {
+    "client": "designer",
+    "request": "Открыть вкладку «Структура» модуля формы списка «Команды» и найти процедуру открытия формы.",
+    "outcome": "У события открытия есть реализация SharedHandler. Объявление этой процедуры находится на второй строке модуля.",
+    "last": 5
+  }
+}
