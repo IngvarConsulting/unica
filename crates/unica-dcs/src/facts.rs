@@ -51,6 +51,19 @@ pub struct DcsInfoField {
     pub field: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribute_use_restriction: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_expression: Option<Vec<serde_json::Map<String, serde_json::Value>>>,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_parameters: Option<Vec<DcsInputParameter>>,
+    /// Public property names for which a declaration was only partially readable.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub incomplete_properties: Vec<&'static str>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -79,6 +92,11 @@ pub struct DcsInfoCalculatedField {
     /// boolean cannot carry the answer the retired `calculated` report printed.
     /// `null` when the field declares no restriction at all.
     pub restrictions: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_restriction: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Public property names for which a declaration was only partially readable.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub incomplete_properties: Vec<&'static str>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -110,6 +128,13 @@ pub struct DcsInfoParameter {
     /// means the parameter cannot be used as a field, which the retired
     /// `params` report printed as `[noField]`.
     pub available_as_field: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_values: Option<Vec<DcsAvailableValue>>,
+    #[serde(rename = "use", skip_serializing_if = "Option::is_none")]
+    pub usage: Option<String>,
+    /// Public property names for which a declaration was only partially readable.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub incomplete_properties: Vec<&'static str>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -160,4 +185,37 @@ pub struct DcsInfoStructureItem {
     pub kind: String,
     /// Fields the item groups by; empty for a detail item.
     pub group_by: Vec<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DcsInputParameter {
+    pub parameter: String,
+    pub choice_parameters: Vec<DcsChoiceParameter>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DcsChoiceParameter {
+    pub choice_parameter: String,
+    pub values: Vec<DcsChoiceValue>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DcsChoiceValue {
+    pub value_type: &'static str,
+    pub value: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DcsAvailableValue {
+    /// None means omitted, Some(Null) means explicitly nil.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_type: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<String>,
 }

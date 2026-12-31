@@ -323,3 +323,133 @@ fn dcs_localized_values_keep_all_languages_in_source_order() {
         assert_eq!(read(&malformed).variants[0].presentation, None);
     }
 }
+
+fn declarations(body: &str) -> serde_json::Value {
+    let xml = format!(
+        r#"<DataCompositionSchema xmlns="http://v8.1c.ru/8.1/data-composition-system/schema"
+            xmlns:c="http://v8.1c.ru/8.1/data-composition-system/common"
+            xmlns:e="http://v8.1c.ru/8.1/data/enterprise/current-config"
+            xmlns:d="http://v8.1c.ru/8.1/data/core" xmlns:bad="urn:foreign"
+            xmlns:x="http://www.w3.org/2001/XMLSchema-instance"
+            xmlns:n="http://www.w3.org/2001/XMLSchema">{body}</DataCompositionSchema>"#
+    );
+    serde_json::to_value(read(&xml)).unwrap()
+}
+
+#[test]
+fn dcs_field_declarations_bind_namespaces_and_keep_order_and_false() {
+    let data = declarations(
+        r#"<dataSet><name>Set</name><field><dataPath>Field</dataPath>
+          <role><c:dimension>false</c:dimension><c:periodNumber>8</c:periodNumber><c:periodType>Additional</c:periodType></role>
+          <orderExpression><c:expression>A</c:expression><c:autoOrder>false</c:autoOrder></orderExpression>
+          <orderExpression><c:expression>B</c:expression><c:orderType>Desc</c:orderType></orderExpression>
+          <attributeUseRestriction><condition>true</condition></attributeUseRestriction>
+          <valueType><d:Type>e:CatalogRef.Segments</d:Type></valueType>
+        </field></dataSet>
+        <calculatedField><dataPath>A</dataPath>
+          <useRestriction><group>true</group><field>false</field><condition>true</condition></useRestriction>
+        </calculatedField><calculatedField><dataPath>B</dataPath></calculatedField>"#,
+    );
+    let field = &data["dataSets"][0]["fields"][0];
+    assert_eq!(
+        field["role"],
+        json!({"dimension":false,"periodNumber":8,"periodType":"Additional"})
+    );
+    assert_eq!(
+        field["orderExpression"],
+        json!([{"expression":"A","autoOrder":false},{"expression":"B","orderType":"Desc"}])
+    );
+    assert_eq!(field["attributeUseRestriction"], json!({"condition":true}));
+    assert_eq!(field["type"], "CatalogRef.Segments");
+    let calculated = &data["calculatedFields"];
+    assert_eq!(calculated[0]["restrictions"], json!(["group", "condition"]));
+    assert_eq!(
+        calculated[0]["useRestriction"],
+        json!({"group":true,"field":false,"condition":true})
+    );
+    assert!(calculated[1].get("useRestriction").is_none());
+}
+
+#[test]
+fn dcs_available_values_distinguish_omission_nil_and_typed_values() {
+    let data = declarations(
+        r#"<parameter><name>P</name><use>Auto</use>
+           <availableValue><presentation x:type="d:LocalStringType">
+             <d:item><d:lang>en</d:lang><d:content>No</d:content></d:item>
+             <d:item><d:lang>ru</d:lang><d:content>Нет</d:content></d:item>
+           </presentation></availableValue>
+           <availableValue><value x:nil="true"/></availableValue>
+           <availableValue><value x:type="n:decimal">1.25</value></availableValue>
+           <availableValue><value x:type="n:boolean">false</value></availableValue>
+           <availableValue><value x:type="n:decimal">1.25</value></availableValue>
+        </parameter>"#,
+    );
+    let p = &data["parameters"][0];
+    assert_eq!(p["use"], "Auto");
+    assert_eq!(
+        p["availableValues"],
+        json!([
+            {"presentation":"en = 'No'; ru = 'Нет'"},{"value":null},
+            {"value":1.25,"valueType":"xs:decimal"},{"value":false,"valueType":"xs:boolean"},
+            {"value":1.25,"valueType":"xs:decimal"}
+        ])
+    );
+}
+
+#[test]
+fn dcs_invalid_nil_and_non_qnames_are_reported_without_inventing_values() {
+    let data = declarations(
+        r#"<dataSet><name>Set</name><field><dataPath>Field</dataPath>
+           <valueType><d:Type>e:CatalogRef.A|CatalogRef.B</d:Type></valueType>
+           <role><c:dimension x:nil="true">false</c:dimension></role>
+           <orderExpression><c:expression>  A &amp; B  </c:expression></orderExpression>
+        </field></dataSet>
+        <parameter><name>P</name><use>Always</use>
+           <availableValue><value x:type="n:boolean" x:nil="unknown">true</value></availableValue>
+        </parameter>"#,
+    );
+    let field = &data["dataSets"][0]["fields"][0];
+    assert!(field.get("type").is_none());
+    assert!(field.get("role").is_none());
+    assert_eq!(field["orderExpression"][0]["expression"], "  A & B  ");
+    let p = &data["parameters"][0];
+    assert!(p.get("availableValues").is_none());
+    assert_eq!(p["incompleteProperties"], json!(["availableValues"]));
+    assert_eq!(p["use"], "Always");
+}
+
+#[test]
+fn dcs_catalog_type_resolves_the_default_namespace_at_the_type_element() {
+    let data = declarations(
+        r#"<dataSet><name>Set</name>
+          <field><dataPath>A</dataPath>
+            <valueType><d:Type xmlns="http://v8.1c.ru/8.1/data/enterprise/current-config">CatalogRef.Segments</d:Type></valueType>
+          </field>
+          <field><dataPath>B</dataPath>
+            <valueType><d:Type xmlns="urn:foreign">CatalogRef.Segments</d:Type></valueType>
+          </field>
+        </dataSet>"#,
+    );
+    let fields = &data["dataSets"][0]["fields"];
+    assert_eq!(fields[0]["type"], "CatalogRef.Segments");
+    assert!(fields[0].get("incompleteProperties").is_none());
+    assert!(fields[1].get("type").is_none());
+    assert_eq!(fields[1]["incompleteProperties"], json!(["type"]));
+}
+
+#[test]
+fn dcs_empty_translation_list_does_not_remove_the_available_value() {
+    let data = declarations(
+        r#"<parameter><name>P</name>
+          <availableValue><value x:type="n:boolean">false</value>
+            <presentation x:type="d:LocalStringType"/>
+          </availableValue>
+        </parameter>"#,
+    );
+    let p = &data["parameters"][0];
+    assert_eq!(
+        p["availableValues"],
+        json!([{"value":false,"valueType":"xs:boolean"}])
+    );
+    assert!(p.get("incompleteProperties").is_none());
+}

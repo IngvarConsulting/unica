@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<DataCompositionSchema xmlns="http://v8.1c.ru/8.1/data-composition-system/schema"
+ xmlns:co="http://v8.1c.ru/8.1/data-composition-system/common"
+ xmlns:cor="http://v8.1c.ru/8.1/data-composition-system/core"
+ xmlns:appData="http://v8.1c.ru/8.1/data/enterprise/current-config"
+ xmlns:v8="http://v8.1c.ru/8.1/data/core"
+ xmlns:xs="http://www.w3.org/2001/XMLSchema"
+ xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+ <dataSource><name>LocalSource</name><dataSourceType>Local</dataSourceType></dataSource>
+ <dataSet xsi:type="DataSetQuery">
+  <name>НаборДанных</name>
+  <field xsi:type="DataSetFieldField">
+   <dataPath>ПериодГод</dataPath><field>ПериодГод</field>
+   <role><co:periodNumber>8</co:periodNumber><co:periodType>Additional</co:periodType></role>
+  </field>
+  <field xsi:type="DataSetFieldField">
+   <dataPath>Номенклатура</dataPath><field>Номенклатура</field>
+   <title xsi:type="v8:LocalStringType"><v8:item><v8:lang>ru</v8:lang><v8:content>Номенклатура</v8:content></v8:item></title>
+   <role><co:dimension>true</co:dimension></role>
+  </field>
+  <field xsi:type="DataSetFieldField">
+   <dataPath>Регистратор</dataPath><field>Регистратор</field>
+   <attributeUseRestriction><condition>true</condition></attributeUseRestriction>
+   <role><co:periodNumber>1</co:periodNumber><co:periodType>Main</co:periodType><co:ignoreNullValues>true</co:ignoreNullValues></role>
+   <orderExpression><co:expression>Регистратор</co:expression><co:orderType>Asc</co:orderType><co:autoOrder>false</co:autoOrder></orderExpression>
+  </field>
+  <field xsi:type="DataSetFieldField">
+   <dataPath>СегментНоменклатуры</dataPath><field>СегментНоменклатуры</field>
+   <valueType><v8:Type>appData:CatalogRef.СегментыНоменклатуры</v8:Type></valueType>
+   <inputParameters>
+    <cor:item>
+     <cor:parameter>ПараметрыВыбора</cor:parameter>
+     <cor:value xsi:type="cor:ChoiceParameters">
+      <cor:item>
+       <cor:choiceParameter>Отбор.СпособФормирования</cor:choiceParameter>
+       <cor:value xsi:type="cor:DesignTimeValue">ПериодическиОбновлять</cor:value>
+       <cor:value xsi:type="cor:DesignTimeValue">ФормироватьВручную</cor:value>
+      </cor:item>
+     </cor:value>
+    </cor:item>
+   </inputParameters>
+  </field>
+  <dataSource>LocalSource</dataSource>
+  <query>ВЫБРАТЬ 2026 КАК ПериодГод, 1 КАК Номенклатура, 2 КАК Регистратор, 3 КАК СегментНоменклатуры</query>
+ </dataSet>
+ <calculatedField>
+  <dataPath>ЕдиницаОтчета</dataPath><expression>Номенклатура.ЕдиницаИзмерения</expression>
+  <title xsi:type="v8:LocalStringType"><v8:item><v8:lang>ru</v8:lang><v8:content>Единица отчета</v8:content></v8:item></title>
+  <useRestriction><field>true</field><condition>true</condition><group>true</group><order>true</order></useRestriction>
+ </calculatedField>
+ <calculatedField><dataPath>Номенклатура.ЕдиницаИзмерения</dataPath><expression>Номенклатура.ЕдиницаХранения</expression></calculatedField>
+ <parameter>
+  <name>ЕдиницыКоличества</name>
+  <valueType><v8:Type>xs:decimal</v8:Type></valueType>
+  <availableValue>
+   <value xsi:nil="true"/>
+   <presentation xsi:type="v8:LocalStringType"><v8:item><v8:lang>ru</v8:lang><v8:content>В единицах хранения</v8:content></v8:item></presentation>
+  </availableValue>
+  <availableValue>
+   <value xsi:type="xs:decimal">1</value>
+   <presentation xsi:type="v8:LocalStringType"><v8:item><v8:lang>ru</v8:lang><v8:content>В единицах для отчетов</v8:content></v8:item></presentation>
+  </availableValue>
+  <use>Always</use>
+ </parameter>
+ <parameter>
+  <name>КоличественныеИтогиПоЕдИзм</name>
+  <valueType><v8:Type>xs:boolean</v8:Type></valueType>
+  <availableValue>
+   <value xsi:type="xs:boolean">true</value>
+   <presentation xsi:type="v8:LocalStringType"><v8:item><v8:lang>ru</v8:lang><v8:content>С учетом единиц измерения</v8:content></v8:item></presentation>
+  </availableValue>
+  <availableValue>
+   <value xsi:type="xs:boolean">false</value>
+   <presentation xsi:type="v8:LocalStringType"><v8:item><v8:lang>ru</v8:lang><v8:content>Без учета единиц измерения</v8:content></v8:item></presentation>
+  </availableValue>
+  <use>Always</use>
+ </parameter>
+ <parameter><name>ИспользуетсяОтборПоПересчетуТоваров</name><availableAsField>false</availableAsField></parameter>
+</DataCompositionSchema>

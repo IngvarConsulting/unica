@@ -111,7 +111,20 @@ pub(crate) fn properties(reader: LogicalReader, kind: NodeKind) -> &'static [Pro
             }
         }
         (LogicalReader::Dcs, NodeKind::Field) => {
-            const { &[write("field", "field.set"), write("title", "field.set")] }
+            const {
+                &[
+                    write("field", "field.set"),
+                    write("title", "field.set"),
+                    write("role", "fieldRole.set"),
+                    write("attributeUseRestriction", "field.set"),
+                    write("type", "field.set"),
+                    observed("orderExpression", "Ordering declared by the dataset field"),
+                    observed(
+                        "inputParameters",
+                        "Choice parameters declared by the dataset field",
+                    ),
+                ]
+            }
         }
         (LogicalReader::Dcs, NodeKind::Parameter) => {
             const {
@@ -125,6 +138,8 @@ pub(crate) fn properties(reader: LogicalReader, kind: NodeKind) -> &'static [Pro
                     ),
                     write("expression", "parameter.set"),
                     write("availableAsField", "parameter.set"),
+                    write("availableValues", "parameter.set"),
+                    write("use", "parameter.set"),
                     input(write("useRestriction", "parameter.set"), "restricted"),
                 ]
             }
@@ -145,6 +160,7 @@ pub(crate) fn properties(reader: LogicalReader, kind: NodeKind) -> &'static [Pro
                 &[
                     write("expression", "calculatedField.set"),
                     write("title", "calculatedField.set"),
+                    write("useRestriction", "calculatedField.set"),
                 ]
             }
         }
@@ -299,7 +315,19 @@ pub(super) fn direct_props(
                 .and_then(|property| {
                     if reader == LogicalReader::Xdto && kind == NodeKind::Property
                         || reader == LogicalReader::Dcs
-                            && matches!(spec.name, "title" | "presentation")
+                            && matches!(
+                                (kind, spec.name),
+                                (_, "title" | "presentation")
+                                    | (
+                                        NodeKind::Field,
+                                        "role"
+                                            | "attributeUseRestriction"
+                                            | "orderExpression"
+                                            | "inputParameters"
+                                    )
+                                    | (NodeKind::CalculatedField, "useRestriction")
+                                    | (NodeKind::Parameter, "availableValues")
+                            )
                     {
                         bounded_prop(spec.name, property)
                     } else {

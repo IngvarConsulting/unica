@@ -293,11 +293,12 @@ fn project_dcs(
             format!("DCS {} `{name}` was not found", detail.kind().as_str()),
         )
     })?;
-    Ok(NodeViewData::Node(NodeView::new(
-        address.to_string(),
-        detail.kind().as_str(),
+    Ok(NodeViewData::Node(node_with_title(
+        LogicalReader::Dcs,
+        address,
+        detail.kind(),
+        item,
         name,
-        reader_node_props(LogicalReader::Dcs, detail.kind(), item),
     )))
 }
 
@@ -2414,10 +2415,30 @@ fn node_from_value(
                 })
         })
         .unwrap_or_else(|| kind.as_str().to_string());
+    node_with_title(reader, address, kind, value, &title)
+}
+
+fn node_with_title(
+    reader: LogicalReader,
+    address: &QualifiedAddress,
+    kind: NodeKind,
+    value: &Value,
+    title: &str,
+) -> NodeView {
     let props = reader_node_props(reader, kind, value);
-    let limits = dropped_by_size(value, &props, address, |probe| {
+    let mut limits = dropped_by_size(value, &props, address, |probe| {
         reader_node_props(reader, kind, probe)
     });
+    if reader == LogicalReader::Dcs {
+        for name in value["incompleteProperties"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            limits.push(format!("Could not read all declarations of {name}"));
+        }
+    }
     let node = NodeView::new(address.to_string(), kind.as_str(), title, props);
     if limits.is_empty() {
         node
