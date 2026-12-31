@@ -407,3 +407,102 @@ fn project_history_rejects_repeated_keys_in_terminal_objects() {
         assert!(serde_json::from_str::<Unique>(&invalid).is_err(), "{old}");
     }
 }
+
+struct TestEvents(Vec<u8>);
+
+type Sink<'a> = dyn FnMut(usize, &[u8]) -> StreamControl + 'a;
+type Stream = Result<ProcessStreamOutput, ProcessStreamFailure>;
+
+impl ProcessRunner for TestEvents {
+    fn run(&self, _: &ProcessCommand) -> Result<ProcessOutput, String> {
+        panic!("event output must be streamed")
+    }
+
+    fn run_streaming_staged(&self, _: &ProcessCommand, max: usize, emit: &mut Sink<'_>) -> Stream {
+        let mut line_error = None;
+        for (index, record) in self.0.split_inclusive(|byte| *byte == b'\n').enumerate() {
+            let line = record.strip_suffix(b"\n").unwrap_or(record);
+            if line.len() > max {
+                line_error = Some((index + 1, "line too long".to_owned()));
+            } else {
+                emit(index + 1, line);
+            }
+        }
+
+        Ok(ProcessStreamOutput {
+            status_success: false,
+            status: "3".into(),
+            stderr: String::new(),
+            timed_out: false,
+            cancelled: false,
+            stopped_by_consumer: false,
+            line_error,
+        })
+    }
+}
+
+fn test_command() -> ProcessCommand {
+    let mut cmd = command(true);
+    cmd.args = ["--json-message", "test", "yaxunit"]
+        .map(String::from)
+        .to_vec();
+    cmd
+}
+
+#[test]
+fn export_still_rejects_bad_frames_and_keeps_observing_steps() {
+    let mut cmd = command(true);
+    cmd.args = ["--json-message", "pull"].map(String::from).to_vec();
+    let terminal = r#"{"command":"pull","ok":false}"#;
+    let step = r#"{"version":2,"event":"step","command":"pull","phase":"load","step_index":1,"step_count":1}"#;
+    let bad = TestEvents(format!("bad JSON\n{step}\n{terminal}\n").into_bytes());
+    let result = run(&bad, cmd.clone(), true).unwrap();
+    assert!(cmd.cancellation.task_progress().is_some());
+    assert!(result.stdout_truncated && result.stdout.is_empty());
+
+    let repeated = TestEvents(format!("{terminal}\n{terminal}").into_bytes());
+    let result = run(&repeated, cmd, true).unwrap();
+    assert!(result.stdout_truncated && result.stdout.is_empty());
+}
+
+#[test]
+fn the_final_event_line_uses_the_commands_stdout_budget() {
+    use super::super::v13_infobase_exports::RUNNER_OUTPUT_LIMIT;
+    use unica_execution_contract::result_size::MAX_CANONICAL_RESULT_BYTES;
+
+    let mut cmd = test_command();
+    cmd.capture_limits = Some((MAX_CANONICAL_RESULT_BYTES, RUNNER_OUTPUT_LIMIT));
+    let mut terminal = br#"{"command":"test","ok":false}"#.to_vec();
+    terminal.resize(MAX_CANONICAL_RESULT_BYTES, b' ');
+    let mut events = TestEvents(terminal);
+    let output = run(&events, cmd.clone(), true).unwrap();
+    assert!(!output.stdout_truncated);
+    assert_eq!(output.stdout.as_bytes(), events.0);
+
+    events.0.push(b'\n');
+    assert!(!run(&events, cmd.clone(), true).unwrap().stdout_truncated);
+    events.0.pop();
+    events.0.extend_from_slice(b"\r\n");
+    assert!(run(&events, cmd, true).unwrap().stdout_truncated);
+    events.0.truncate(RUNNER_OUTPUT_LIMIT + 1);
+    assert!(run(&events, command(true), true).unwrap().stdout_truncated);
+}
+
+#[test]
+fn events_require_one_final_json_record_and_report_encoding_separately() {
+    let terminal = r#"{"command":"test","ok":false}"#;
+    let step = r#"{"version":2,"event":"step","command":"test","phase":"test","step_index":1,"step_count":1}"#;
+    for invalid in [
+        step.to_owned(),
+        format!("{terminal}\n{terminal}"),
+        format!("{terminal}\n{step}"),
+        format!("not JSON\n{terminal}"),
+    ] {
+        let output = run(&TestEvents(invalid.into_bytes()), test_command(), true).unwrap();
+        assert!(output.stdout.is_empty());
+        assert!(!output.stdout_truncated && !output.stdout_had_invalid_utf8);
+    }
+
+    let output = run(&TestEvents(vec![0xff]), test_command(), true).unwrap();
+    assert!(output.stdout_had_invalid_utf8 && !output.stdout_truncated);
+}
