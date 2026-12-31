@@ -61,8 +61,12 @@ impl Form {
     }
 
     fn preview(&self, name: &str) -> DomainResult {
+        self.preview_edit(json!({"at":format!("main:Document.Order.Form.Main.Item.{name}"),"ops":[{"op":"item.remove"}]}))
+    }
+
+    fn preview_edit(&self, args: serde_json::Value) -> DomainResult {
         let before = unica_workspace::test_support::tree_snapshot(&self.source);
-        let result = self.apply(json!({"at":format!("main:Document.Order.Form.Main.Item.{name}"),"ops":[{"op":"item.remove"}]}));
+        let result = self.apply(args);
         assert_eq!(
             unica_workspace::test_support::tree_snapshot(&self.source),
             before
@@ -71,7 +75,10 @@ impl Form {
     }
 
     fn refuses(&self, name: &str, reasons: &[&str]) {
-        let result = self.preview(name);
+        Self::assert_refusal(self.preview(name), reasons);
+    }
+
+    fn assert_refusal(result: DomainResult, reasons: &[&str]) {
         assert!(!result.ok, "{result:?}");
         assert!(result
             .data
@@ -139,4 +146,58 @@ fn removal_refuses_surviving_references_to_a_child() {
 fn removal_preview_validates_the_remaining_form() {
     let form = Form::new(r#"<InputField name="AlreadyInvalid" id="9"/>"#, "");
     form.refuses("Target", &["AlreadyInvalid", "missing companion"]);
+}
+
+/// rule: INV.SOURCE.FORM-ELEMENT-REMOVAL-TARGET
+#[test]
+fn extension_address_excludes_inherited_items_from_removal() {
+    let mut form = Form::new(
+        "",
+        r#"<BaseForm version="2.20"><AutoCommandBar name="FormCommandBar" id="-1"/><ChildItems><InputField name="Inherited" id="10"><ContextMenu name="InheritedMenu" id="11"/><ExtendedTooltip name="InheritedTip" id="12"/></InputField></ChildItems><Attributes/><Commands/></BaseForm>"#,
+    );
+    let root = form.workspace.path();
+    std::fs::write(
+        root.join("v8project.yaml"),
+        "format: DESIGNER
+source-set:
+  - name: ext
+    type: EXTENSION
+    path: src
+",
+    )
+    .unwrap();
+    form.runtime = V5CanonicalInvocationRuntime::new(
+        Arc::new(crate::infrastructure::daemon::v13_service::CanonicalV13ReadService::default()),
+        Arc::new(TokioClock),
+    );
+    let remove = |name: &str| {
+        form.preview_edit(json!({
+            "at":format!("ext:Document.Order.Form.Main.Item.{name}"),
+            "ops":[{"op":"item.remove"}]
+        }))
+    };
+    let control = remove("Target");
+    assert!(control.ok, "{control:?}");
+    Form::assert_refusal(remove("Inherited"), &["not_found", "Inherited"]);
+}
+
+/// rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION
+#[test]
+fn edit_preview_rejects_a_new_field_bound_to_a_missing_attribute() {
+    let form = Form::new("", "");
+    let xml = std::fs::read_to_string(form.path()).unwrap();
+    std::fs::write(form.path(), xml.replace("<Attributes/>", r#"<Attributes><Attribute name="Available" id="1"><Type xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema"><v8:Type>xs:string</v8:Type></Type></Attribute></Attributes>"#)).unwrap();
+    let add = |path: &str| {
+        form.preview_edit(json!({
+        "at":"main:Document.Order.Form.Main",
+        "ops":[{"op":"item.add","args":{"items":[{"name":"Added","type":"InputField","path":path}]}}]
+    }))
+    };
+    let valid = add("Available");
+    assert!(valid.ok, "{valid:?}");
+    assert!(valid.data.unwrap()["executionToken"].is_string());
+    Form::assert_refusal(
+        add("Missing"),
+        &["Added", "DataPath", "attribute 'Missing' not found"],
+    );
 }
