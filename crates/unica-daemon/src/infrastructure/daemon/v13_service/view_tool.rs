@@ -463,15 +463,12 @@ impl CanonicalV13ReadService {
                         }
                         QualifiedAddress::parse(&format!("{}.Module.{role}", entry.at())).ok()
                     });
-                    let mut answer = service.view_preloaded_collection(
+                    let answer = service.view_preloaded_collection(
                         request,
                         &owner,
                         expected_revision,
                         Some(data),
                     );
-                    if let Some(reason) = summary.reason {
-                        answer.warnings.push(json!({"callGraph": reason}));
-                    }
                     enforce_view_result_limit(answer, at)
                 }
                 Err(refusal) => *refusal,

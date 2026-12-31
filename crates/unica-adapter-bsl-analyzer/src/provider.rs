@@ -190,6 +190,13 @@ impl<'a> BslAnalyzerProvider<'a> {
             stderr: None,
             data: None,
         };
+
+        let unavailable = || {
+            format!(
+                "{} could not reach the call graph",
+                ProviderId::BslAnalyzer.as_str()
+            )
+        };
         let output = match if cancellation.is_cancelled() {
             Err(cancelled_error("bsl-analyzer graph stopped before request"))
         } else {
@@ -197,8 +204,11 @@ impl<'a> BslAnalyzerProvider<'a> {
                 .finite_remaining()
                 .map_err(|error| error.to_string())
                 .and_then(|timeout| {
+                    // Канал возвращает произвольный текст, в том числе путь или
+                    // сообщение, похожее на подтверждённый отказ узла графа.
                     self.client
                         .call("graph", context, arguments, timeout, cancellation)
+                        .map_err(|_| unavailable())
                 })
         } {
             Ok(output) => output,
@@ -207,10 +217,7 @@ impl<'a> BslAnalyzerProvider<'a> {
             // вызовов нет.
             Err(error) => {
                 outcome.ok = false;
-                outcome.summary = format!(
-                    "{} could not reach the call graph",
-                    ProviderId::BslAnalyzer.as_str()
-                );
+                outcome.summary = unavailable();
                 outcome.errors = vec![error];
                 outcome.data = Some(CodeIntelligenceReadData::CallGraph(CallGraphResult {
                     state: CallGraphState::Unavailable,
@@ -246,16 +253,19 @@ impl<'a> BslAnalyzerProvider<'a> {
                 };
                 outcome.data = Some(CodeIntelligenceReadData::CallGraph(result));
             }
-            // Неизвестный узел и прочие названные отказы анализатора остаются
-            // отказами: подставить за них пустую страницу значило бы сказать
-            // «вызовов нет» там, где метода нет вовсе.
             Err(error) => {
                 outcome.ok = false;
                 outcome.summary = format!(
                     "{} refused the call graph request",
                     ProviderId::BslAnalyzer.as_str()
                 );
-                outcome.errors = vec![error];
+
+                if let Some(graph) = missing_graph_node(&value, id) {
+                    outcome.errors = vec!["node not found in the call graph snapshot".into()];
+                    outcome.data = Some(CodeIntelligenceReadData::CallGraph(graph));
+                } else {
+                    outcome.errors = vec![error];
+                }
             }
         }
         Ok(outcome)
@@ -926,6 +936,24 @@ pub fn parse_bsl_analyzer_header(
         kind: Some(kind.to_string()),
         snippet: String::new(),
         attributes,
+    })
+}
+
+/// Узла может ещё не быть в снимке, хотя метод уже есть в исходниках.
+/// Метаданные снимка относятся к запросу лишь при совпадении идентификатора.
+fn missing_graph_node(value: &Value, id: &str) -> Option<CallGraphResult> {
+    let result = &value["result"];
+    if result["error"] != "not_found" || result["id"].as_str() != Some(id) {
+        return None;
+    }
+
+    Some(CallGraphResult {
+        state: CallGraphState::Unavailable,
+        total: None,
+        edges: Vec::new(),
+        revision: Some(value["revision"].as_u64()?),
+        stale: value["stale"].as_bool(),
+        complete: false,
     })
 }
 

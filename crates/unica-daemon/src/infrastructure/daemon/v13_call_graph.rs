@@ -30,12 +30,9 @@ impl From<String> for CallGraphFetchError {
 pub(super) struct CallGraphSummary {
     pub(super) callers: CallGraphResult,
     pub(super) callees: CallGraphResult,
-    /// Почему граф недоступен, если он недоступен.
-    ///
-    /// Состояние `unavailable` без причины прячет её: читатель видит, что
-    /// графа нет, и не знает, движок не поставлен или запрос не дошёл. Причина
-    /// идёт предупреждением ответа, а не подменяет состояние.
-    pub(super) reason: Option<String>,
+    /// У направлений одного метода могут быть разные причины недоступности.
+    caller_reason: Option<String>,
+    callee_reason: Option<String>,
 }
 
 impl CallGraphSummary {
@@ -288,7 +285,12 @@ pub(super) fn unready_branch_result(
     let mut result = DomainResult::success("call graph branch is not ready");
     result.at = Some(at.to_string());
     result.data = Some(data);
-    if let Some(reason) = &summary.reason {
+
+    let reason = match direction {
+        CallGraphDirection::Callers => &summary.caller_reason,
+        CallGraphDirection::Callees => &summary.callee_reason,
+    };
+    if let Some(reason) = reason {
         result.warnings.push(json!({"callGraph": reason}));
     }
     result
@@ -333,18 +335,17 @@ pub(super) fn fetch_summary(
     let (context, _scope) = ports.resolve_code_search_context(workspace, &args)?;
     let registry = ports.code_intelligence_registry()?;
     let id = identity.to_analyzer_id();
-    let mut answers = Vec::with_capacity(2);
-    let mut reason = None;
-    for direction in [CallGraphDirection::Callers, CallGraphDirection::Callees] {
+
+    let fetch = |direction| {
         let Some(provider) =
             registry.provider_for(unica_code_intelligence::model::ProviderCapability::CallGraph)
         else {
-            return Ok(CallGraphSummary {
-                callers: unavailable(),
-                callees: unavailable(),
-                reason: Some("no code intelligence provider implements the call graph".to_string()),
-            });
+            return (
+                unavailable(),
+                Some("no code intelligence provider implements the call graph".to_string()),
+            );
         };
+
         let outcome = unica_code_intelligence::coordinator::execute_provider_read(
             provider,
             unica_code_intelligence::model::CodeIntelligenceReadRequest::CallGraph {
@@ -356,36 +357,32 @@ pub(super) fn fetch_summary(
             budget,
             cancellation,
         );
-        answers.push(match outcome {
-            Ok(outcome) => match outcome.data {
-                Some(unica_code_intelligence::model::CodeIntelligenceReadData::CallGraph(
-                    result,
-                )) => {
-                    if result.state == CallGraphState::Unavailable && reason.is_none() {
-                        reason = outcome.errors.first().cloned();
-                    }
-                    result
-                }
-                // Провайдер ответил, но не графом: это дефект провода, и он
-                // назван недоступностью, а не нулём.
-                _ => {
-                    reason = Some(format!(
-                        "{} answered without a call graph",
-                        outcome.provider.provider
-                    ));
-                    unavailable()
-                }
-            },
-            Err(error) => {
-                if reason.is_none() {
-                    reason = Some(error);
-                }
-                unavailable()
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => return (unavailable(), Some(error)),
+        };
+
+        match outcome.data {
+            Some(unica_code_intelligence::model::CodeIntelligenceReadData::CallGraph(result)) => {
+                let reason = if result.state == CallGraphState::Unavailable {
+                    outcome.errors.into_iter().next()
+                } else {
+                    None
+                };
+                (result, reason)
             }
-        });
-    }
-    let callees = answers.pop().expect("два направления");
-    let callers = answers.pop().expect("два направления");
+            _ => (
+                unavailable(),
+                Some(format!(
+                    "{} answered without a call graph",
+                    outcome.provider.provider
+                )),
+            ),
+        }
+    };
+
+    let (callers, caller_reason) = fetch(CallGraphDirection::Callers);
+    let (callees, callee_reason) = fetch(CallGraphDirection::Callees);
     if callers.state == CallGraphState::Ready
         && callees.state == CallGraphState::Ready
         && callers.revision != callees.revision
@@ -395,7 +392,8 @@ pub(super) fn fetch_summary(
     Ok(CallGraphSummary {
         callers,
         callees,
-        reason,
+        caller_reason,
+        callee_reason,
     })
 }
 
@@ -494,7 +492,8 @@ mod tests {
                     .collect(),
             ),
             callees: ready(0, Vec::new()),
-            reason: None,
+            caller_reason: None,
+            callee_reason: None,
         };
         first.callers.complete = false;
         assert_eq!(
@@ -550,7 +549,8 @@ mod tests {
                     .collect(),
             ),
             callees: ready(0, Vec::new()),
-            reason: None,
+            caller_reason: None,
+            callee_reason: None,
         };
         first.callers.complete = false;
         let mut full = first.clone();
@@ -600,6 +600,32 @@ mod tests {
             Err(CompleteBranchError::Incomplete)
         ));
 
+        // Повторная выборка сообщает причину и ревизию нового снимка.
+        let mut missing = first.clone();
+        missing.callers = CallGraphResult {
+            revision: Some(2),
+            stale: Some(true),
+            ..super::unavailable()
+        };
+        missing.caller_reason = Some("node not found in the call graph snapshot".into());
+        let (refused, _): (CallGraphSummary, Option<()>) =
+            complete_branch((first.clone(), None), CallGraphDirection::Callers, |_| {
+                Ok::<_, ()>((missing, None))
+            })
+            .unwrap();
+        let answer = unready_branch_result(&at, CallGraphDirection::Callers, &refused);
+        let data = answer.data.unwrap();
+        assert_eq!(
+            data["props"],
+            json!({"callGraph": "unavailable", "graphRevision": 2, "stale": true})
+        );
+        assert_eq!(
+            answer.warnings[0]["callGraph"],
+            "node not found in the call graph snapshot"
+        );
+        assert!(data.get("items").is_none() && data.get("total").is_none());
+        assert!(answer.page.is_none() && answer.cursor.is_none());
+
         let mut unavailable = first.clone();
         unavailable.callers = CallGraphResult {
             state: CallGraphState::Unavailable,
@@ -648,7 +674,8 @@ mod tests {
                         ..ready(73, Vec::new())
                     },
                     callees: ready(0, Vec::new()),
-                    reason: None,
+                    caller_reason: None,
+                    callee_reason: None,
                 },
                 None,
             ),
@@ -760,7 +787,8 @@ mod tests {
         );
 
         let summary = CallGraphSummary {
-            reason: None,
+            caller_reason: None,
+            callee_reason: None,
             callers: ready(
                 3,
                 vec![
@@ -870,7 +898,8 @@ mod tests {
                     CallEdgeProvenance::Resolved,
                 )],
             ),
-            reason: None,
+            caller_reason: None,
+            callee_reason: None,
         };
 
         assert!(!summary.names_a_peer_by_file(CallGraphDirection::Callers));
