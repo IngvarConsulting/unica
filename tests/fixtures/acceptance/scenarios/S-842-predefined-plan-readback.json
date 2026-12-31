@@ -1,0 +1,421 @@
+{
+  "id": "S-842-predefined-plan-readback",
+  "issue": 842,
+  "area": "Метаданные",
+  "task": "Сверить новые предопределённые элементы двух планов по списку и по имени. Повторить добавление с теми же данными и проверить отсутствие дублей.",
+  "workspace": "tests/fixtures/acceptance/workspace-predefined-data-update",
+  "journey": {
+    "client": "agent",
+    "request": "В плане счетов Codes добавь предопределённый пассивный забалансовый счёт Гарантии с описанием «Полученные гарантии», кодом 002 и порядком « 02.1». В плане видов характеристик Codes добавь предопределённую характеристику Отметка с описанием «Отметка проверки» и кодом 003 для булевых значений и строк переменной длины до 24 символов. Сверь записи с их карточками и проверь, что оба элемента First сохранились.",
+    "outcome": "В каждом плане два элемента. Первым остался прежний First. У счёта Гарантии с кодом 002 подтверждены вид «Пассивный», забалансовость и порядок « 02.1» с начальным пробелом. У характеристики Отметка с кодом 003 подтверждены Булево и Строка переменной длины до 24 символов. Для обеих записей свойства в списке и карточке совпадают.",
+    "last": 16
+  },
+  "wire": [
+    {
+      "tool": "unica.search",
+      "args": {"corpus": "names", "query": "Codes", "kind": "ChartOfAccounts"},
+      "expect": ["ok"],
+      "assertions": [{"pointer": "/data/matches/0/at", "eq": "main:ChartOfAccounts.Codes"}],
+      "captures": {
+        "account": {"pointer": "/data/matches/0/at"},
+        "accountBefore": {"file": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "sha256"},
+        "characteristicBefore": {"file": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "sha256"}
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.account"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.account"},
+        {"pointer": "/data/branches/9", "eq": {"at": "main:ChartOfAccounts.Codes.PredefinedItem", "count": 1}}
+      ],
+      "captures": {"accountList": {"pointer": "/data/branches/9/at"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.accountList"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.accountList"},
+        {"pointer": "/data/total", "eq": 1},
+        {"pointer": "/page/stoppedBy", "eq": "complete"},
+        {"pointer": "/data/items/0/at", "eq": "main:ChartOfAccounts.Codes.PredefinedItem.First"},
+        {"pointer": "/data/items/0/title", "eq": "First"},
+        {"pointer": "/data/items/0/props/id", "eq": "2cce1f92-9a8d-4a4c-b3d4-7ed0eec021ea"},
+        {"pointer": "/data/items/0/props/code", "eq": "001"},
+        {"pointer": "/data/items/1", "absent": true}
+      ],
+      "captures": {"accountFirst": {"pointer": "/data/items/0"}}
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at": "$capture.account", "ops": [{"op": "predefinedItem.add", "args": {"items": [
+        {
+          "id": "d571f281-6f69-4707-aec5-6d3ede1693f3",
+          "name": "Гарантии",
+          "code": "002",
+          "description": "Полученные гарантии",
+          "accountType": "Passive",
+          "offBalance": true,
+          "order": " 02.1"
+        }
+      ]}}]},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/executable", "eq": true},
+        {"pointer": "/data/executionToken", "notEq": ""},
+        {"pointer": "/data/effects", "eq": 1}
+      ],
+      "awaitTask": true,
+      "fileAssertions": [
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.accountBefore"},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.characteristicBefore"}
+      ],
+      "captures": {"accountPlan": {"pointer": "/data/planHash"}}
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$executionToken"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/at", "eq": "$capture.account"},
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/planHash", "eq": "$capture.accountPlan"},
+        {"pointer": "/data/effects", "eq": 1},
+        {"pointer": "/changed", "eq": [{"at": "$capture.account", "event": "MetadataChanged"}]}
+      ],
+      "awaitTask": true,
+      "fileAssertions": [
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "sha256", "notEq": "$capture.accountBefore"},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.characteristicBefore"},
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item/{http://v8.1c.ru/8.3/xcf/predef}Name",
+          "eq": ["First", "Гарантии"]},
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item/{http://v8.1c.ru/8.3/xcf/predef}Code",
+          "eq": ["001", "002"]},
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item[@id='d571f281-6f69-4707-aec5-6d3ede1693f3']/{http://v8.1c.ru/8.3/xcf/predef}Name",
+          "eq": ["Гарантии"]},
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item[@id='d571f281-6f69-4707-aec5-6d3ede1693f3']/{http://v8.1c.ru/8.3/xcf/predef}Code",
+          "eq": ["002"]},
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item[@id='d571f281-6f69-4707-aec5-6d3ede1693f3']/{http://v8.1c.ru/8.3/xcf/predef}AccountType",
+          "eq": ["Passive"]},
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item[@id='d571f281-6f69-4707-aec5-6d3ede1693f3']/{http://v8.1c.ru/8.3/xcf/predef}OffBalance",
+          "eq": ["true"]},
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item[@id='d571f281-6f69-4707-aec5-6d3ede1693f3']/{http://v8.1c.ru/8.3/xcf/predef}Order",
+          "eq": [" 02.1"]}
+      ],
+      "captures": {"accountAfter": {"file": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "sha256"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.account"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.account"},
+        {"pointer": "/data/branches", "contains": {"at": "$capture.accountList", "count": 2}}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.accountList"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.accountList"},
+        {"pointer": "/data/total", "eq": 2},
+        {"pointer": "/page/stoppedBy", "eq": "complete"},
+        {"pointer": "/data/items/0", "eq": "$capture.accountFirst"},
+        {"pointer": "/data/items/1/at", "eq": "main:ChartOfAccounts.Codes.PredefinedItem.Гарантии"},
+        {"pointer": "/data/items/1/title", "eq": "Гарантии"},
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "id": "d571f281-6f69-4707-aec5-6d3ede1693f3",
+            "code": "002",
+            "description": "Полученные гарантии",
+            "accountType": "Passive",
+            "offBalance": true,
+            "order": " 02.1",
+            "parentId": null,
+            "accountingFlags": {},
+            "extDimensionTypes": []
+          }
+        },
+        {"pointer": "/data/items/2", "absent": true}
+      ],
+      "captures": {
+        "accountAdded": {"pointer": "/data/items/1/at"},
+        "accountProps": {"pointer": "/data/items/1/props"},
+        "accountRows": {"pointer": "/data/items"}
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.accountAdded"},
+      "expect": ["ok"],
+      "assertions": [{"pointer": "/data/at", "eq": "$capture.accountAdded"}, {"pointer": "/data/props", "eq": "$capture.accountProps"}]
+    },
+    {
+      "tool": "unica.search",
+      "args": {"corpus": "names", "query": "Codes", "kind": "ChartOfCharacteristicTypes"},
+      "expect": ["ok"],
+      "assertions": [{"pointer": "/data/matches/0/at", "eq": "main:ChartOfCharacteristicTypes.Codes"}],
+      "captures": {"characteristic": {"pointer": "/data/matches/0/at"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.characteristic"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.characteristic"},
+        {"pointer": "/data/branches/6", "eq": {"at": "main:ChartOfCharacteristicTypes.Codes.PredefinedItem", "count": 1}}
+      ],
+      "captures": {"characteristicList": {"pointer": "/data/branches/6/at"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.characteristicList"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.characteristicList"},
+        {"pointer": "/data/total", "eq": 1},
+        {"pointer": "/page/stoppedBy", "eq": "complete"},
+        {"pointer": "/data/items/0/at", "eq": "main:ChartOfCharacteristicTypes.Codes.PredefinedItem.First"},
+        {"pointer": "/data/items/0/title", "eq": "First"},
+        {"pointer": "/data/items/0/props/id", "eq": "2d6c7f45-11cf-443e-b71d-ee7f33278eab"},
+        {"pointer": "/data/items/0/props/code", "eq": "001"},
+        {"pointer": "/data/items/1", "absent": true}
+      ],
+      "captures": {"characteristicFirst": {"pointer": "/data/items/0"}}
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at": "$capture.characteristic", "ops": [{"op": "predefinedItem.add", "args": {"items": [
+        {
+          "id": "344ca44f-05ce-4a80-8095-85d758e00505",
+          "name": "Отметка",
+          "code": "003",
+          "description": "Отметка проверки",
+          "isFolder": false,
+          "type": {"variants": [{"kind": "boolean"}, {"kind": "string", "length": 24, "allowedLength": "variable"}]}
+        }
+      ]}}]},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/executable", "eq": true},
+        {"pointer": "/data/executionToken", "notEq": ""},
+        {"pointer": "/data/effects", "eq": 1}
+      ],
+      "awaitTask": true,
+      "fileAssertions": [
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.accountAfter"},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.characteristicBefore"}
+      ],
+      "captures": {"characteristicPlan": {"pointer": "/data/planHash"}}
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$executionToken"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/at", "eq": "$capture.characteristic"},
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/planHash", "eq": "$capture.characteristicPlan"},
+        {"pointer": "/data/effects", "eq": 1},
+        {"pointer": "/changed", "eq": [{"at": "$capture.characteristic", "event": "MetadataChanged"}]}
+      ],
+      "awaitTask": true,
+      "fileAssertions": [
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.accountAfter"},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "sha256", "notEq": "$capture.characteristicBefore"},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item/{http://v8.1c.ru/8.3/xcf/predef}Name",
+          "eq": ["First", "Отметка"]},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item/{http://v8.1c.ru/8.3/xcf/predef}Code",
+          "eq": ["001", "003"]},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item[@id='344ca44f-05ce-4a80-8095-85d758e00505']/{http://v8.1c.ru/8.3/xcf/predef}Name",
+          "eq": ["Отметка"]},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item[@id='344ca44f-05ce-4a80-8095-85d758e00505']/{http://v8.1c.ru/8.3/xcf/predef}Code",
+          "eq": ["003"]},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item[@id='344ca44f-05ce-4a80-8095-85d758e00505']/{http://v8.1c.ru/8.3/xcf/predef}IsFolder",
+          "eq": ["false"]},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item[@id='344ca44f-05ce-4a80-8095-85d758e00505']/{http://v8.1c.ru/8.3/xcf/predef}Type/{http://v8.1c.ru/8.1/data/core}Type",
+          "eq": ["xs:boolean", "xs:string"]},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item[@id='344ca44f-05ce-4a80-8095-85d758e00505']/{http://v8.1c.ru/8.3/xcf/predef}Type/{http://v8.1c.ru/8.1/data/core}StringQualifiers/{http://v8.1c.ru/8.1/data/core}Length",
+          "eq": ["24"]},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/predef}Item[@id='344ca44f-05ce-4a80-8095-85d758e00505']/{http://v8.1c.ru/8.3/xcf/predef}Type/{http://v8.1c.ru/8.1/data/core}StringQualifiers/{http://v8.1c.ru/8.1/data/core}AllowedLength",
+          "eq": ["Variable"]}
+      ],
+      "captures": {"characteristicAfter": {"file": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "sha256"}}
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.characteristic"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.characteristic"},
+        {"pointer": "/data/branches", "contains": {"at": "$capture.characteristicList", "count": 2}}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.characteristicList"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.characteristicList"},
+        {"pointer": "/data/total", "eq": 2},
+        {"pointer": "/page/stoppedBy", "eq": "complete"},
+        {"pointer": "/data/items/0", "eq": "$capture.characteristicFirst"},
+        {"pointer": "/data/items/1/at", "eq": "main:ChartOfCharacteristicTypes.Codes.PredefinedItem.Отметка"},
+        {"pointer": "/data/items/1/title", "eq": "Отметка"},
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "id": "344ca44f-05ce-4a80-8095-85d758e00505",
+            "code": "003",
+            "description": "Отметка проверки",
+            "isFolder": false,
+            "type": {"variants": [{"kind": "boolean"}, {"kind": "string", "length": 24, "allowedLength": "variable"}]},
+            "parentId": null
+          }
+        },
+        {"pointer": "/data/items/2", "absent": true}
+      ],
+      "captures": {
+        "characteristicAdded": {"pointer": "/data/items/1/at"},
+        "characteristicProps": {"pointer": "/data/items/1/props"},
+        "characteristicRows": {"pointer": "/data/items"}
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.characteristicAdded"},
+      "expect": ["ok"],
+      "assertions": [{"pointer": "/data/at", "eq": "$capture.characteristicAdded"}, {"pointer": "/data/props", "eq": "$capture.characteristicProps"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at": "$capture.account", "ops": [{"op": "predefinedItem.add", "args": {"items": [
+        {
+          "id": "d571f281-6f69-4707-aec5-6d3ede1693f3",
+          "name": "Гарантии",
+          "code": "002",
+          "description": "Полученные гарантии",
+          "accountType": "Passive",
+          "offBalance": true,
+          "order": " 02.1"
+        }
+      ]}}]},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/executable", "eq": true},
+        {"pointer": "/data/executionToken", "notEq": ""},
+        {"pointer": "/data/effects", "eq": 0}
+      ],
+      "awaitTask": true,
+      "fileAssertions": [
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.accountAfter"},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.characteristicAfter"}
+      ],
+      "captures": {"accountRepeatPlan": {"pointer": "/data/planHash"}}
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$executionToken"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/at", "eq": "$capture.account"},
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/planHash", "eq": "$capture.accountRepeatPlan"},
+        {"pointer": "/data/effects", "eq": 0},
+        {"pointer": "/changed", "absent": true}
+      ],
+      "awaitTask": true,
+      "fileAssertions": [
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.accountAfter"},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.characteristicAfter"}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.accountList"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.accountList"},
+        {"pointer": "/data/total", "eq": 2},
+        {"pointer": "/page/stoppedBy", "eq": "complete"},
+        {"pointer": "/data/items", "eq": "$capture.accountRows"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at": "$capture.characteristic", "ops": [{"op": "predefinedItem.add", "args": {"items": [
+        {
+          "id": "344ca44f-05ce-4a80-8095-85d758e00505",
+          "name": "Отметка",
+          "code": "003",
+          "description": "Отметка проверки",
+          "isFolder": false,
+          "type": {"variants": [{"kind": "boolean"}, {"kind": "string", "length": 24, "allowedLength": "variable"}]}
+        }
+      ]}}]},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/executable", "eq": true},
+        {"pointer": "/data/executionToken", "notEq": ""},
+        {"pointer": "/data/effects", "eq": 0}
+      ],
+      "awaitTask": true,
+      "fileAssertions": [
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.accountAfter"},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.characteristicAfter"}
+      ],
+      "captures": {"characteristicRepeatPlan": {"pointer": "/data/planHash"}}
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$executionToken"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/at", "eq": "$capture.characteristic"},
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/planHash", "eq": "$capture.characteristicRepeatPlan"},
+        {"pointer": "/data/effects", "eq": 0},
+        {"pointer": "/changed", "absent": true}
+      ],
+      "awaitTask": true,
+      "fileAssertions": [
+        {"path": "src/ChartsOfAccounts/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.accountAfter"},
+        {"path": "src/ChartsOfCharacteristicTypes/Codes/Ext/Predefined.xml", "kind": "sha256", "eq": "$capture.characteristicAfter"}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.characteristicList"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.characteristicList"},
+        {"pointer": "/data/total", "eq": 2},
+        {"pointer": "/page/stoppedBy", "eq": "complete"},
+        {"pointer": "/data/items", "eq": "$capture.characteristicRows"}
+      ]
+    }
+  ]
+}
