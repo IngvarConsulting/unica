@@ -4586,6 +4586,67 @@ fn exact_duplicate_returns_original_cutoff_without_generation_or_file_mutation()
     );
 }
 
+fn acknowledged_fixture(receipts: &Path) -> (ReceiptLedgerStore, AcknowledgedTombstoneReceipt) {
+    let (store, key, digest) = direct_terminal_fixture(receipts);
+    let ack = store
+        .acknowledge_direct(&key, &digest, 2_100, reserve_deadline())
+        .expect("acknowledge original direct terminal");
+    (store, ack)
+}
+
+/// rule: INV.APP.RECEIPT-IDENTITY-COLLISION
+#[test]
+fn ack_identity_admission_preserves_both_indexes_before_and_after_reopen() {
+    use unica_workspace::test_support::tree_snapshot_with_empty_owned_files;
+
+    let root = tempfile::tempdir().expect("temporary root");
+    let receipts = fs::canonicalize(root.path())
+        .expect("physical temporary root")
+        .join("receipts");
+    let (mut store, ack) = acknowledged_fixture(&receipts);
+    let cutoff = OriginalCutoffDescriptor::new(3_000, 7_000).expect("pre-expiry cutoff");
+    let generation = store.generation().expect("generation after ACK");
+
+    for reopened in [false, true] {
+        if reopened {
+            drop(store);
+            store = ReceiptLedgerStore::open(&receipts).expect("reopen acknowledged receipt");
+        }
+        let owners = [(
+            LEDGER_LOCK_FILE_NAME.into(),
+            store.ownership_file_identity_for_test(),
+        )]
+        .into();
+        let before = tree_snapshot_with_empty_owned_files(&receipts, &owners);
+
+        for (key, error) in [
+            (
+                receipt_key(INVOCATION_A, TASK_B, "workspace-b"),
+                ReceiptLedgerError::InvocationIdentityMismatch,
+            ),
+            (
+                receipt_key(INVOCATION_B, TASK_A, "workspace-b"),
+                ReceiptLedgerError::ReservedTaskIdentityMismatch,
+            ),
+        ] {
+            assert_eq!(
+                store.reserve(key, cutoff, reserve_deadline()),
+                Err(error),
+                "reopened={reopened}"
+            );
+            assert_eq!(store.generation().unwrap(), generation);
+            assert_eq!(
+                tree_snapshot_with_empty_owned_files(&receipts, &owners),
+                before
+            );
+            assert_eq!(
+                store.recover_exact(ack.key(), reserve_deadline()),
+                Ok(ReceiptState::AcknowledgedTombstone(ack.clone()))
+            );
+        }
+    }
+}
+
 /// rule: INV.APP.RECEIPT-IDENTITY-COLLISION
 #[test]
 fn invocation_id_collision_rejects_before_any_mutation() {
@@ -5303,6 +5364,68 @@ fn concurrent_reserve_waits_for_generation_capability_swap_under_the_writer_lock
     assert_eq!(store.generation().expect("both reserves committed"), 2);
 }
 
+fn write_abandoned_receipt_staging(receipts: &Path) -> std::path::PathBuf {
+    let active = open_state_directory_nofollow(&receipts.join(ACTIVE_DIRECTORY_NAME))
+        .expect("open active fixture");
+    let temporary_name = ".receipt.55555555-5555-4555-8555-555555555555.tmp";
+    let mut temporary = create_state_file_child(&active, OsStr::new(temporary_name))
+        .expect("create abandoned owner-only staging fixture");
+    temporary
+        .write_all(b"staged-but-not-published")
+        .and_then(|()| temporary.sync_all())
+        .expect("persist abandoned staging fixture");
+    sync_state_directory(&active).expect("sync abandoned staging fixture");
+    receipts.join(ACTIVE_DIRECTORY_NAME).join(temporary_name)
+}
+
+/// rule: INV.APP.RECEIPT-IDENTITY-COLLISION
+#[test]
+fn ack_identity_reopen_preserves_conflicting_rows_and_staging() {
+    use unica_workspace::test_support::tree_snapshot;
+
+    for (invocation, task, conflict) in [
+        (INVOCATION_A, TASK_B, true),
+        (INVOCATION_B, TASK_A, true),
+        (INVOCATION_B, TASK_B, false),
+    ] {
+        let root = tempfile::tempdir().expect("temporary root");
+        let receipts = fs::canonicalize(root.path())
+            .expect("physical temporary root")
+            .join("receipts");
+        let (store, ack) = acknowledged_fixture(&receipts);
+        let sequence = store.generation().expect("generation after ACK") + 1;
+        drop(store);
+
+        let key = receipt_key(invocation, task, "workspace-b");
+        let cutoff = OriginalCutoffDescriptor::new(3_000, 7_000).expect("pre-expiry cutoff");
+        write_reserved_row_fixture(&receipts, key.clone(), cutoff, sequence);
+        let temporary = write_abandoned_receipt_staging(&receipts);
+        let before = tree_snapshot(&receipts);
+
+        let reopened = ReceiptLedgerStore::open(&receipts);
+        if conflict {
+            assert!(
+                matches!(reopened, Err(ReceiptLedgerError::Corrupt(_))),
+                "expected corrupt catalog for {invocation} / {task}"
+            );
+            assert_eq!(tree_snapshot(&receipts), before);
+            continue;
+        }
+
+        let store = reopened.expect("distinct keys reopen with the same staging fixture");
+        assert!(!temporary.exists());
+        assert_eq!(
+            store.recover_exact(ack.key(), reserve_deadline()),
+            Ok(ReceiptState::AcknowledgedTombstone(ack.clone()))
+        );
+        let reserved = store
+            .recover_exact(&key, reserve_deadline())
+            .expect("recover independent reservation");
+        assert!(matches!(reserved, ReceiptState::Reserved(entry)
+            if entry.key() == &key && entry.original_cutoff() == &cutoff));
+    }
+}
+
 /// rule: INV.APP.RECEIPT-IDENTITY-COLLISION
 #[test]
 fn persisted_dual_index_collision_fails_reopen_before_temporary_cleanup_or_mutation() {
@@ -5328,19 +5451,7 @@ fn persisted_dual_index_collision_fails_reopen_before_temporary_cleanup_or_mutat
         cutoff,
         2,
     );
-    let active = open_state_directory_nofollow(&receipts.join(ACTIVE_DIRECTORY_NAME))
-        .expect("open active fixture");
-    let temporary_name = ".receipt.55555555-5555-4555-8555-555555555555.tmp";
-    let mut temporary = create_state_file_child(&active, OsStr::new(temporary_name))
-        .expect("create abandoned owner-only staging fixture");
-    temporary
-        .write_all(b"staged-but-not-published")
-        .and_then(|()| temporary.sync_all())
-        .expect("persist abandoned staging fixture");
-    sync_state_directory(&active).expect("sync abandoned staging fixture");
-    drop(temporary);
-    drop(active);
-    let temporary_path = receipts.join(ACTIVE_DIRECTORY_NAME).join(temporary_name);
+    let temporary_path = write_abandoned_receipt_staging(&receipts);
     let temporary_before = fs::read(&temporary_path).expect("read abandoned staging bytes");
     let generation_before = fs::read(receipts.join(GENERATION_FILE_NAME))
         .expect("read generation before corrupt reopen");
