@@ -69,6 +69,11 @@ pub fn route_logical_address(
         && !matches!(segments, [owner, definition]
             if owner.kind() == NodeKind::WsReference && owner.name().is_some()
                 && definition.kind() == NodeKind::Definition && definition.name().is_none())
+        && !matches!(segments, [package, owner, path @ .., definition]
+            if package.kind() == NodeKind::XdtoPackage && package.name().is_some()
+                && matches!(owner.kind(), NodeKind::Type | NodeKind::Property) && owner.name().is_some()
+                && path.iter().all(|segment| segment.kind() == NodeKind::Property && segment.name().is_some())
+                && definition.kind() == NodeKind::Definition && definition.name().is_none())
     {
         return Err(not_found(address));
     }

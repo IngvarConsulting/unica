@@ -1859,7 +1859,7 @@ fn project_xdto(
         )));
     }
     let name = segment.name().unwrap();
-    let item = select_named(selected, name).ok_or_else(|| {
+    let item = xdto_named(selected, name)?.ok_or_else(|| {
         ViewError::new(
             RefusalCode::NotFound,
             format!("XDTO node `{name}` was not found"),
@@ -1894,16 +1894,30 @@ fn project_xdto(
     // через вложенный анонимный тип (`typeDef`) каждого свойства цепочки.
     let mut current = item;
     for (index, property) in suffix[1..].iter().enumerate() {
+        let last = index + 2 == suffix.len();
+        if last && property.kind() == NodeKind::Definition && property.name().is_none() {
+            let rows = xdto_type(current)?
+                .and_then(xdto_definition)
+                .ok_or_else(|| {
+                    ViewError::new(RefusalCode::NotFound, "XDTO node has no value definition")
+                })?;
+            return Ok(NodeViewData::Collection(CollectionView::new(
+                NodeView::new(address.to_string(), "Definition", "Definition", Map::new()),
+                rows.to_vec(),
+            )));
+        }
         if property.kind() != NodeKind::Property {
             return Err(ViewError::new(
                 RefusalCode::NotFound,
-                "XDTO type has only Property child nodes",
+                "unsupported XDTO child address",
             ));
         }
-        let properties = xdto_nested_properties(current)?.ok_or_else(|| {
-            ViewError::new(RefusalCode::NotFound, "XDTO node has no nested properties")
-        })?;
-        let last = index + 2 == suffix.len();
+        let properties = xdto_type(current)?
+            .and_then(|owner| owner.get("properties"))
+            .filter(|value| value.is_array())
+            .ok_or_else(|| {
+                ViewError::new(RefusalCode::NotFound, "XDTO node has no nested properties")
+            })?;
         let Some(property_name) = property.name() else {
             if !last {
                 return Err(ViewError::new(
@@ -1916,7 +1930,7 @@ fn project_xdto(
                 collection_items(LogicalReader::Xdto, address, NodeKind::Property, properties),
             )));
         };
-        current = select_named(properties, property_name).ok_or_else(|| {
+        current = xdto_named(properties, property_name)?.ok_or_else(|| {
             ViewError::new(
                 RefusalCode::NotFound,
                 format!("XDTO property `{property_name}` was not found"),
@@ -1935,28 +1949,47 @@ fn project_xdto(
     ))
 }
 
-/// Свойства узла XDTO: у типа — свои, у свойства — его вложенного
-/// анонимного типа. `None` — вложенных свойств нет. Два вложенных
-/// определения у одного свойства — конфликт источника, который не
-/// разрешается выбором одного из них.
-fn xdto_nested_properties(node: &Value) -> Result<Option<&Value>, ViewError> {
-    if let Some(properties) = node.get("properties").filter(|value| !value.is_null()) {
-        return Ok(Some(properties));
+fn xdto_named<'a>(items: &'a Value, name: &str) -> Result<Option<&'a Value>, ViewError> {
+    let Some(items) = items.as_array() else {
+        return Ok(select_named(items, name));
+    };
+    let mut found = items
+        .iter()
+        .filter(|item| item["name"].as_str() == Some(name));
+    let first = found.next();
+    if found.next().is_some() {
+        return Err(ViewError::detailed(
+            RefusalDetail::SourceUnreadable,
+            format!("XDTO property {name} is ambiguous"),
+        ));
     }
+    Ok(first)
+}
+
+/// A named type owns its content directly. A property needs exactly one
+/// anonymous type to expose either its properties or its value definition.
+fn xdto_type(node: &Value) -> Result<Option<&Value>, ViewError> {
     match node
         .get("typeDefs")
         .and_then(Value::as_array)
         .map(Vec::as_slice)
     {
-        None | Some([]) => Ok(None),
-        Some([definition]) => Ok(definition
-            .get("properties")
-            .filter(|value| !value.is_null())),
+        None => Ok(Some(node)),
+        Some([]) => Ok(None),
+        Some([definition]) => Ok(Some(definition)),
         Some(_) => Err(ViewError::detailed(
             RefusalDetail::SourceUnreadable,
             "XDTO property has more than one nested type definition",
         )),
     }
+}
+
+fn xdto_definition(owner: &Value) -> Option<&[Value]> {
+    owner
+        .get("definition")?
+        .as_array()
+        .map(Vec::as_slice)
+        .filter(|rows| !rows.is_empty())
 }
 
 /// rule: CTR.SOURCE.EMPTY-BRANCHES
@@ -1988,11 +2021,22 @@ fn xdto_property_branch(
     address: &QualifiedAddress,
     node: &Value,
 ) -> Result<Vec<BranchRef>, ViewError> {
-    Ok(xdto_nested_properties(node)?
+    let Some(owner) = xdto_type(node)? else {
+        return Ok(Vec::new());
+    };
+    if let Some(rows) = xdto_definition(owner) {
+        return Ok(vec![BranchRef::new(
+            format!("{address}.Definition"),
+            rows.len(),
+        )]);
+    }
+    Ok(owner
+        .get("properties")
         .and_then(Value::as_array)
         .filter(|items| {
-            !items.is_empty() || node["kind"] == "objectType" ||
-               matches!(node.get("typeDefs").and_then(Value::as_array).map(Vec::as_slice), Some([definition]) if definition["discriminator"] == "ObjectType")
+            !items.is_empty()
+                || owner["kind"] == "objectType"
+                || owner["discriminator"] == "ObjectType"
         })
         .map(|items| vec![BranchRef::new(format!("{address}.Property"), items.len())])
         .unwrap_or_default())

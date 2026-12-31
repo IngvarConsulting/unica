@@ -1,0 +1,43 @@
+<package xmlns="http://v8.1c.ru/8.1/xdto" xmlns:xs="http://www.w3.org/2001/XMLSchema"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:x="http://v8.1c.ru/8.1/xdto"
+         xmlns:p="http://www.dlese.org/Metadata/opml" targetNamespace="urn:sample">
+  <valueType name="ContentType" base="xs:string" variety="Atomic">
+    <enumeration value=""/>
+    <enumeration value="text/html"/>
+    <enumeration> application/xml </enumeration>
+  </valueType>
+  <valueType name="languageType" variety="Union" memberTypes="xs:language&#x9; p:unknownType"/>
+  <valueType name="encodingStyle" variety="List" itemType="xs:anyURI"/>
+  <valueType name="Nested.Type" variety="Union">
+    <typeDef variety="Atomic" base="xs:string" minLength="01" maxLength="100">
+      <pattern value="same"/>
+      <pattern value="same"/>
+    </typeDef>
+    <typeDef xmlns:p="urn:inner" base="p:Code">
+      <pattern>same</pattern>
+    </typeDef>
+    <pattern value="end"/>
+  </valueType>
+  <objectType name="Envelope">
+    <property name="Payload">
+      <typeDef xsi:type="ObjectType">
+        <property name="Is.Valid" lowerBound="0" upperBound="3">
+          <typeDef xsi:type="x:ValueType" base="xs:boolean">
+            <pattern value="0|1"/>
+          </typeDef>
+        </property>
+        <property name="Amount">
+          <typeDef xsi:type="ValueType" base="xs:decimal" minInclusive="00.10" maxInclusive="+100.00"/>
+        </property>
+        <property name="Reference" type="xs:string"/>
+      </typeDef>
+    </property>
+  </objectType>
+  <property name="Global.Code">
+    <typeDef xsi:type="ValueType" base="xs:string" length="0">
+      <enumeration value="a"/>
+      <enumeration value="b"/>
+      <pattern value="[ab]"/>
+    </typeDef>
+  </property>
+</package>

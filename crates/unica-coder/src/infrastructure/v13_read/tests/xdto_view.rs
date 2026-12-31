@@ -459,3 +459,318 @@ fn xdto_restricted_value_view_reports_oversized_facets() {
     }
     assert_eq!(fs::read(&package).unwrap(), source.as_bytes());
 }
+
+const CONTRACT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fixtures/acceptance/workspace-xdto-definition/src/XDTOPackages/Contracts/Ext/Package.bin"
+));
+const ROOT: &str = "main:XDTOPackage.EnterpriseData_1_17_3";
+
+fn install_contract(fixture: &RealReaderFixture, xml: &str) -> PathBuf {
+    let path = fixture
+        .source
+        .join("XDTOPackages/EnterpriseData_1_17_3/Ext/Package.bin");
+    fs::write(
+        &path,
+        xml.replace(
+            "urn:sample",
+            "http://v8.1c.ru/edi/edi_stnd/EnterpriseData/1.17.3",
+        ),
+    )
+    .unwrap();
+    path
+}
+
+fn reference_name(node: roxmltree::Node<'_, '_>, raw: &str) -> serde_json::Value {
+    let (prefix, local) = raw
+        .split_once(':')
+        .map_or((None, raw), |(p, l)| (Some(p), l));
+    let mut name =
+        json!({"raw":raw,"local":local,"namespace":node.lookup_namespace_uri(prefix).unwrap()});
+    if let Some(prefix) = prefix {
+        name["prefix"] = json!(prefix);
+    }
+    name
+}
+
+// Восстанавливаем XML-дерево из ссылок parentOrder и сверяем каждый уровень
+// отдельно от того, как читатель формирует и делит последовательность строк.
+fn verify_declaration(node: roxmltree::Node<'_, '_>, rows: &[serde_json::Value], next: &mut usize) {
+    let order = *next + 1;
+    let declaration = &rows[*next];
+    *next += 1;
+    assert_eq!(declaration["kind"], node.tag_name().name());
+    for key in ["name", "variety"] {
+        assert_eq!(declaration[key].as_str(), node.attribute(key));
+    }
+    for key in ["base", "itemType"] {
+        assert_eq!(
+            declaration.get(key).cloned(),
+            node.attribute(key).map(|name| reference_name(node, name))
+        );
+    }
+
+    for attr in node.attributes() {
+        match attr.name() {
+            "name" | "variety" | "base" | "itemType" | "type" => (),
+            "memberTypes" => {
+                for member in attr.value().split_whitespace() {
+                    let item = &rows[*next];
+                    *next += 1;
+                    assert_eq!(item["parentOrder"], order);
+                    assert_eq!(item["kind"], "memberType");
+                    assert_eq!(item["qname"], reference_name(node, member));
+                }
+            }
+            key => {
+                let item = &rows[*next];
+                *next += 1;
+                assert_eq!(item["parentOrder"], order);
+                assert_eq!(item["kind"], key);
+                assert_eq!(item["value"], attr.value());
+            }
+        }
+    }
+
+    for child in node.children().filter(roxmltree::Node::is_element) {
+        let item = &rows[*next];
+        assert_eq!(item["parentOrder"], order);
+        if child.tag_name().name() == "typeDef" {
+            verify_declaration(child, rows, next);
+        } else {
+            *next += 1;
+            assert_eq!(item["kind"], child.tag_name().name());
+            assert_eq!(
+                item["value"],
+                child.attribute("value").or(child.text()).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn xdto_definition_matches_xml_across_owners_scopes_and_pages() {
+    let fixture = RealReaderFixture::new();
+    let xml = CONTRACT.replace("</package>", r#"
+       <valueType name="Date" base="xs:date" minInclusive="2026-01-02Z"/>
+       <property name="Version"><typeDef xsi:type="ValueType" base="xs:string" minLength="1" maxLength="100"/></property>
+       <property name="List"><typeDef xsi:type="ValueType" variety="List" itemType="xs:string"/></property>
+       <property name="Union"><typeDef xsi:type="ValueType" variety="Union" memberTypes="xs:date xs:boolean"/></property>
+       </package>"#);
+    let path = install_contract(&fixture, &xml);
+    let bytes = fs::read(&path).unwrap();
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
+    let service = fixture.view_service();
+    let mut owners = 0;
+    for root in doc.descendants().filter(|n| {
+        n.is_element()
+            && (n.tag_name().name() == "valueType"
+                || n.attribute(("http://www.w3.org/2001/XMLSchema-instance", "type"))
+                    .is_some_and(|t| t.ends_with("ValueType")))
+    }) {
+        let mut at = ROOT.to_owned();
+        for part in root.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            if let Some(name) = part.attribute("name") {
+                at.push_str(if part.tag_name().name() == "property" {
+                    ".Property."
+                } else {
+                    ".Type."
+                });
+                at.push_str(&name.replace('.', r"\."));
+            }
+        }
+        let owner = service.view(ViewRequest::new(&at).unwrap());
+        assert!(owner.ok, "{at}: {owner:?}");
+        let data = owner.data.unwrap();
+        assert!(data["props"].get("definition").is_none());
+        assert!(data["props"].to_string().len() <= 2048);
+        let branch = &data["branches"][0];
+        assert_eq!(branch["at"], format!("{at}.Definition"), "{data}");
+
+        let mut rows = Vec::new();
+        let mut cursor = None;
+        loop {
+            let mut request = ViewRequest::new(branch["at"].as_str().unwrap())
+                .unwrap()
+                .with_limit(1)
+                .unwrap();
+            if let Some(value) = cursor.take() {
+                request = request.with_cursor(value);
+            }
+            let result = service.view(request);
+            assert!(result.ok, "{result:?}");
+            let page = result.data.unwrap();
+            let items = page["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1);
+            rows.extend_from_slice(items);
+            cursor = result.cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+
+        assert_eq!(rows.len(), branch["count"].as_u64().unwrap() as usize);
+        assert!(rows[0].get("parentOrder").is_none());
+        for (index, row) in rows.iter().enumerate() {
+            assert_eq!(row["sourceOrder"], index + 1);
+            assert!(
+                row.get("problem").is_none() && row.get("at").is_none(),
+                "{row}"
+            );
+        }
+        let mut next = 0;
+        verify_declaration(root, &rows, &mut next);
+        assert_eq!(next, rows.len());
+        owners += 1;
+    }
+    assert_eq!(owners, 11);
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn xdto_definition_preserves_damaged_and_independent_facts() {
+    let fixture = RealReaderFixture::new();
+    let xml = CONTRACT.replace("</package>", r#"
+       <valueType name="Broken" variety="List" memberTypes="bad:Name xs:string" minLength="" maxLength="-2" length="0"/>
+       <valueType name="Number" base="xs:decimal" minInclusive="1e3" maxInclusive=".020"/>
+       <x:valueType name="Default" xmlns="urn:default" base="Code" variety="Unknown"/>
+       </package>"#);
+    install_contract(&fixture, &xml);
+    let service = fixture.view_service();
+    let rows = |name: &str| {
+        let result =
+            service.view(ViewRequest::new(&format!("{ROOT}.Type.{name}.Definition")).unwrap());
+        assert!(result.ok, "{result:?}");
+        result.data.unwrap()["items"].clone()
+    };
+    let broken = rows("Broken");
+    assert_eq!(broken[1]["qname"]["raw"], "bad:Name");
+    assert!(broken[1]["qname"].get("namespace").is_none());
+    assert_eq!(broken[2]["qname"]["local"], "string");
+    for (index, expected) in ["", "-2", "0"].iter().enumerate() {
+        assert_eq!(broken[index + 3]["value"], *expected);
+    }
+    for (index, problem) in [true, true, false, true, true, false].iter().enumerate() {
+        assert_eq!(broken[index].get("problem").is_some(), *problem, "{broken}");
+    }
+    let number = rows("Number");
+    assert_eq!(number[1]["value"], "1e3");
+    assert!(number[1]["problem"].is_string());
+    assert_eq!(number[2]["value"], ".020");
+    assert!(number[2].get("problem").is_none());
+    let default = rows("Default");
+    assert_eq!(default[0]["base"]["namespace"], "urn:default");
+    assert!(default[0]["problem"].is_string());
+    assert_eq!(default.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn xdto_definition_distinguishes_empty_literals_from_unsupported_attributes() {
+    let fixture = RealReaderFixture::new();
+    let xml = CONTRACT.replace(
+        "</package>",
+        r#"
+       <valueType name="Literals" base="xs:string">
+         <enumeration value=""/>
+         <enumeration p:value="abc"/>
+         <pattern val="0|1"/>
+         <pattern value="kept" p:extra="unsupported"/>
+         <enumeration value="last"/>
+       </valueType>
+       </package>"#,
+    );
+    install_contract(&fixture, &xml);
+    let response = fixture
+        .view_service()
+        .view(ViewRequest::new(&format!("{ROOT}.Type.Literals.Definition")).unwrap());
+    assert!(response.ok, "{response:?}");
+
+    let data = response.data.unwrap();
+    let rows = data["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[1]["value"], "");
+    assert!(rows[1].get("problem").is_none());
+    for row in &rows[2..=4] {
+        assert!(row["problem"].is_string(), "{row}");
+    }
+    assert_eq!(rows[4]["value"], "kept");
+    assert_eq!(rows[5]["value"], "last");
+    assert!(rows[5].get("problem").is_none());
+}
+
+#[test]
+fn xdto_definition_is_terminal_and_requires_one_value_owner() {
+    let fixture = RealReaderFixture::new();
+    let xml = CONTRACT.replace("</package>", r#"
+       <property name="Foreign"><typeDef xsi:type="p:ValueType" base="xs:string"/></property>
+       <property name="Twice"><typeDef xsi:type="ValueType"/><typeDef xsi:type="ValueType"/></property>
+       <property name="Duplicate"><typeDef xsi:type="ValueType" base="xs:boolean"/></property>
+       <property name="Duplicate"><typeDef xsi:type="ValueType" base="xs:string"/></property>
+       </package>"#);
+    install_contract(&fixture, &xml);
+    let service = fixture.view_service();
+    for suffix in [
+        "Definition",
+        "Namespace.Definition",
+        "Type.Definition",
+        "Property.Definition",
+        "Type.ContentType.Definition.more",
+        "Type.ContentType.Definition.Property",
+        "Type.Envelope.Definition",
+        "Type.Envelope.Property.Payload.Definition",
+        "Type.Envelope.Property.Payload.Property.Reference.Definition",
+        "Property.Foreign.Definition",
+        "Property.Twice.Definition",
+        "Property.Duplicate.Definition",
+    ] {
+        if let Ok(request) = ViewRequest::new(&format!("{ROOT}.{suffix}")) {
+            let result = service.view(request);
+            assert!(!result.ok, "{suffix}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn xdto_definition_replays_whole_oversize_row_and_binds_cursor() {
+    let fixture = RealReaderFixture::new();
+    let pattern = "Ж".repeat(36_000);
+    let xml = CONTRACT.replace(
+        r#"<enumeration value=""/>"#,
+        &format!(r#"<pattern value="{pattern}"/>"#),
+    );
+    let path = install_contract(&fixture, &xml);
+    let service = fixture.view_service();
+    let request = |name: &str, limit| {
+        ViewRequest::new(&format!("{ROOT}.Type.{name}.Definition"))
+            .unwrap()
+            .with_limit(limit)
+            .unwrap()
+    };
+    let first = service.view(request("ContentType", 4));
+    assert!(first.ok, "{first:?}");
+    let cursor = first.cursor.unwrap();
+    assert!(
+        !service
+            .view(request("languageType", 4).with_cursor(cursor.clone()))
+            .ok
+    );
+    assert!(
+        !service
+            .view(request("ContentType", 3).with_cursor(cursor.clone()))
+            .ok
+    );
+
+    fs::write(path, CONTRACT).unwrap();
+    let second = request("ContentType", 4).with_cursor(cursor);
+    let page = service.view(second.clone());
+    let replay = service.view(second);
+    assert!(page.ok, "{page:?}");
+    assert_eq!(page.data, replay.data);
+    assert_eq!(page.cursor, replay.cursor);
+    let data = page.data.unwrap();
+    assert_eq!(data["items"].as_array().unwrap().len(), 1);
+    assert_eq!(data["items"][0]["value"], pattern);
+    let end = service.view(request("ContentType", 4).with_cursor(page.cursor.unwrap()));
+    assert_eq!(end.data.unwrap()["items"][1]["sourceOrder"], 4);
+    assert!(end.cursor.is_none());
+}

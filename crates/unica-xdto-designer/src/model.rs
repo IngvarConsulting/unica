@@ -1,5 +1,8 @@
 use roxmltree::{Document, Node};
 use std::ops::Range;
+use unica_xdto::results::{
+    XdtoDeclaration, XdtoDefinitionFact as Fact, XdtoDefinitionRow, XdtoQNameInfo,
+};
 
 pub const XDTO_NS: &str = "http://v8.1c.ru/8.1/xdto";
 pub const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
@@ -111,6 +114,7 @@ impl Property {
 
 #[derive(Clone, Debug)]
 pub struct AnonymousObject {
+    pub definition: Vec<XdtoDefinitionRow>,
     pub base: Option<QNameRef>,
     pub facets: super::facets::ValueFacets,
     pub key: String,
@@ -121,6 +125,7 @@ pub struct AnonymousObject {
 
 #[derive(Clone, Debug)]
 pub struct NamedType {
+    pub definition: Vec<XdtoDefinitionRow>,
     pub facets: super::facets::ValueFacets,
     pub kind: TypeKind,
     pub key: String,
@@ -336,6 +341,11 @@ fn parse_named_type(
         super::facets::ValueFacets::default()
     });
     NamedType {
+        definition: if kind == TypeKind::Value {
+            value_definition(node)
+        } else {
+            Vec::new()
+        },
         facets,
         kind,
         key,
@@ -435,6 +445,11 @@ fn parse_type_def(
         super::facets::ValueFacets::default()
     });
     AnonymousObject {
+        definition: if discriminator.is_some() && value_type_def(node) {
+            value_definition(node)
+        } else {
+            Vec::new()
+        },
         base: qname_attribute(node, "base"),
         facets,
         key,
@@ -442,6 +457,228 @@ fn parse_type_def(
         properties,
         span: node.range().into(),
     }
+}
+
+// Read the XML value contract independently of the narrower writer and
+// validation profile. Parent indices refer to declarations, even when a page
+// begins in the middle of a nested type.
+fn value_definition(root: Node<'_, '_>) -> Vec<XdtoDefinitionRow> {
+    let mut rows = Vec::new();
+    let mut pending = vec![(root, None)];
+    while let Some((node, parent_order)) = pending.pop() {
+        let named = node.has_tag_name((XDTO_NS, "valueType")) && parent_order.is_none();
+        if !named && !value_type_def(node) {
+            let (fact, problem) = value_child(node);
+            rows.push(XdtoDefinitionRow {
+                source_order: rows.len() + 1,
+                parent_order,
+                fact,
+                problem,
+            });
+            continue;
+        }
+
+        let declaration = XdtoDeclaration {
+            name: node.attribute("name").map(str::to_owned),
+            variety: node.attribute("variety").map(str::to_owned),
+            base: node
+                .attribute("base")
+                .map(|raw| definition_qname(node, raw)),
+            item_type: node
+                .attribute("itemType")
+                .map(|raw| definition_qname(node, raw)),
+        };
+        let decimal = declaration.base.as_ref().is_some_and(|name| {
+            name.namespace.as_deref() == Some(XML_SCHEMA_NS) && name.local == "decimal"
+        });
+        let problem = declaration_problem(node, &declaration);
+        let source_order = rows.len() + 1;
+        let fact = if named {
+            Fact::ValueType(declaration)
+        } else {
+            Fact::TypeDef(declaration)
+        };
+        rows.push(XdtoDefinitionRow {
+            source_order,
+            parent_order,
+            fact,
+            problem,
+        });
+
+        let parent_order = Some(source_order);
+        definition_attributes(node, decimal, source_order, &mut rows);
+        pending.extend(
+            node.children()
+                .rev()
+                .filter(Node::is_element)
+                .map(|child| (child, parent_order)),
+        );
+    }
+    rows
+}
+
+fn definition_attributes(
+    node: Node<'_, '_>,
+    decimal: bool,
+    order: usize,
+    rows: &mut Vec<XdtoDefinitionRow>,
+) {
+    let mut append = |fact, problem| {
+        rows.push(XdtoDefinitionRow {
+            source_order: rows.len() + 1,
+            parent_order: Some(order),
+            fact,
+            problem,
+        })
+    };
+    for attribute in node.attributes().filter(|a| a.namespace().is_none()) {
+        let value = attribute.value();
+        match attribute.name() {
+            "memberTypes" => {
+                for member in value.split_ascii_whitespace() {
+                    let qname = definition_qname(node, member);
+                    let problem = name_problem(&qname);
+                    append(Fact::MemberType { qname }, problem);
+                }
+            }
+            "minLength" | "maxLength" | "length" => {
+                let digits = value.strip_prefix('+').unwrap_or(value);
+                let problem = (digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()))
+                    .then_some("length must be a nonnegative integer");
+                let value = value.to_owned();
+                let fact = match attribute.name() {
+                    "minLength" => Fact::MinLength { value },
+                    "maxLength" => Fact::MaxLength { value },
+                    _ => Fact::Length { value },
+                };
+                append(fact, problem);
+            }
+            "minInclusive" | "maxInclusive" => {
+                // Check each decimal by itself. A bad neighbor must not hide this bound.
+                let problem = (decimal
+                    && super::facets::ValueFacets::from_parts(
+                        None,
+                        None,
+                        None,
+                        Some(value.to_owned()),
+                        None,
+                    )
+                    .is_err())
+                .then_some("bound must have XML decimal lexical form");
+                let value = value.to_owned();
+                let fact = if attribute.name() == "minInclusive" {
+                    Fact::MinInclusive { value }
+                } else {
+                    Fact::MaxInclusive { value }
+                };
+                append(fact, problem);
+            }
+            "name" | "base" | "variety" | "itemType" | "totalDigits" | "fractionDigits" => (),
+            _ => append(
+                Fact::Unsupported,
+                Some("unsupported XDTO value type attribute"),
+            ),
+        }
+    }
+}
+
+fn value_type_def(node: Node<'_, '_>) -> bool {
+    node.has_tag_name((XDTO_NS, "typeDef"))
+        && node.attribute((XSI_NS, "type")).is_none_or(|raw| {
+            let name = definition_qname(node, raw);
+            name.local == "ValueType"
+                && name.namespace.as_deref() == Some(XDTO_NS)
+                && name_problem(&name).is_none()
+        })
+}
+
+fn definition_qname(node: Node<'_, '_>, raw: &str) -> XdtoQNameInfo {
+    let (prefix, local) = raw
+        .split_once(':')
+        .map_or((None, raw), |(prefix, local)| (Some(prefix), local));
+    XdtoQNameInfo {
+        raw: raw.to_owned(),
+        prefix: prefix.map(str::to_owned),
+        local: local.to_owned(),
+        namespace: node.lookup_namespace_uri(prefix).map(str::to_owned),
+    }
+}
+
+fn name_problem(name: &XdtoQNameInfo) -> Option<&'static str> {
+    use crate::validation::is_ncname;
+    if !is_ncname(&name.local) || name.prefix.as_deref().is_some_and(|p| !is_ncname(p)) {
+        Some("invalid QName")
+    } else if name.prefix.is_some() && name.namespace.is_none() {
+        Some("unbound QName prefix")
+    } else {
+        None
+    }
+}
+
+fn declaration_problem(node: Node<'_, '_>, declaration: &XdtoDeclaration) -> Option<&'static str> {
+    if let Some(problem) = declaration
+        .base
+        .iter()
+        .chain(&declaration.item_type)
+        .find_map(name_problem)
+    {
+        return Some(problem);
+    }
+    let nested = node.children().any(value_type_def);
+    let members = node.attribute("memberTypes");
+    match declaration.variety.as_deref() {
+        Some("Union") if declaration.item_type.is_some() => Some("Union cannot use itemType"),
+        Some("Union")
+            if members.is_some_and(|m| m.trim().is_empty()) || (members.is_none() && !nested) =>
+        {
+            Some("Union requires memberTypes or a nested typeDef")
+        }
+        Some("List") if members.is_some() => Some("List cannot use memberTypes"),
+        Some("List") if declaration.item_type.is_none() && !nested => {
+            Some("List requires itemType or a nested typeDef")
+        }
+        Some("List" | "Union") => None,
+        Some("Atomic") | None if declaration.item_type.is_some() || members.is_some() => {
+            Some("itemType requires List and memberTypes requires Union")
+        }
+        Some("Atomic") | None if declaration.base.is_none() && !nested => {
+            Some("value type requires base or a nested typeDef")
+        }
+        Some("Atomic") | None => None,
+        Some(_) => Some("unsupported XDTO value type variety"),
+    }
+}
+
+fn value_child(node: Node<'_, '_>) -> (Fact, Option<&'static str>) {
+    let pattern = node.has_tag_name((XDTO_NS, "pattern"));
+    if !pattern && !node.has_tag_name((XDTO_NS, "enumeration")) {
+        return (Fact::Unsupported, Some("unsupported XDTO value type child"));
+    }
+    let text: String = node
+        .children()
+        .filter(Node::is_text)
+        .filter_map(|child| child.text())
+        .collect();
+    let attribute = node.attribute("value");
+    let problem = if node
+        .attributes()
+        .any(|attr| attr.namespace().is_some() || attr.name() != "value")
+    {
+        Some("unsupported XDTO literal attribute")
+    } else if node.children().any(|child| child.is_element())
+        || (attribute.is_some() && !text.trim().is_empty())
+    {
+        Some("ambiguous XDTO literal")
+    } else {
+        None
+    };
+    let value = attribute.map(str::to_owned).unwrap_or(text);
+    let fact = if pattern {
+        Fact::Pattern { value }
+    } else {
+        Fact::Enumeration { value }
+    };
+    (fact, problem)
 }
 
 fn attribute(node: Node<'_, '_>, namespace: Option<&str>, local: &str) -> Option<LocatedValue> {
