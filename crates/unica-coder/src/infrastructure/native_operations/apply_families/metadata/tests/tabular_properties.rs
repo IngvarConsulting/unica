@@ -7,6 +7,24 @@ const CATALOG: &str = include_str!(concat!(
     "/../../tests/fixtures/acceptance/workspace-catalog-tabular-properties/src/Catalogs/Items.xml"
 ));
 
+#[test]
+fn tabular_properties_refuse_an_extension_declared_as_configuration() {
+    let config = RU_CONFIGURATION_XML
+        .replace("<Document>Order</Document>", "<Catalog>Items</Catalog>")
+        .replace("<Name>Main</Name>", "<Name>Main</Name><ConfigurationExtensionPurpose>Customization</ConfigurationExtensionPurpose>");
+    let fixture = MetadataFixture::with_files(&[
+        ("Configuration.xml", &config),
+        ("Catalogs/Items.xml", CATALOG),
+    ]);
+    for values in [json!({"Use":"ForFolder"}), json!({"required":false})] {
+        let args = json!({"at":"main:Catalog.Items.TabularSection.Lines","values":values});
+        let error = plan_all_with_effects(&fixture, &[("tabularSection.set", args)])
+            .err()
+            .expect("extension must be refused");
+        assert_eq!(error.kind(), super::ApplyPlanErrorKind::InvalidSource);
+    }
+}
+
 /// rule: INV.SOURCE.EMPTY-APPLY-PUBLICATION
 #[test]
 fn repeated_tabular_properties_preserve_character_references_without_events() {

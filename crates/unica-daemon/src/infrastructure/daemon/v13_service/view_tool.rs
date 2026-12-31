@@ -488,7 +488,13 @@ impl CanonicalV13ReadService {
                 .is_some_and(|segment| segment.kind() == NodeKind::TabularSection)
         {
             let root = source.retained_root();
-            let exact = unica_workspace::source_profile::exact_platform_xml_source_profile(&root)
+            let exact = root
+                .read_relative_regular_bounded(
+                    std::path::Path::new("Configuration.xml"),
+                    usize::MAX,
+                )
+                .ok()
+                .and_then(|bytes| unica_source_designer::owner::configuration_profile(&bytes))
                 .filter(|profile| {
                     super::metadata_layout_path(&address.prefix(1), source.source_kind())
                         .and_then(|path| {

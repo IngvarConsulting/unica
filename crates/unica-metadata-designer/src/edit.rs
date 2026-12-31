@@ -2740,9 +2740,9 @@ fn find_typed_member<'a, 'input>(
             )
         })
 }
-// The caller has parsed the whole document and proved a boolean text leaf.
+// The caller has parsed the whole document and validated a scalar text leaf.
 // Keep lexical whitespace (including character references) outside the value.
-fn boolean_text_range(
+fn scalar_text_range(
     xml: &str,
     range: std::ops::Range<usize>,
     decode_references: bool,
@@ -2776,11 +2776,11 @@ fn boolean_text_range(
 
 // roxmltree merges adjacent Text/CDATA nodes without extending their source
 // range. Scan the already validated leaf instead, retaining its markup.
-pub(crate) fn boolean_text_edits(
+pub(crate) fn scalar_text_edits<'a>(
     xml: &str,
     flag: roxmltree::Node<'_, '_>,
-    replacement: &'static str,
-) -> Option<Vec<(std::ops::Range<usize>, &'static str)>> {
+    replacement: &'a str,
+) -> Option<Vec<(std::ops::Range<usize>, &'a str)>> {
     let range = flag.range();
     let end = range.start + xml[range.clone()].rfind("</")?;
     let mut cursor = flag.first_child()?.range().start;
@@ -2808,7 +2808,7 @@ pub(crate) fn boolean_text_edits(
             }
             (start..cursor, true)
         };
-        if let Some(range) = boolean_text_range(xml, text, decode_references) {
+        if let Some(range) = scalar_text_range(xml, text, decode_references) {
             edits.push((range, if edits.is_empty() { replacement } else { "" }));
         }
     }
@@ -2863,7 +2863,7 @@ fn dimension_boolean_edit(
         Vec::new()
     } else {
         let replacement = if value { "true" } else { "false" };
-        boolean_text_edits(xml, *flag, replacement).ok_or_else(refused)?
+        scalar_text_edits(xml, *flag, replacement).ok_or_else(refused)?
     };
     Ok(replacements)
 }

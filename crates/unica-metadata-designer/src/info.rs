@@ -425,24 +425,29 @@ pub fn typed_element(
     } else {
         None
     };
-    let required =
-        match crate::info_projection::direct_md_child_text(properties, "FillChecking").as_deref() {
-            Some("ShowError") => Some(true),
-            Some("DontCheck") => Some(false),
-            None => None,
-            Some(_) => {
-                incomplete = true;
-                diagnostics.push(
-                    MetaDiagnostic::error(
-                        MetaDiagnosticCode::ValidationFailed,
-                        "metadata required flag is malformed",
-                    )
-                    .with_metadata_path(target.clone())
-                    .with_field(format!("{field}.required")),
-                );
-                None
-            }
-        };
+    let fill_checking = crate::info_projection::direct_md_child_text(properties, "FillChecking");
+    let fill_checking = if node.has_tag_name("TabularSection") {
+        fill_checking.as_deref().map(str::trim)
+    } else {
+        fill_checking.as_deref()
+    };
+    let required = match fill_checking {
+        Some("ShowError") => Some(true),
+        Some("DontCheck") => Some(false),
+        None => None,
+        Some(_) => {
+            incomplete = true;
+            diagnostics.push(
+                MetaDiagnostic::error(
+                    MetaDiagnosticCode::ValidationFailed,
+                    "metadata required flag is malformed",
+                )
+                .with_metadata_path(target.clone())
+                .with_field(format!("{field}.required")),
+            );
+            None
+        }
+    };
     let addressing_dimension = if node.tag_name().name() == "AddressingAttribute" {
         match crate::info_projection::direct_md_child_text(properties, "AddressingDimension")
             .filter(|value| !value.trim().is_empty())

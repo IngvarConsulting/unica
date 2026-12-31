@@ -146,6 +146,22 @@ fn catalog_tabular_profile_reaches_public_collection_and_detail_without_writes()
 }
 
 #[test]
+fn catalog_tabular_properties_read_padded_cdata() {
+    let xml = CATALOG
+        .replacen("<Use>ForItem</Use>", "<Use><![CDATA[ ForItem ]]></Use>", 1)
+        .replacen(
+            "<FillChecking>ShowError</FillChecking>",
+            "<FillChecking><![CDATA[ ShowError ]]></FillChecking>",
+            1,
+        );
+    let fixture = fixture_with_catalog(&xml);
+    for section in section_views(&fixture) {
+        assert_eq!(section["props"]["Use"], "ForItem");
+        assert_eq!(section["props"]["required"], true);
+    }
+}
+
+#[test]
 fn catalog_tabular_profile_reads_each_use_value_without_inventing_hierarchy_rules() {
     for value in ["ForItem", "ForFolder", "ForFolderAndItem"] {
         for hierarchical in ["true", "false"] {

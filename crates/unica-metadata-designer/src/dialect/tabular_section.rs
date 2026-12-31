@@ -37,7 +37,7 @@ pub(crate) fn edits(
         ),
     ] {
         if let Some(desired) = desired {
-            let (range, current) = value(xml, section, tag, field, allowed)?;
+            let (node, current) = value(xml, section, tag, field, allowed)?;
             if !allowed.contains(&desired) {
                 return Err(typed_diagnostic(
                     MetaDiagnosticCode::InvalidArguments,
@@ -46,20 +46,32 @@ pub(crate) fn edits(
                 ));
             }
             if current != desired {
-                replacements.push((range, desired.to_owned()));
+                let changes =
+                    crate::edit::scalar_text_edits(xml, node, desired).ok_or_else(|| {
+                        typed_diagnostic(
+                            MetaDiagnosticCode::InvalidArguments,
+                            "tabular section property has no editable text",
+                            Some(field),
+                        )
+                    })?;
+                replacements.extend(
+                    changes
+                        .into_iter()
+                        .map(|(range, text)| (range, text.to_owned())),
+                );
             }
         }
     }
     Ok(replacements)
 }
 
-pub(crate) fn value(
+pub(crate) fn value<'a, 'input>(
     xml: &str,
-    section: roxmltree::Node<'_, '_>,
+    section: roxmltree::Node<'a, 'input>,
     property: &str,
     field: &str,
     allowed: &[&str],
-) -> Result<(std::ops::Range<usize>, String), MetaDiagnostic> {
+) -> Result<(roxmltree::Node<'a, 'input>, String), MetaDiagnostic> {
     let refused = || {
         typed_diagnostic(MetaDiagnosticCode::InvalidArguments,
         format!("tabular section {property} must be a single existing property with a supported value"), Some(field))
@@ -99,11 +111,5 @@ pub(crate) fn value(
     {
         return Err(refused());
     }
-    let raw = &xml[text.range()];
-    let start = text.range().start + raw.len() - raw.trim_start().len();
-    let end = text.range().end - (raw.len() - raw.trim_end().len());
-    Ok((
-        start..end,
-        text.text().unwrap_or_default().trim().to_owned(),
-    ))
+    Ok((*node, text.text().unwrap_or_default().trim().to_owned()))
 }

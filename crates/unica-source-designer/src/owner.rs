@@ -724,3 +724,25 @@ pub struct PlatformXmlResourceEvidence {
     pub registration_path: PathBuf,
     pub module_owner: Option<String>,
 }
+
+/// Read the literal profile only for a configuration, even when project
+/// settings incorrectly classify an extension as a configuration.
+pub fn configuration_profile(raw: &[u8]) -> Option<unica_source_contract::SourceProfile> {
+    let path = Path::new("Configuration.xml");
+    let (source, document) = parse_platform_xml_document(path, raw).ok()?;
+    let root = document.root_element();
+    validate_source_set_owner(root, SourceSetKind::Configuration, path).ok()?;
+    let artifact = root.first_element_child()?;
+    if artifact
+        .children()
+        .filter(|node| node.has_tag_name((MD_CLASSES_NS, "Properties")))
+        .count()
+        != 1
+        || is_configuration_extension_artifact(artifact)
+    {
+        return None;
+    }
+    unica_source_contract::SourceProfile::platform_xml_for_export_format(&root_version_literal(
+        source, root,
+    )?)
+}

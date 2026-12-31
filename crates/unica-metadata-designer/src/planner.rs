@@ -531,6 +531,26 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
             }
         };
         let path = format!("ops[{op_index}].args.at");
+        if matches!(edit, MetaEditOperation::Update { collection: MetaCollection::TabularSections, elements, .. }
+            if elements.iter().any(|item| item.tabular_section_use.is_some() || item.required.is_some()))
+        {
+            let root = staged
+                .read(Path::new("Configuration.xml"))
+                .map_err(|error| ApplyPlanError::staging(error, &path))?;
+            let profile = root
+                .as_deref()
+                .and_then(unica_source_designer::owner::configuration_profile);
+            if !unica_metadata::tabular_section_properties_supported(
+                authority.source_kind(),
+                profile,
+            ) {
+                return Err(ApplyPlanError::new(
+                    ApplyPlanErrorKind::InvalidSource,
+                    "tabular section properties require a supported configuration root",
+                )
+                .at_path(&path));
+            }
+        }
         let relative = if authority.source_kind().is_external() {
             reader.external_write_descriptor(staged, target, &path)?
         } else {

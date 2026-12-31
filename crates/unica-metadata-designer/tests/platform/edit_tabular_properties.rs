@@ -61,6 +61,22 @@ fn tabular_properties_change_only_the_named_existing_values_and_roundtrip_bytes(
 }
 
 #[test]
+fn tabular_properties_replace_split_cdata_without_losing_markup() {
+    let before = catalog()
+        .replacen("ForItem", "For<![CDATA[Item]]>", 1)
+        .replacen("ShowError", "<![CDATA[ ShowError ]]>", 1);
+    let after = apply(&before, json!({"Use":"ForFolder","required":false})).unwrap();
+    let expected = before
+        .replacen("For<![CDATA[Item]]>", "ForFolder<![CDATA[]]>", 1)
+        .replacen(" ShowError ", " DontCheck ", 1);
+    assert_eq!(after, expected);
+    assert_eq!(
+        apply(&after, json!({"Use":"ForFolder","required":false})).unwrap(),
+        after
+    );
+}
+
+#[test]
 fn tabular_properties_keep_the_encoded_value_when_only_the_other_property_changes() {
     let original = catalog().replacen("<Use>ForItem</Use>", "<Use>For&#73;tem</Use>", 1);
     let after = apply(&original, json!({"Use":"ForItem", "required":false})).unwrap();
