@@ -1966,6 +1966,10 @@ fn reject(
 }
 
 #[cfg(test)]
+#[path = "../../../tests/platform/infobase_export_receipts.rs"]
+mod export_receipt_tests;
+
+#[cfg(test)]
 mod tests {
     use super::super::runner::VERSION;
     use super::*;
@@ -2436,10 +2440,12 @@ mod tests {
         );
     }
 
+    type Publication = Box<dyn Fn(&Path)>;
+
     struct SequenceRunner {
         outputs: Mutex<Vec<ProcessOutput>>,
         calls: Mutex<Vec<ProcessCommand>>,
-        publish_on_apply: Option<Vec<u8>>,
+        publish_on_apply: Option<Publication>,
     }
 
     impl SequenceRunner {
@@ -2452,11 +2458,13 @@ mod tests {
         }
 
         fn publishing(outputs: Vec<ProcessOutput>, bytes: &[u8]) -> Self {
-            Self {
-                outputs: Mutex::new(outputs.into_iter().rev().collect()),
-                calls: Mutex::new(Vec::new()),
-                publish_on_apply: Some(bytes.to_vec()),
-            }
+            let bytes = bytes.to_vec();
+            Self::new(outputs).on_apply(move |path| fs::write(path, &bytes).unwrap())
+        }
+
+        fn on_apply(mut self, publish: impl Fn(&Path) + 'static) -> Self {
+            self.publish_on_apply = Some(Box::new(publish));
+            self
         }
     }
 
@@ -2464,7 +2472,7 @@ mod tests {
         fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
             self.calls.lock().unwrap().push(command.clone());
             if !command.args.iter().any(|argument| argument == "--dry-run") {
-                if let Some(bytes) = &self.publish_on_apply {
+                if let Some(publish) = &self.publish_on_apply {
                     let index = command
                         .args
                         .iter()
@@ -2472,7 +2480,7 @@ mod tests {
                         .expect("output argument");
                     let output = PathBuf::from(&command.args[index + 1]);
                     fs::create_dir_all(output.parent().expect("output parent")).unwrap();
-                    fs::write(output, bytes).unwrap();
+                    publish(&output);
                 }
             }
             Ok(self.outputs.lock().unwrap().pop().expect("runner output"))
@@ -3142,6 +3150,216 @@ mod tests {
             assert!(!encoded.contains("--config"));
             assert!(!encoded.contains("stdout"));
         }
+    }
+
+    fn check_export_files(publish: fn(&Path), verify: impl Fn(&Path, &str, &str, DomainResult)) {
+        let temp = normalize_path_identity(&std::env::temp_dir()).unwrap();
+        for (kind, relative, args, subject, command) in [
+            (
+                "cf",
+                "dist/main.cf",
+                json!({"state": "working"}),
+                json!({"kind": "main"}),
+                &["download"][..],
+            ),
+            (
+                "cfe",
+                "dist/sales.cfe",
+                json!({"state": "working", "extension": "SalesAddon"}),
+                json!({"kind": "extension", "name": "SalesAddon"}),
+                &["download", "--extension", "SalesAddon"],
+            ),
+            (
+                "dt",
+                "dist/base.dt",
+                json!({}),
+                json!({"kind": "infobase"}),
+                &["infobase", "dump"],
+            ),
+        ] {
+            let root = tempfile::tempdir_in(&temp).unwrap();
+            fs::write(root.path().join(CONFIG_NAME), "format: DESIGNER\n").unwrap();
+            let op = if kind == "dt" {
+                "infobase.dump"
+            } else {
+                "download"
+            };
+            let mut call = json!({"op": op, "args": args, "dryRun": false});
+            call["args"]["output"] = json!(relative);
+            let request = InvocationRequest::new(
+                ToolIdentity::Run,
+                call,
+                root.path().display().to_string(),
+                7000,
+            )
+            .unwrap();
+            let prepared =
+                PreparedInfobaseExport::parse(&request, ExportOperation::parse(op).unwrap())
+                    .unwrap();
+            let output = prepared.arguments.named_file.clone();
+            assert_eq!(output, prepared.context.workspace_root.join(relative));
+            assert!(!output.try_exists().unwrap());
+
+            let mut envelope = apply_envelope(&output);
+            envelope["command"] = json!(op);
+            envelope["data"]["artifact_kind"] = json!(kind);
+            envelope["data"]["subject"] = subject;
+            if kind == "dt" {
+                envelope["data"].as_object_mut().unwrap().remove("state");
+            }
+            let runner = SequenceRunner::new(vec![process(envelope)]).on_apply(publish);
+            let tool = BundledTool {
+                program: root.path().join("v8-runner"),
+                warnings: Vec::new(),
+                missing: None,
+            };
+            let result = execute_with_resolved_runner(
+                &prepared,
+                &runner,
+                CancellationToken::new(),
+                &tool,
+                VERSION,
+            );
+
+            let calls = runner.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1, "{kind}: {result:?}");
+            let config = prepared.context.workspace_root.join(CONFIG_NAME);
+            let mut expected = vec!["--config", config.to_str().unwrap(), "--json-message"];
+            expected.extend_from_slice(command);
+            expected.extend(["--output", output.to_str().unwrap()]);
+            assert_eq!(calls[0].args, expected, "{kind}");
+
+            verify(&output, kind, relative, result);
+        }
+    }
+
+    /// rule: INV.RUNTIME.V13-INFOBASE-EXPORTS
+    #[test]
+    fn export_file_receipt_matches_published_bytes_in_both_records() {
+        fn contents(path: &Path) -> &'static [u8] {
+            match path.extension().unwrap().to_str().unwrap() {
+                "cf" => b"\x00main\xff",
+                "cfe" => b"extension\x00",
+                "dt" => b"\xffdatabase export\x00",
+                _ => panic!("unexpected output {path:?}"),
+            }
+        }
+
+        check_export_files(
+            |path| fs::write(path, contents(path)).unwrap(),
+            |output, kind, relative, result| {
+                assert!(result.ok, "{kind}: {result:?}");
+                assert!(fs::symlink_metadata(output).unwrap().is_file());
+                let bytes = fs::read(output).unwrap();
+                assert_eq!(bytes, contents(output));
+                let digest = format!("{:x}", Sha256::digest(&bytes));
+
+                assert_eq!(result.artifacts.len(), 1);
+                for record in [
+                    &result.data.as_ref().unwrap()["artifact"],
+                    &result.artifacts[0],
+                ] {
+                    assert_eq!(record["kind"], kind);
+                    assert_eq!(record["path"], relative);
+                    assert_eq!(record["size"], bytes.len());
+                    assert_eq!(record["sha256"], digest);
+                }
+            },
+        );
+    }
+
+    pub(super) fn check_file_refusals(publish: fn(&Path), reason: &str, inspect: fn(&Path)) {
+        check_export_files(publish, |output, kind, _, result| {
+            assert!(!result.ok, "{kind}: {result:?}");
+            let diagnostic = &result.diagnostics[0];
+            assert_eq!(diagnostic["code"], "invalid_result");
+            assert!(
+                diagnostic["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(reason)),
+                "{kind}: {diagnostic}"
+            );
+            assert!(result
+                .data
+                .as_ref()
+                .and_then(|data| data.get("artifact"))
+                .is_none());
+            assert!(result.artifacts.is_empty());
+            assert!(result.changed.is_empty());
+
+            inspect(output);
+        });
+    }
+
+    /// rule: INV.RUNTIME.V13-INFOBASE-EXPORTS
+    #[test]
+    fn export_file_receipt_rejects_missing_empty_and_directory_outputs() {
+        check_file_refusals(
+            |_| {},
+            "missing",
+            |path| {
+                assert_eq!(
+                    fs::symlink_metadata(path).unwrap_err().kind(),
+                    std::io::ErrorKind::NotFound
+                )
+            },
+        );
+
+        check_file_refusals(
+            |path| fs::write(path, b"").unwrap(),
+            "empty",
+            |path| {
+                let metadata = fs::symlink_metadata(path).unwrap();
+                assert!(metadata.is_file());
+                assert_eq!(metadata.len(), 0);
+            },
+        );
+
+        check_file_refusals(
+            |path| fs::create_dir(path).unwrap(),
+            "regular file",
+            |path| assert!(fs::symlink_metadata(path).unwrap().is_dir()),
+        );
+    }
+
+    /// rule: INV.RUNTIME.V13-INFOBASE-EXPORTS
+    #[test]
+    fn export_file_receipt_rejects_links_to_nonempty_files() {
+        use unica_workspace::test_support::{
+            create_file_link_fixture_for_test, FileLinkFixtureOutcome,
+        };
+
+        let probe = tempfile::tempdir().unwrap();
+        let target = probe.path().join("target");
+        fs::write(&target, b"probe").unwrap();
+        if create_file_link_fixture_for_test(&target, probe.path().join("link")).unwrap()
+            != FileLinkFixtureOutcome::Created
+        {
+            unica_process::test_support::skip_without_host_capability(
+                unica_process::test_support::HostCapability::Symlink,
+                "creating a file symlink requires host permission",
+            );
+            return;
+        }
+
+        check_file_refusals(
+            |path| {
+                let target = path.with_extension("other");
+                fs::write(&target, b"other file").unwrap();
+                assert_eq!(
+                    create_file_link_fixture_for_test(&target, path).unwrap(),
+                    FileLinkFixtureOutcome::Created,
+                );
+            },
+            "regular file",
+            |path| {
+                assert!(fs::symlink_metadata(path).unwrap().is_symlink());
+                assert_eq!(
+                    fs::read(path.with_extension("other")).unwrap(),
+                    b"other file"
+                );
+            },
+        );
     }
 
     /// rule: INV.RUNTIME.V13-INFOBASE-EXPORTS
