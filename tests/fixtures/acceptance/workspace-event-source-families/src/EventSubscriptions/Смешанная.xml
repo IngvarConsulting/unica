@@ -1,0 +1,16 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">
+	<EventSubscription uuid="efab847b-b874-5ee3-990e-df6371e79323">
+		<Properties>
+			<Name>Смешанная</Name>
+			<Comment/>
+			<Source>
+				<v8:Type>cfg:CatalogObject.Пользователи</v8:Type>
+				<v8:Type>cfg:CatalogObject.ВнешниеПользователи</v8:Type>
+				<v8:TypeSet>cfg:ExchangePlanObject</v8:TypeSet>
+			</Source>
+			<Event>BeforeDelete</Event>
+			<Handler>CommonModule.EventHandlers.OnBeforeDelete</Handler>
+		</Properties>
+	</EventSubscription>
+</MetaDataObject>

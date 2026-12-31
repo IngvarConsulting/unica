@@ -2,7 +2,7 @@
   "id": "S-1935-event-source-read-back",
   "issue": 1935,
   "area": "Метаданные",
-  "task": "Заменить источник подписки семейством объектов справочников, затем менеджером значения константы вместе с подходящим событием: чтение отношения возвращает каждый записанный выбор той же целью",
+  "task": "Заменить источник подписки семейством объектов справочников, затем менеджером значения константы с подходящим событием. Сверить записанные цели на карточке подписки и в её связях.",
   "workspace": "tests/fixtures/acceptance/workspace-event-source-order",
   "wire": [
     {
@@ -58,6 +58,26 @@
     {
       "tool": "unica.view",
       "args": {
+        "at": "main:EventSubscription.CorpusEventSubscription"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/sourceFamilies",
+          "eq": [
+            {
+              "kind": "family",
+              "sourceClass": "catalogObject"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
         "at": "main:EventSubscription.CorpusEventSubscription.Relation"
       },
       "expect": [
@@ -67,14 +87,6 @@
         {
           "pointer": "/data/items",
           "eq": [
-            {
-              "relation": "source",
-              "kind": "family",
-              "target": {
-                "kind": "family",
-                "sourceClass": "catalogObject"
-              }
-            },
             {
               "relation": "handler",
               "title": "Handler",
@@ -171,6 +183,21 @@
           "eq": [
             "cfg:ConstantValueManager.Sample"
           ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:EventSubscription.CorpusEventSubscription"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/sourceFamilies",
+          "absent": true
         }
       ]
     },

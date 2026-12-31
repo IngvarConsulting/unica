@@ -1,0 +1,9 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+	<CommonModule uuid="9d3af1f2-e36e-48f7-94bf-2861d90e1314">
+		<Properties>
+			<Name>EventHandlers</Name>
+			<Server>true</Server>
+		</Properties>
+	</CommonModule>
+</MetaDataObject>

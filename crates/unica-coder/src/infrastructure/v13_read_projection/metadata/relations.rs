@@ -1,4 +1,4 @@
-use super::{metadata_details, unreadable_entries};
+use super::{event_sources, metadata_details, unreadable_entries};
 use serde_json::{json, Value};
 use unica_address::address::{AddressSegment, NodeKind, QualifiedAddress};
 
@@ -118,19 +118,13 @@ pub(super) fn metadata_relations(address: &QualifiedAddress, payload: &Value) ->
     // объект и менеджер справочника, менеджер константы и менеджер её
     // значения. Элемент поэтому несёт `target` — ту же логическую цель, что
     // принимают `targets` записи, и чтение возвращает записанный выбор.
-    // Семейство адреса не имеет и показывается видом `family`, как `typeId`.
-    let sources = relations
-        .and_then(|relations| relations.get("source"))
-        .and_then(Value::as_array);
-    for source in sources.into_iter().flatten() {
-        let item = match source.get("metadataPath").and_then(Value::as_str) {
-            Some(target) => addressed("source", target),
-            None => source
-                .get("kind")
-                .and_then(Value::as_str)
-                .map(|kind| json!({"relation": "source", "kind": kind})),
-        };
-        if let Some(mut item) = item {
+    // Семейства без адреса читает карточка подписки в props.sourceFamilies.
+    for source in event_sources(payload) {
+        if let Some(mut item) = source
+            .get("metadataPath")
+            .and_then(Value::as_str)
+            .and_then(|target| addressed("source", target))
+        {
             item["target"] = source.clone();
             items.push(item);
         }

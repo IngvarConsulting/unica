@@ -1,0 +1,15 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">
+	<EventSubscription uuid="24bcfe7d-06c0-5616-9c8e-5ba9acadebdf">
+		<Properties>
+			<Name>ДваОбъекта</Name>
+			<Comment/>
+			<Source>
+				<v8:Type>cfg:CatalogObject.ИдентификаторыОбъектовРасширений</v8:Type>
+				<v8:Type>cfg:CatalogObject.ИдентификаторыОбъектовМетаданных</v8:Type>
+			</Source>
+			<Event>BeforeWrite</Event>
+			<Handler>CommonModule.EventHandlers.OnBeforeWrite</Handler>
+		</Properties>
+	</EventSubscription>
+</MetaDataObject>

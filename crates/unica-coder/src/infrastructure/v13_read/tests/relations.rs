@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::Value;
 
 /// rule: INV.SOURCE.INCOMPLETE-METADATA-READ
 #[test]
@@ -132,5 +133,201 @@ fn specialized_relation_limits_distinguish_absence_empty_and_damage() {
             }
             assert_eq!(fs::read_to_string(path).unwrap(), xml);
         }
+    }
+}
+
+fn subscription_fixture(source: &str, with_handler: bool) -> RealReaderFixture {
+    let fixture = RealReaderFixture::new();
+    let path = fixture.source.join("EventSubscriptions/ПриЗаписи.xml");
+    let mut xml = fs::read_to_string(&path).unwrap().replace(
+        "<Source><v8:Type>cfg:CatalogObject.Items</v8:Type></Source>",
+        source,
+    );
+    if !with_handler {
+        xml = xml.replace(
+            "<Handler>CommonModule.РеактивныйСервер.ПриЗаписи</Handler>",
+            "",
+        );
+    }
+    write(&path, &xml);
+    fixture
+}
+
+fn subscription_view(service: &ViewService<LogicalViewReadAuthority<'_>>, at: &str) -> Value {
+    let result = service.view(ViewRequest::new(at).unwrap());
+    assert!(result.ok, "{at}: {:?}", refusal_codes(&result));
+    result.data.unwrap()
+}
+
+const SUBSCRIPTION: &str = "main:EventSubscription.ПриЗаписи";
+
+/// rule: INV.SOURCE.RELATIONS-ANSWER-IN-ONE-BRANCH
+#[test]
+fn event_source_families_alone_need_no_relation_branch() {
+    let fixture = subscription_fixture(
+        "<Source><v8:TypeSet>cfg:CatalogObject</v8:TypeSet></Source>",
+        false,
+    );
+    let node = subscription_view(&fixture.view_service(), SUBSCRIPTION);
+    assert_eq!(
+        node["props"]["sourceFamilies"],
+        json!([{"kind":"family","sourceClass":"catalogObject"}])
+    );
+    assert!(
+        !node["branches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|branch| {
+                branch["at"]
+                    .as_str()
+                    .is_some_and(|at| at.ends_with(".Relation"))
+            }),
+        "{SUBSCRIPTION}"
+    );
+}
+
+/// rule: INV.SOURCE.METADATA-NODE-PROPERTIES
+#[test]
+fn event_source_families_over_budget_are_read_whole() {
+    let mut source = String::from("<Source>");
+    let mut expected = Vec::new();
+    for class in unica_metadata::EventSourceClass::ALL {
+        source.push_str(&format!("<v8:TypeSet>cfg:{class:?}</v8:TypeSet>"));
+        expected.push(json!({"kind":"family","sourceClass":class.as_str()}));
+    }
+    source.push_str("</Source>");
+    assert!(serde_json::to_vec(&expected).unwrap().len() > 2048);
+
+    let fixture = subscription_fixture(&source, true);
+    let service = fixture.view_service();
+    let node = subscription_view(&service, SUBSCRIPTION);
+    assert!(node["props"].get("sourceFamilies").is_none());
+    let address = format!("{SUBSCRIPTION}.Props.sourceFamilies");
+    assert!(
+        node["limits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|limit| limit.as_str().is_some_and(|text| text.ends_with(&address))),
+        "{SUBSCRIPTION}"
+    );
+
+    let whole =
+        crate::infrastructure::v13_read_projection::with_whole_prop("sourceFamilies", || {
+            subscription_view(&service, SUBSCRIPTION)
+        });
+    assert_eq!(whole["props"]["sourceFamilies"], json!(expected));
+}
+
+/// rule: INV.SOURCE.INCOMPLETE-METADATA-READ
+#[test]
+fn event_source_families_do_not_hide_incomplete_sources() {
+    let handler = "main:CommonModule.РеактивныйСервер.Method.ПриЗаписи";
+    for (source, reason) in [
+        ("", Some("direct Source, found 0")),
+        ("<Source/>", None),
+        ("<Source><Broken/></Source>", Some("Broken")),
+        (
+            concat!(
+                "<Source><v8:TypeSet>cfg:CatalogObject</v8:TypeSet>",
+                "<v8:TypeSet>cfg:Unknown</v8:TypeSet></Source>"
+            ),
+            Some("Unknown"),
+        ),
+    ] {
+        let fixture = subscription_fixture(source, true);
+        let service = fixture.view_service();
+        let card = subscription_view(&service, SUBSCRIPTION);
+        assert!(
+            card["props"].get("sourceFamilies").is_none(),
+            "{SUBSCRIPTION}"
+        );
+        assert_eq!(card["props"]["Event"], "BeforeWrite");
+        assert_eq!(card["props"]["Handler"], handler);
+
+        let page = subscription_view(&service, card["branches"][0]["at"].as_str().unwrap());
+        assert_eq!(
+            page["items"],
+            json!([{"relation":"handler","kind":"Method","title":"Handler","at":handler}])
+        );
+
+        for node in [card, page] {
+            let limits = node["limits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|text| text.contains("relations.source"))
+                .collect::<Vec<_>>();
+            match reason {
+                Some(reason) => assert!(
+                    limits.iter().any(|text| text.contains(reason)),
+                    "{reason} missing from {limits:?}"
+                ),
+                None => assert!(limits.is_empty(), "{limits:?}"),
+            }
+        }
+    }
+}
+
+/// rule: INV.APP.EVENT-SOURCE
+#[test]
+fn event_source_families_keep_local_targets_and_extension_type_id() {
+    let uuid = "11111111-1111-4111-8111-111111111111";
+    let main = subscription_fixture(
+        concat!(
+            "<Source><v8:Type>cfg:CatalogObject.Items</v8:Type>",
+            "<v8:TypeSet>cfg:DocumentObject</v8:TypeSet></Source>"
+        ),
+        true,
+    );
+    let extension = subscription_fixture(
+        &format!(
+            "<Source><v8:Type>cfg:CatalogObject.Владельцы</v8:Type>\
+             <v8:TypeSet>cfg:ExchangePlanObject</v8:TypeSet>\
+             <v8:TypeId>{uuid}</v8:TypeId></Source>"
+        ),
+        true,
+    );
+    let authority = LogicalViewReadAuthority::new(
+        &extension.cancellation,
+        "ext",
+        "actor-fixture-ext",
+        SourceSetKind::Extension,
+        Arc::new(unica_workspace::read::open_source_directory(&extension.source).unwrap()),
+        PlatformProfile::v8_3_27(),
+    );
+    let ext = ViewService::new(authority, ViewCursorStore::default());
+
+    for (set, service, family, catalog) in [
+        (
+            "main",
+            main.view_service(),
+            "documentObject",
+            "Catalog.Items",
+        ),
+        ("ext", ext, "exchangePlanObject", "Catalog.Владельцы"),
+    ] {
+        let card = subscription_view(&service, &format!("{set}:EventSubscription.ПриЗаписи"));
+        assert_eq!(
+            card["props"]["sourceFamilies"],
+            json!([{"kind":"family","sourceClass":family}]),
+            "{set}"
+        );
+
+        let page = subscription_view(&service, card["branches"][0]["at"].as_str().unwrap());
+        let mut items = vec![json!({
+            "relation":"source", "at":format!("{set}:{catalog}"), "kind":"Catalog",
+            "target":{"kind":"object","metadataPath":catalog}
+        })];
+        if set == "ext" {
+            items.push(json!({"relation":"source","kind":"typeId","typeId":uuid,"readOnly":true}));
+        }
+        items.push(json!({
+            "relation":"handler", "title":"Handler", "kind":"Method",
+            "at":format!("{set}:CommonModule.РеактивныйСервер.Method.ПриЗаписи")
+        }));
+        assert_eq!(page["items"], json!(items));
     }
 }

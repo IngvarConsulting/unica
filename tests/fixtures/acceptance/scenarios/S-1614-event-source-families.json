@@ -1,0 +1,642 @@
+{
+  "id": "S-1614-event-source-families",
+  "issue": 1614,
+  "area": "Метаданные",
+  "task": "Различить отдельные справочники и целые классы в источниках четырёх подписок.",
+  "workspace": "tests/fixtures/acceptance/workspace-event-source-families",
+  "journey": {
+    "client": "agent",
+    "request": "Покажи источники каждой из четырёх подписок, отдельно перечисли выбранные целиком классы.",
+    "outcome": "ТриСемейства охватывает наборы записей регистров сведений, бухгалтерии и накопления. Смешанная охватывает все планы обмена и два справочника. У остальных подписок выбраны только отдельные справочники.",
+    "last": 23
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "$workspace/src/EventSubscriptions/ТриСемейства.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:EventSubscription.ТриСемейства"
+        }
+      ],
+      "captures": {
+        "owner1": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.owner1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Event",
+          "eq": "BeforeWrite"
+        },
+        {
+          "pointer": "/data/props/Handler",
+          "eq": "main:CommonModule.EventHandlers.Method.OnBeforeWrite"
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/props/sourceFamilies",
+          "eq": [
+            {
+              "kind": "family",
+              "sourceClass": "informationRegisterRecordSet"
+            },
+            {
+              "kind": "family",
+              "sourceClass": "accountingRegisterRecordSet"
+            },
+            {
+              "kind": "family",
+              "sourceClass": "accumulationRegisterRecordSet"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "relations1": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations1",
+        "limit": 1
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "handler",
+              "title": "Handler",
+              "at": "main:CommonModule.EventHandlers.Method.OnBeforeWrite",
+              "kind": "Method"
+            }
+          ]
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "$workspace/src/EventSubscriptions/Смешанная.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:EventSubscription.Смешанная"
+        }
+      ],
+      "captures": {
+        "owner2": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.owner2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Event",
+          "eq": "BeforeDelete"
+        },
+        {
+          "pointer": "/data/props/Handler",
+          "eq": "main:CommonModule.EventHandlers.Method.OnBeforeDelete"
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/props/sourceFamilies",
+          "eq": [
+            {
+              "kind": "family",
+              "sourceClass": "exchangePlanObject"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 3
+        }
+      ],
+      "captures": {
+        "relations2": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations2",
+        "limit": 1
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "source",
+              "at": "main:Catalog.Пользователи",
+              "kind": "Catalog",
+              "target": {
+                "kind": "object",
+                "metadataPath": "Catalog.Пользователи"
+              }
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "catalog2_0": {
+          "pointer": "/data/items/0/at"
+        },
+        "next2_1": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations2",
+        "limit": 1,
+        "cursor": "$capture.next2_1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "source",
+              "at": "main:Catalog.ВнешниеПользователи",
+              "kind": "Catalog",
+              "target": {
+                "kind": "object",
+                "metadataPath": "Catalog.ВнешниеПользователи"
+              }
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "catalog2_1": {
+          "pointer": "/data/items/0/at"
+        },
+        "next2_2": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations2",
+        "limit": 1,
+        "cursor": "$capture.next2_2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "handler",
+              "title": "Handler",
+              "at": "main:CommonModule.EventHandlers.Method.OnBeforeDelete",
+              "kind": "Method"
+            }
+          ]
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.catalog2_0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Пользователи"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "Пользователи"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.catalog2_1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.ВнешниеПользователи"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "ВнешниеПользователи"
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "$workspace/src/EventSubscriptions/ОдинОбъект.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:EventSubscription.ОдинОбъект"
+        }
+      ],
+      "captures": {
+        "owner3": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.owner3"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Event",
+          "eq": "BeforeWrite"
+        },
+        {
+          "pointer": "/data/props/Handler",
+          "eq": "main:CommonModule.EventHandlers.Method.OnBeforeWrite"
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/props/sourceFamilies",
+          "absent": true
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 2
+        }
+      ],
+      "captures": {
+        "relations3": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations3",
+        "limit": 1
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "source",
+              "at": "main:Catalog.ВариантыОтчетов",
+              "kind": "Catalog",
+              "target": {
+                "kind": "object",
+                "metadataPath": "Catalog.ВариантыОтчетов"
+              }
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "catalog3_0": {
+          "pointer": "/data/items/0/at"
+        },
+        "next3_1": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations3",
+        "limit": 1,
+        "cursor": "$capture.next3_1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "handler",
+              "title": "Handler",
+              "at": "main:CommonModule.EventHandlers.Method.OnBeforeWrite",
+              "kind": "Method"
+            }
+          ]
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.catalog3_0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.ВариантыОтчетов"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "ВариантыОтчетов"
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "$workspace/src/EventSubscriptions/ДваОбъекта.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:EventSubscription.ДваОбъекта"
+        }
+      ],
+      "captures": {
+        "owner4": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.owner4"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Event",
+          "eq": "BeforeWrite"
+        },
+        {
+          "pointer": "/data/props/Handler",
+          "eq": "main:CommonModule.EventHandlers.Method.OnBeforeWrite"
+        },
+        {
+          "pointer": "/data/props/Comment",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/props/sourceFamilies",
+          "absent": true
+        },
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 3
+        }
+      ],
+      "captures": {
+        "relations4": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations4",
+        "limit": 1
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "source",
+              "at": "main:Catalog.ИдентификаторыОбъектовРасширений",
+              "kind": "Catalog",
+              "target": {
+                "kind": "object",
+                "metadataPath": "Catalog.ИдентификаторыОбъектовРасширений"
+              }
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "catalog4_0": {
+          "pointer": "/data/items/0/at"
+        },
+        "next4_1": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations4",
+        "limit": 1,
+        "cursor": "$capture.next4_1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "source",
+              "at": "main:Catalog.ИдентификаторыОбъектовМетаданных",
+              "kind": "Catalog",
+              "target": {
+                "kind": "object",
+                "metadataPath": "Catalog.ИдентификаторыОбъектовМетаданных"
+              }
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "catalog4_1": {
+          "pointer": "/data/items/0/at"
+        },
+        "next4_2": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations4",
+        "limit": 1,
+        "cursor": "$capture.next4_2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "handler",
+              "title": "Handler",
+              "at": "main:CommonModule.EventHandlers.Method.OnBeforeWrite",
+              "kind": "Method"
+            }
+          ]
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.catalog4_0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.ИдентификаторыОбъектовРасширений"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "ИдентификаторыОбъектовРасширений"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.catalog4_1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.ИдентификаторыОбъектовМетаданных"
+        },
+        {
+          "pointer": "/data/title",
+          "eq": "ИдентификаторыОбъектовМетаданных"
+        }
+      ]
+    }
+  ]
+}
