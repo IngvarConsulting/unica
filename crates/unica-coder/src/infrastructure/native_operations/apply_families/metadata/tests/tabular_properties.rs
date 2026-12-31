@@ -19,8 +19,7 @@ fn tabular_properties_refuse_an_extension_declared_as_configuration() {
     for values in [json!({"Use":"ForFolder"}), json!({"required":false})] {
         let args = json!({"at":"main:Catalog.Items.TabularSection.Lines","values":values});
         let error = plan_all_with_effects(&fixture, &[("tabularSection.set", args)])
-            .err()
-            .expect("extension must be refused");
+            .expect_err("extension must be refused");
         assert_eq!(error.kind(), super::ApplyPlanErrorKind::InvalidSource);
     }
 }
