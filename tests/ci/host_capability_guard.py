@@ -36,15 +36,19 @@ CAPABILITY_PROBES = (
     "short_private_runtime_dir", "unix_runtime_authority_tests_supported", "JobAttachGateForTest",
     "age_tree", "set_modified", "ERROR_PRIVILEGE_NOT_HELD", "WindowsPrivilegeUnavailable",
     "PreventedByRetainedHandle", "MAIN_SEPARATOR", "symlink_file", "symlink_dir", "PermissionDenied",
-    "canonical_delivery_fixture_binary",
+    "canonical_delivery_fixture_binary", "symlink_directory",
 )
 PROBE = re.compile(r"\b(?:" + "|".join(CAPABILITY_PROBES) + r")\b|\bsymlink\s*\(|\b1314\b")
 ASSERTION_PROBE = re.compile(PROBE.pattern + r"|\b(?:hard_link_count|file_identity_for_test)\b")
 EXIT = re.compile(r"\b(?:return|continue)\b")
 WINDOW_LINES = 15
+PRINTED_SKIP = re.compile(r'\be?println!\s*\(\s*"\[SKIPPED FIXTURE\]')
+RETURNED_SKIP = re.compile(r"return\s+Err\s*\(\s*(?:\w+::)*CapabilitySkip\s*\{")
 # A contract in a crate without the helper returns a typed skip instead;
 # its `#[test]` wrapper reports it (`CapabilitySkip`, unica-workspace).
-SKIP = re.compile(r"\bskip_without_host_capability\s*\(|\bCapabilitySkip\s*\{")
+SKIP_CALL = r"\bskip_without_host_capability\s*\("
+SKIP = re.compile(SKIP_CALL + r"|\bCapabilitySkip\s*\{")
+REPORT_SCOPE = re.compile(SKIP_CALL + r"|[{}]|=>")
 
 
 def in_test_file(path: str) -> bool:
@@ -61,6 +65,26 @@ _boundary_spec.loader.exec_module(_boundary)
 def without_strings(code: str) -> str:
     """Blank comments and literals, keeping lines: generated programs inside raw strings are not tests."""
     return _boundary._mask_non_code(code)
+
+
+def reported_exit(body: str, start: int, exit_at: int) -> bool:
+    """Only a typed return can carry its report after the return keyword."""
+    if RETURNED_SKIP.match(body, exit_at):
+        return True
+
+    # Keep reports in enclosing blocks when a nested cleanup ends, but
+    # discard those from a sibling branch or a preceding match arm.
+    reports = [False]
+    for token in REPORT_SCOPE.finditer(body, start, exit_at):
+        if token[0] == "{":
+            reports.append(False)
+        elif token[0] == "}" and len(reports) > 1:
+            reports.pop()
+        elif token[0] in ("}", "=>"):
+            reports[-1] = False
+        else:
+            reports[-1] = True
+    return any(reports)
 
 
 def partial_capability_assertions(body: str) -> bool:
@@ -92,8 +116,14 @@ def partial_capability_assertions(body: str) -> bool:
         if not (ASSERTION_PROBE.search(condition) or
                 any(re.search(rf"\b{re.escape(alias)}\b", condition) for alias in aliases)):
             continue
-        # Negative guards are checked by the exit detector below. Comparisons
-        # of identities are assertions about the API, not availability probes.
+        # An aliased probe can be far outside the exit detector's line window.
+        if any(re.fullmatch(rf"!\s*{re.escape(alias)}", condition) for alias in aliases):
+            branch = _skips.block(body, match.end() - 1)
+            previous_exit = 0
+            for exit_match in EXIT.finditer(branch):
+                if not reported_exit(branch, previous_exit, exit_match.start()):
+                    return True
+                previous_exit = exit_match.end()
         positive = (condition in aliases or
                     any(re.search(rf"(?:^|&&|\|\|)\s*\(*\s*{re.escape(alias)}\s*\)*(?:\s*$|\s*(?:&&|\|\|))", condition)
                         for alias in aliases) or
@@ -126,7 +156,12 @@ def offenses(text: str, path: str) -> list[str]:
         if not (_skips.is_test(item) or in_test_file(path)):
             continue
         body = item["body"]
-        if not ASSERTION_PROBE.search(body):
+        # A fixture may probe a path alias with exists(), which alone is
+        # not a capability probe. Only count actual print calls in code.
+        offset = item["end"] - len(body)
+        printed = [m.start() - offset for m in PRINTED_SKIP.finditer(text, offset, item["end"])
+                   if not code[m.start()].isspace()]
+        if not printed and not ASSERTION_PROBE.search(body):
             continue
         if partial_capability_assertions(body):
             found.append(f"{path}::{item['name']}")
@@ -137,13 +172,9 @@ def offenses(text: str, path: str) -> list[str]:
             # The exit decides on the probe only when the probe is just above it:
             # `let .. = probe(..) else { return }`, `if !probe() { return }`, a match arm.
             window_start = max(0, len(before) - len("\n".join(before.splitlines()[-WINDOW_LINES:])))
-            probes = list(PROBE.finditer(body, window_start, exit_match.start()))
-            # The helper may come before clean-up, but after the probe that decided
-            # and after the previous exit: one skip excuses one exit.
-            # `return Err(CapabilitySkip { .. })` carries the skip in the exit itself.
-            exit_line_end = body.find("\n", exit_match.end())
-            exit_line_end = len(body) if exit_line_end < 0 else exit_line_end
-            if probes and not SKIP.search(body, max(probes[-1].end(), previous_exit), exit_line_end):
+            probes = [m.end() for m in PROBE.finditer(body, window_start, exit_match.start())]
+            probes.extend(pos for pos in printed if window_start <= pos < exit_match.start())
+            if probes and not reported_exit(body, max(previous_exit, *probes), exit_match.start()):
                 found.append(f"{path}::{item['name']}")
                 break
             previous_exit = exit_match.end()

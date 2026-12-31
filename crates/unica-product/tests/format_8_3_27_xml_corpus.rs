@@ -4863,20 +4863,43 @@ fn output_directory_refusal_rules_are_fail_closed() {
         assert!(refusal.contains("repository tree"), "{refusal}");
     }
     assert!(!inside_absent.exists());
-    let repo_link = root.join("repo-link");
-    if platform_support::symlink_directory(&repo, &repo_link) {
-        let through_link = repo_link.join("new-corpus-output");
-        let refusal = validate_output_directory(through_link.to_str().unwrap(), &repo, &home)
-            .expect_err(
-                "a path reaching the repository through a symlinked parent must be refused",
-            );
-        assert!(refusal.contains("repository tree"), "{refusal}");
-    }
     let prefixed_sibling = root.join("repo-sibling");
     assert_eq!(
         validate_output_directory(prefixed_sibling.to_str().unwrap(), &repo, &home).unwrap(),
         root.canonicalize().unwrap().join("repo-sibling")
     );
+    remove_temp_tree(&root);
+}
+
+#[test]
+fn output_directory_rejects_a_symlinked_repository_parent() {
+    use unica_workspace::test_support::{
+        create_directory_link_fixture_for_test, FileLinkFixtureOutcome,
+    };
+
+    let root = unique_temp_dir("output-symlink");
+    let repo = root.join("repo");
+    let home = root.join("home");
+    let repo_link = root.join("repo-link");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&home).unwrap();
+
+    let outcome = create_directory_link_fixture_for_test(&repo, &repo_link)
+        .expect("unexpected directory-link creation error must fail the fixture test");
+    if outcome != FileLinkFixtureOutcome::Created {
+        remove_temp_tree(&root);
+        unica_process::test_support::skip_without_host_capability(
+            unica_process::test_support::HostCapability::Symlink,
+            &format!("cannot create the repository directory link: {outcome:?}"),
+        );
+        return;
+    }
+
+    let through_link = repo_link.join("new-corpus-output");
+    let refusal = validate_output_directory(through_link.to_str().unwrap(), &repo, &home)
+        .expect_err("a path reaching the repository through a symlinked parent must be refused");
+    assert!(refusal.contains("repository tree"), "{refusal}");
+    assert!(!repo.join("new-corpus-output").try_exists().unwrap());
     remove_temp_tree(&root);
 }
 

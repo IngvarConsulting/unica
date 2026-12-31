@@ -273,11 +273,23 @@ fn command_module_lifecycle_late_case_rename_rolls_back_owned_files_and_cache() 
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::copy(corpus.join(relative), target).unwrap();
         }
-        if !source.join("Catalogs/Items/Commands/refresh").exists() {
-            eprintln!("[SKIPPED FIXTURE] source filesystem has no case aliases for the late spelling race");
+
+        let commands = source.join("Catalogs/Items/Commands");
+        assert!(commands.join("Refresh").is_dir());
+        if !unica_workspace::read::open_source_directory(&commands)
+            .unwrap()
+            .child_names_equivalent("Refresh".as_ref(), "refresh".as_ref())
+            .unwrap()
+        {
             fixture.cleanup();
-            continue;
+            unica_process::test_support::skip_without_host_capability(
+                unica_process::test_support::HostCapability::CaseInsensitiveFilesystem,
+                "the late spelling race requires Refresh and refresh to name the same directory",
+            );
+            return;
         }
+        assert!(commands.join("refresh").is_dir());
+
         let destination = source.join("Catalogs/Items/Commands/Renamed/Ext");
         if phase == "existing-ancestor" {
             std::fs::create_dir_all(&destination).unwrap();

@@ -11,10 +11,8 @@
 в остальных местах — helper с именем возможности ОС.
 
 Страж ищет ранний выход рядом с пробой возможности и условно скрытые
-проверки, включая локальные псевдонимы результата пробы. Места,
-найденные до механизма, перечислены ниже. Их переводят пакетами по крейтам,
-и каждый пакет удаляет свои строки: устаревшая строка роняет страж так же,
-как новое место.
+проверки, включая локальные псевдонимы результата пробы. Каждую
+выявленную возможность тест сообщает до выхода.
 """
 from __future__ import annotations
 
@@ -22,17 +20,11 @@ import unittest
 
 import host_capability_guard as guard
 
-# Ранние выходы, существовавшие до механизма (#1893). Список только сокращается.
-ALLOWLIST = frozenset({
-    "crates/unica-daemon/tests/medium_application/main.rs::cf_edit_preserves_unix_mode_0600",
-    "crates/unica-daemon/tests/medium_application/main.rs::cf_edit_rejects_symlink_configuration_without_touching_referent",
-    "crates/unica-coder/tests/platform/code_patch_composition.rs::code_patch_symlink_module_is_rejected_during_preview",
-})
-
 
 class HostCapabilityGuardTests(unittest.TestCase):
     def test_detects_assertions_hidden_behind_partial_capability_checks(self) -> None:
         shapes = {
+            "link_through_parent": "if platform_support::symlink_directory(&repo, &alias) { assert!(refused()); }",
             "positive_probe": "if supports_retained_root_replacement_test() { assert_eq!(changed(), true); }",
             "alias": "let modes_supported = set_unix_mode_for_test(&a, 0o600).unwrap();\nif modes_supported { assert_eq!(mode(&a), 0o600); }",
             "optional_identity": "if let Some(count) = hard_link_count(&a).unwrap() { assert_eq!(count, 2); }",
@@ -52,9 +44,8 @@ class HostCapabilityGuardTests(unittest.TestCase):
                                  ["crates/demo/src/lib.rs::sample"])
 
     def test_no_new_early_exit_and_no_stale_allowlist_entry(self) -> None:
-        found = guard.repository_offenses()
-        self.assertEqual(sorted(found - ALLOWLIST), [], "test exits early on a host capability without the skip helper")
-        self.assertEqual(sorted(ALLOWLIST - found), [], "converted tests must leave the allowlist")
+        self.assertEqual(sorted(guard.repository_offenses()), [],
+                         "test omits a host-dependent check without a visible skip")
 
     def test_detects_capability_exits_in_every_shape(self) -> None:
         shapes = {
@@ -64,6 +55,23 @@ class HostCapabilityGuardTests(unittest.TestCase):
             "raw_error": "if error.raw_os_error() == Some(1314) { return; }",
             "raw_symlink": "if std::os::unix::fs::symlink(&a, &b).is_err() { eprintln!(\"skip\"); return; }",
             "loop": "for case in cases {\n    if host_filesystem_case_sensitive(&root).unwrap() { continue; }\n}",
+            "case_alias_in_loop": 'for phase in phases { if !source.join("refresh").exists() { '
+                                  'eprintln!("[SKIPPED FIXTURE] no case aliases"); cleanup(); continue; } assert!(checked()); }',
+            "distant_negative_alias": "let available = supports_retained_root_replacement_test();\n"
+                                      + "prepare();\n" * 30 + "if !available { return; }",
+            "distant_second_exit": "let available = supports_retained_root_replacement_test();\n"
+                                   + "prepare();\n" * 30 + "if !available { if other { "
+                                   "skip_without_host_capability(x,y); return; } else { return; } }",
+            "later_skip": "if !supports_retained_root_replacement_test() { return; } skip_without_host_capability(x,y);",
+            "earlier_arm": "match create_file_link_fixture_for_test(&a, &b).unwrap() { "
+                           "FileLinkFixtureOutcome::WindowsPrivilegeUnavailable => skip_without_host_capability(x,y), "
+                           "FileLinkFixtureOutcome::Unsupported => return, _ => {} }",
+            "earlier_branch": "if !supports_retained_root_replacement_test() { "
+                              "if other { skip_without_host_capability(x,y); } else { return; } }",
+            "other_arm": "match create_file_link_fixture_for_test(&a, &b).unwrap() { "
+                         "FileLinkFixtureOutcome::Unsupported => return, "
+                         "FileLinkFixtureOutcome::WindowsPrivilegeUnavailable => { skip_without_host_capability(x,y); return; }, "
+                         "_ => {} }",
             "second_exit": "let Some(l) = create_file_symlink_for_test(&a, &b) else {\n"
                            "    skip_without_host_capability(HostCapability::Symlink, \"x\");\n    return;\n};\n"
                            "if l.is_err() { return; }",
@@ -75,6 +83,16 @@ class HostCapabilityGuardTests(unittest.TestCase):
 
     def test_the_skip_helper_comments_strings_and_production_code_are_not_offenses(self) -> None:
         allowed = (
+            '#[test]\nfn sample() {\n    if !path.exists() { create_fixture(); }\n    assert!(path.exists());\n}\n',
+            '#[test]\nfn sample() {\n    if !path.exists() { eprintln!("using fallback"); check_fallback(); return; }\n}\n',
+            '#[test]\nfn sample() {\n    if !path.exists() { /* eprintln!("[SKIPPED FIXTURE]"); */ check(); return; }\n}\n',
+            '#[test]\nfn sample() {\n    if !symlink_directory(&a, &b) { panic!("setup failed"); }\n}\n',
+            '#[test]\nfn sample() {\n    let usable = supports_retained_root_replacement_test();\n'
+            + 'prepare();\n' * 30 + 'if !usable { skip_without_host_capability(x,y); return; }\n}\n',
+            '#[test]\nfn sample() {\n    if !supports_retained_root_replacement_test() { '
+            'skip_without_host_capability(x,y); if mounted { cleanup(); } return; }\n}\n',
+            '#[test]\nfn sample() {\n    if !supports_retained_root_replacement_test() { '
+            'skip_without_host_capability(x,y); match mounted { Some(m) => cleanup(m), None => {} } return; }\n}\n',
             "#[test]\nfn sample() {\n    if !can_swap_named_child_behind_retained_handle_for_test() {\n"
             "        skip_without_host_capability(\n            HostCapability::RenameUnderOpenHandle,\n"
             "            &format!(\"needs {}\", root.display()),\n        );\n        cleanup(&context);\n        return;\n    }\n}\n",
@@ -82,6 +100,8 @@ class HostCapabilityGuardTests(unittest.TestCase):
             "        skip_without_host_capability(HostCapability::Symlink, \"needs a privilege\");\n"
             "        return;\n    };\n}\n",
             "#[test]\nfn sample() {\n    // if !supports_retained_root_replacement_test() { return; }\n    run();\n}\n",
+            "#[test]\nfn contract_test() -> Result<(), CapabilitySkip> { if !supports_retained_root_replacement_test() {\n"
+            "    return Err(CapabilitySkip { capability: \"x\", reason: \"why\" }); } Ok(()) }\n",
             "pub fn contract() -> Result<(), CapabilitySkip> {\n    if !can_swap_named_child_behind_retained_handle_for_test() {\n"
             "        return Err(CapabilitySkip { capability: \"rename-under-open-handle\", reason: \"x\" });\n    }\n    Ok(())\n}\n",
             "#[test]\nfn sample() {\n    let program = r#\"fn main() { if symlink(a, b).is_err() { return; } }\"#;\n}\n",
