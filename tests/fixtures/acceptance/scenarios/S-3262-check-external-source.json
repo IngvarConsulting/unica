@@ -1,0 +1,89 @@
+{
+  "id": "S-3262-check-external-source",
+  "issue": 3262,
+  "area": "Проверки качества",
+  "task": "Проверить конфигурацию с зарегистрированным внешним источником данных.",
+  "workspace": "tests/fixtures/acceptance/workspace-all-kinds",
+  "journey": {
+    "client": "agent",
+    "request": "Проверь, есть ли в конфигурации внешний источник данных AllKindsExternalSource и проходит ли с ним проверка конфигурации.",
+    "outcome": "Источник AllKindsExternalSource зарегистрирован. Конфигурация прошла проверку без замечаний.",
+    "last": 5
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/effectiveSourceSet", "eq": "main"},
+        {"pointer": "/next/0/tool", "eq": "unica.view"},
+        {"pointer": "/next/0/args/at", "eq": "main:Configuration"}
+      ],
+      "captures": {
+        "configuration": {"pointer": "/next/0/args/at"},
+        "configurationHash": {"file": "src/Configuration.xml", "kind": "sha256"},
+        "sourceHash": {"file": "src/ExternalDataSources/AllKindsExternalSource.xml", "kind": "sha256"}
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.configuration"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.configuration"},
+        {"pointer": "/data/kind", "eq": "Configuration"},
+        {"pointer": "/data/branches", "contains": {"at": "main:ExternalDataSource", "count": 1}}
+      ]
+    },
+    {
+      "tool": "unica.search",
+      "args": {"corpus": "names", "query": "AllKindsExternalSource", "kind": "ExternalDataSource"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/approximate", "eq": false},
+        {"pointer": "/data/matches/0/at", "eq": "main:ExternalDataSource.AllKindsExternalSource"},
+        {"pointer": "/data/matches/0/kind", "eq": "ExternalDataSource"},
+        {"pointer": "/data/matches/0/title", "eq": "AllKindsExternalSource"},
+        {"pointer": "/data/matches/1", "absent": true}
+      ],
+      "captures": {
+        "external": {"pointer": "/data/matches/0/at"}
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.external"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.external"},
+        {"pointer": "/data/kind", "eq": "ExternalDataSource"},
+        {"pointer": "/data/title", "eq": "AllKindsExternalSource"}
+      ]
+    },
+    {
+      "tool": "unica.check",
+      "args": {"at": "$capture.configuration"},
+      "expect": ["ok"],
+      "status": "passed",
+      "validators": ["cf"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.configuration"},
+        {"pointer": "/data/kind", "eq": "Configuration"},
+        {"pointer": "/data/diagnosticCount", "eq": 0},
+        {"pointer": "/data/diagnostics", "eq": []},
+        {"pointer": "/page/stoppedBy", "eq": "complete"}
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Configuration/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}ExternalDataSource",
+          "eq": ["AllKindsExternalSource"]
+        },
+        {"path": "src/Configuration.xml", "kind": "sha256", "eq": "$capture.configurationHash"},
+        {"path": "src/ExternalDataSources/AllKindsExternalSource.xml", "kind": "sha256", "eq": "$capture.sourceHash"}
+      ]
+    }
+  ]
+}
