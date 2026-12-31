@@ -7,9 +7,11 @@
 //! импортируются все); `full` — сбросить кэш изменений раннера и загрузить всё
 //! целиком; `force:true` — перезаписать базу (`push --force`): каждый набор
 //! грузится целиком без сверки памяти и поколения базы, сделанное в базе
-//! теряется. Без `force` раннер перед загрузкой набора сверяет поколение
-//! базы с записью о прошлом обмене и отказывает `non_fast_forward`, если база
-//! ушла вперёд, или `untracked_base`, если памяти о базе нет. Превью зовёт
+//! теряется. Без `force` защита поколения включена. При наличии сравнимой
+//! записи и ответа инструмента раннер сверяет поколение перед загрузкой.
+//! Успешный шаг не сообщает, состоялась ли сверка. Если база ушла вперёд,
+//! раннер отказывает `non_fast_forward`, если памяти о базе нет —
+//! `untracked_base`. Превью зовёт
 //! `push --dry-run`: раннер выбирает для каждого набора режим, не запуская
 //! конфигуратор. Исполнение сверяет фактический состав с запросом.
 //!
@@ -572,7 +574,7 @@ fn apply(
         )
     } else {
         format!(
-            "push imported {}; before loading, the runner checked recorded generations with the tools that recorded them; the infobase state is attested by the provider",
+            "push imported {}; generation protection was enabled; the runner did not report which sets, if any, had their generation checked before loading; the infobase state is attested by the provider",
             subject_summary(&loaded)
         )
     };
@@ -2120,9 +2122,8 @@ source-set:
         assert!(local.contains("version: sources"), "{local}");
     }
 
-    /// Без `force` push идёт под защитой раннера: память и поколение базы
-    /// сверяются, ключа `--force` в командной строке нет. `force:true` — и
-    /// только он — передаёт раннеру `--force`, а ответ называет перезапись.
+    /// Без `force` защита поколения включена. Только при `force:true`
+    /// раннер получает `--force`, а ответ называет перезапись.
     /// rule: INV.RUNTIME.COMPATIBLE-DEVELOPMENT-CYCLE
     /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
     #[test]
@@ -2510,10 +2511,11 @@ source-set:
         // засвидетельствованный провайдером, без оговорок о пропуске.
         assert_eq!(
             result.summary,
-            "push imported 2 source sets; before loading, the runner checked recorded generations with the tools that recorded them; the infobase state is attested by the provider"
+            "push imported 2 source sets; generation protection was enabled; the runner did not report which sets, if any, had their generation checked before loading; the infobase state is attested by the provider"
         );
         assert_eq!(data["force"], false);
         assert_eq!(data["generationProtection"], true);
+        assert!(data.get("generationChecked").is_none(), "{data}");
         assert!(result.warnings.is_empty(), "{result:?}");
         assert!(result.next.is_empty(), "{result:?}");
         assert!(data.get("targetStateKnownAfterApply").is_none());
@@ -2728,7 +2730,7 @@ source-set:
         assert_eq!(result.warnings[0]["sourceSets"], json!(["ext-sales"]));
         assert_eq!(
             result.summary,
-            "push imported source set `main`; before loading, the runner checked recorded generations with the tools that recorded them; the infobase state is attested by the provider; 1 skipped source set(s) were not loaded and their infobase state was not verified"
+            format!("{MAIN_IMPORT_SUMMARY}; 1 skipped source set(s) were not loaded and their infobase state was not verified")
         );
     }
 
@@ -2816,8 +2818,41 @@ source-set:
             .contains("did not report whether"));
     }
 
-    /// Первые `push` после `infobase create` раннера 0.14.0, снятые вживую
-    /// (`tests/fixtures/v8_runner_014/README.md`). Создание собрало базу
+    const MAIN_IMPORT_SUMMARY: &str = "push imported source set `main`; generation protection was enabled; the runner did not report which sets, if any, had their generation checked before loading; the infobase state is attested by the provider";
+
+    /// Первая загрузка в пустую базу, повтор с записью поколения и смена
+    /// инструмента могут дать одинаковые шаги. Исполнитель загрузки известен,
+    /// но результат сверки перед ней в шаге не передаётся.
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+    #[test]
+    fn a_full_import_does_not_infer_a_generation_check_from_the_loading_tool() {
+        let root = workspace();
+        let request = prepared(root.path(), Some("main"), true, false);
+
+        for tool in ["designer", "designer", "ibcmd"] {
+            let mut answer = envelope(&[("main", full())], true);
+            answer["data"]["provider"] = json!({
+                "selected": tool,
+                "origin": {"kind": "override", "file": "v8project.yaml"}
+            });
+            let runner = SequenceRunner::new(vec![process(answer, true)]);
+
+            let result = run(root.path(), &request, &runner);
+            assert!(result.ok, "{result:?}");
+            let data = result.data.as_ref().unwrap();
+            assert_eq!(data["generationProtection"], true);
+            assert!(data.get("generationChecked").is_none(), "{data}");
+            assert_eq!(data["targetStateAttestedBy"], "provider");
+            assert_eq!(result.changed.len(), 1);
+            assert_eq!(result.changed[0]["sourceSet"], "main");
+            assert_eq!(result.changed[0]["mode"], "full");
+            assert_eq!(result.summary, MAIN_IMPORT_SUMMARY);
+        }
+    }
+
+    /// Первые `push` после `infobase create`, снятые вживую
+    /// (`tests/fixtures/v8_runner_015/README.md`). Создание собрало базу
     /// с основной конфигурацией и записало память о наборе: первый `push` без
     /// правок ничего не грузит и честно называет состояние базы непроверенным,
     /// а `push` после правки грузит набор без отказа `untracked_base`. Записи
@@ -2863,10 +2898,8 @@ source-set:
         // Режим защиты включён, но записи поколения у раннера ещё нет:
         // ответ не выдаёт эту загрузку за сверенную.
         assert_eq!(data["generationProtection"], true);
-        assert_eq!(
-            result.summary,
-            "push imported source set `main`; before loading, the runner checked recorded generations with the tools that recorded them; the infobase state is attested by the provider"
-        );
+        assert!(data.get("generationChecked").is_none(), "{data}");
+        assert_eq!(result.summary, MAIN_IMPORT_SUMMARY);
     }
 
     /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
@@ -3045,6 +3078,38 @@ source-set:
             result.next[1]["args"]["args"],
             json!({"force": true, "sourceSet": "main"})
         );
+    }
+
+    /// При смене инструмента отказ возможен и без сравнимой записи.
+    /// Даже текст о расхождении без пары поколений не подтверждает его.
+    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    #[test]
+    fn a_non_fast_forward_without_generations_does_not_claim_the_base_moved_ahead() {
+        let root = workspace();
+        let mut refusal = captured("push-non-fast-forward-apply.json");
+        let error = refusal["error"].as_object_mut().unwrap();
+        error.remove("base_generation");
+        error.remove("local_generation");
+        let runner = SequenceRunner::new(vec![process(refusal, false)]);
+
+        let result = run(
+            root.path(),
+            &prepared(root.path(), Some("main"), true, false),
+            &runner,
+        );
+        assert!(!result.ok, "{result:?}");
+        let data = result.data.as_ref().unwrap();
+        assert_eq!(data["runnerCode"], "non_fast_forward");
+        assert_eq!(data["sourceSet"], "main");
+        assert!(data.get("baseGeneration").is_none(), "{data}");
+        assert!(data.get("localGeneration").is_none(), "{data}");
+        let message = result.diagnostics[0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("does not establish the current infobase state"),
+            "{message}"
+        );
+        assert!(!message.contains("moved ahead"), "{message}");
+        assert!(result.changed.is_empty());
     }
 
     /// Исполняемый `push` с `force:true` идёт только с согласия человека.

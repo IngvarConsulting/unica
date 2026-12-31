@@ -3841,7 +3841,17 @@ async fn a_push_held_by_file_sessions_is_repeated_after_the_person_closed_them()
         .unwrap()
         .to_owned();
     let done = read_task_result(&mut client, &follower, 100).await;
-    assert_eq!(done["result"]["structuredContent"]["ok"], true, "{done}");
+    let result = &done["result"]["structuredContent"];
+    assert_eq!(result["ok"], true, "{done}");
+    assert_eq!(result["data"]["generationProtection"], true, "{done}");
+    assert!(result["data"].get("generationChecked").is_none(), "{done}");
+    assert_eq!(result["changed"][0]["sourceSet"], "main", "{done}");
+    assert_eq!(
+        result["summary"],
+        "push imported source set `main`; generation protection was enabled; the runner did not report which sets, if any, had their generation checked before loading; the infobase state is attested by the provider",
+        "{done}"
+    );
+
     let calls = runner_calls(&workspace);
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(
