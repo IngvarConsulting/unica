@@ -395,6 +395,101 @@ fn addressed_analyze_preserves_project_root_and_passes_exact_module() {
     );
 }
 
+/// rule: INV.APP.DIAGNOSTIC-PROVIDERS
+#[test]
+fn query_validation_preserves_the_two_errors_and_the_clean_batch() {
+    use sha2::{Digest, Sha256};
+
+    // Keep the text behind the captured coordinates paired with its actual analysis.
+    let source = include_str!("../../../../tests/fixtures/analyzer/query-validation/Module.bsl")
+        .replace("\r\n", "\n");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&source)),
+        "7ad5843d2ab51ed20ad27263ba65da09dd0a97c6d925c20429f67f909c1cded9"
+    );
+    let fixture = ProviderFixture::new();
+    fs::write(&fixture.module, &source).unwrap();
+    let root = &fixture.context.source_root.path;
+    let mut parser = DiagnosticsJsonlParser::for_module(root, &fixture.module).unwrap();
+    let stream =
+        include_str!("../../../../tests/fixtures/analyzer/query-validation/analyze-0.4.8.jsonl");
+    for (index, line) in stream.lines().enumerate() {
+        parser.push_line(index + 1, line.as_bytes());
+    }
+    let batch = parser.finish();
+    assert_eq!(batch.files.processed, Some(1));
+    assert_eq!(batch.files.failed, Some(0));
+
+    let backend = FakeBackend::new(vec![BslDiagnosticBackendReply::Analyze(Box::new(batch))]);
+    let request = DiagnosticProviderRequest {
+        action: DiagnosticAction::Analyze,
+        source_set: "main".into(),
+        module_scope: Some(DiagnosticModuleScope {
+            source_set: "main".into(),
+            source_root: root.clone(),
+            module_path: fixture.module.clone(),
+        }),
+        metadata_path: fixture.context.target.metadata_path.clone(),
+        target_kind: TargetKind::Module,
+        filter: DiagnosticFilter::default(),
+        range: None,
+    };
+    let result = provider_with_backend(&backend).execute(
+        &request,
+        &fixture.context,
+        ProviderDeadline::no_deadline(),
+        &CancellationToken::new(),
+    );
+    assert_eq!(result.status, DiagnosticProviderStatus::Completed);
+    assert!(result.complete);
+    assert_eq!(result.version.as_deref(), Some("0.4.8"));
+
+    let lines: Vec<_> = source.lines().collect();
+    let mut errors = Vec::new();
+    let mut methods = Vec::new();
+    for finding in &result.observations {
+        let DiagnosticObservation::Diagnostic {
+            provider: BSL_ANALYZER_PROVIDER,
+            location: DiagnosticObservationLocation::Resource { handle },
+            focus: DiagnosticObservationFocus::SourceRange(range),
+            code,
+            severity,
+            ..
+        } = finding
+        else {
+            panic!("expected an addressed analyzer diagnostic");
+        };
+        assert_eq!(handle, "CommonModules/Smoke/Ext/Module.bsl");
+        assert_eq!(range.start_line, range.end_line);
+        let token: String = lines[range.start_line]
+            .chars()
+            .take(range.end_column)
+            .skip(range.start_column)
+            .collect();
+        match severity {
+            DiagnosticSeverity::Error => errors.push((code.as_str(), range.start_line, token)),
+            DiagnosticSeverity::Hint if code == "PublicMethodsDescription" => methods.push(token),
+            _ => panic!("unexpected diagnostic in the captured module"),
+        }
+    }
+
+    assert_eq!(
+        methods,
+        [
+            "ПроверитьВнешнийИсточник",
+            "ПроверитьИтогиПриПомещении",
+            "ПроверитьЧерезВременнуюТаблицу"
+        ]
+    );
+    assert_eq!(
+        errors,
+        [
+            ("QueryParameterSourceWithoutInto", 16, "&Данные".to_string()),
+            ("QueryTotalsInValueTableInto", 41, "ИТОГИ".to_string()),
+        ]
+    );
+}
+
 #[test]
 fn bsl_diagnostics_provider_request_maps_all_actions_without_public_filters() {
     let fixture = ProviderFixture::new();

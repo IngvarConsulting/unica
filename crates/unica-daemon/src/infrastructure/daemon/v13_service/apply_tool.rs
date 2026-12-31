@@ -2,6 +2,8 @@
 
 use super::*;
 
+const PUBLISHED: &str = "metadata apply published atomically";
+
 impl CanonicalV13ReadService {
     pub(super) fn execute_apply(
         &self,
@@ -31,7 +33,7 @@ impl CanonicalV13ReadService {
                                 deadline,
                             );
                         }
-                        result.summary = "metadata apply published atomically".into();
+                        result.summary.insert_str(0, PUBLISHED);
                         result.rev = Some(publication.rev().to_owned());
                         if let Some(data) = result.data.as_mut() {
                             data["mode"] = json!("published");
@@ -657,13 +659,23 @@ impl CanonicalV13ReadService {
                 )
             }
         };
-        let disposition = match publication.effects().disposition() {
-            ApplyEffectDisposition::Projected => "preview",
-            ApplyEffectDisposition::Committed => "published",
+        let (disposition, phase) = match publication.effects().disposition() {
+            ApplyEffectDisposition::Projected => (
+                "preview",
+                "metadata apply plan prepared without publication",
+            ),
+            ApplyEffectDisposition::Committed => ("published", PUBLISHED),
         };
-        let mut result = DomainResult::success(match publication.effects().disposition() {
-            ApplyEffectDisposition::Projected => "metadata apply plan prepared without publication",
-            ApplyEffectDisposition::Committed => "metadata apply published atomically",
+        // Only the text check belongs to both phases. Store it with the plan
+        // and prepend the actual phase when returning each response.
+        let checked_text = request
+            .ops()
+            .iter()
+            .any(|op| matches!(op.name(), "code.insert" | "code.replace"));
+        let mut result = DomainResult::success(if checked_text {
+            ". Text edits were checked for BSL syntax only."
+        } else {
+            ""
         });
         result.at = Some(request.at().to_string());
         result.data = Some(serde_json::json!({
@@ -720,6 +732,7 @@ impl CanonicalV13ReadService {
         result.rev = Some(publication.rev().to_string());
         match invocation.save_prepared_apply(prepared, result.clone()) {
             Ok(token) => {
+                result.summary.insert_str(0, phase);
                 if let Some((_, prepared)) = controlled.filter(|_| !manual) {
                     result.data.as_mut().expect("plan data")["control"] =
                         json!({"body":prepared.body,"text":prepared.text});
