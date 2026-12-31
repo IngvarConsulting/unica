@@ -1130,6 +1130,7 @@ mod tests {
     }
 
     /// rule: INV.RUNTIME.RUNNER-MUTATION-CANCELLATION
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
     fn cancellation_after_create_keeps_the_confirmation_probe_and_receipt() {
         struct CancelAfterMutationRunner {
