@@ -14,6 +14,11 @@ import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
+if __package__:
+    from .symlink_fixture import symlink_or_skip
+else:
+    from symlink_fixture import symlink_or_skip
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/ci"))
 import ci_rust_lanes as lanes
 import os
@@ -422,7 +427,7 @@ class ArchiveFixtureBinaryTests(unittest.TestCase):
                 # The shard checks of the same lane still report their own failure.
                 self.assertTrue(any("shard" in error and "doctest" not in error for error in errors), errors)
 
-    def test_missing_duplicate_wrong_package_kind_platform_path_and_link_are_refused(self):
+    def test_missing_duplicate_wrong_package_kind_platform_and_path_are_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             original = self.listing(root)
@@ -451,11 +456,18 @@ class ArchiveFixtureBinaryTests(unittest.TestCase):
             binary.unlink()
             with self.assertRaises(ValueError):
                 lanes.fixture_binary_descriptor(root, original, identity)
+
+    def test_symlinked_fixture_binary_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            binary = root / "target/x86_64-unknown-linux-gnu/debug/unica"
+            binary.parent.mkdir(parents=True)
             other = root / "unrelated"
             other.write_bytes(b"unrelated")
-            binary.symlink_to(other)
-            with self.assertRaises(ValueError):
-                lanes.fixture_binary_descriptor(root, original, identity)
+            symlink_or_skip(binary, other)
+            self.assertTrue(binary.is_file())
+            with self.assertRaisesRegex(ValueError, "linked"):
+                lanes.fixture_binary_descriptor(root, self.listing(root), manifest()["identity"])
 
     def run_fixture(self, lane="ordinary", mutate=None, *, shadow=False, inspect=None):
         with tempfile.TemporaryDirectory() as temporary, patch.dict(lanes.os.environ, {}, clear=True):
