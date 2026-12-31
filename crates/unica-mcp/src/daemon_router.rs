@@ -20,7 +20,7 @@ use unica_daemon_protocol::protocol_v5::{
 };
 use unica_execution::invocation::{
     handoff_budget, normalized_arguments_hash, INVOCATION_HANDOFF_WINDOW,
-    RESPONSE_SERIALIZATION_MARGIN, RESPONSE_SERIALIZATION_MARGIN_MS,
+    RESPONSE_SERIALIZATION_MARGIN, RESPONSE_SERIALIZATION_MARGIN_MS, TASK_RECONCILIATION_BUDGET,
 };
 use unica_execution::receipt_ledger::{
     request_scope_hash, ReceiptKey, ReceiptTerminalOutcome, RequestIdentity, V5ToolIdentity,
@@ -327,7 +327,6 @@ fn build_router(
             // Connect and exchange spend the frontend's own transport cutoff,
             // as `get` and `cancel` do; `waitMs` bounds only the daemon wait.
             let cutoff = deadline.transport_cutoff();
-            let wait_cutoff = daemon_wait_cutoff(wait_ms, deadline);
             let mut peer = task_peer(&wait_client, cutoff)?;
             let control_timer = TaskObservationTimer::start(cutoff);
             let interrupt = peer.observation_interrupt_handle().map_err(|_| {
@@ -350,10 +349,8 @@ fn build_router(
                         Some(&peer.control_endpoint()),
                     ))
                 })?;
-            // The daemon wait shrinks by what connect and handshake already spent
-            // and by the response margin; neither cutoff ever moves.
-            let bounded_wait_ms = bounded_wait_ms(wait_ms, wait_cutoff, Instant::now());
-            peer.wait_task_before(task_id, bounded_wait_ms, cutoff)
+            let wait_ms = bounded_wait_ms(wait_ms, deadline, Instant::now());
+            peer.wait_task_before(task_id, wait_ms, cutoff)
                 .map_err(|error| peer.bind_task_result_miss(error))
         });
     let cancel: Arc<CanonicalTaskHandler> = Arc::new(move |task_id, deadline| {
@@ -392,12 +389,8 @@ fn task_peer(
     })
 }
 
-/// The end of the daemon wait of `unica.task.result`, derived once from the
-/// moment the frontend received the request: the requested wait plus one
-/// response margin, never beyond the frontend transport cutoff. Time spent
-/// before the daemon wait starts is never replenished. Connect and exchange
-/// are bounded by the transport cutoff, not by this one: a ready result read
-/// with `waitMs: 0` on a slow host arrives as the result.
+/// Верхняя граница ожидания с запасом на ответ. При чтении сохранённого
+/// результата нет запроса WaitTask и дополнительного времени на сверку V5.
 pub fn daemon_wait_cutoff(requested_wait_ms: u64, deadline: FrontendInvocationDeadline) -> Instant {
     let requested_cutoff = deadline
         .received_at()
@@ -408,11 +401,19 @@ pub fn daemon_wait_cutoff(requested_wait_ms: u64, deadline: FrontendInvocationDe
     requested_cutoff.min(deadline.transport_cutoff())
 }
 
-pub fn bounded_wait_ms(requested_wait_ms: u64, cutoff: Instant, now: Instant) -> u64 {
-    let remaining = cutoff
-        .saturating_duration_since(now)
-        .saturating_sub(RESPONSE_SERIALIZATION_MARGIN);
-    requested_wait_ms.min(remaining.as_millis().min(u128::from(u64::MAX)) as u64)
+pub fn bounded_wait_ms(
+    requested_wait_ms: u64,
+    deadline: FrontendInvocationDeadline,
+    now: Instant,
+) -> u64 {
+    let elapsed = now.saturating_duration_since(deadline.received_at());
+    let requested = Duration::from_millis(requested_wait_ms).saturating_sub(elapsed);
+    // В V5 после ожидания демон сверяет состояние задания. Оставляем ему
+    // этот запас внутри срока обмена. remaining_at уже учитывает время на ответ.
+    let available = deadline
+        .remaining_at(now)
+        .saturating_sub(TASK_RECONCILIATION_BUDGET);
+    requested.min(available).as_millis() as u64
 }
 
 #[allow(clippy::too_many_arguments)]
