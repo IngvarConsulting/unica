@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import importlib.util
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -116,6 +118,45 @@ class LinuxX64BaselineTests(unittest.TestCase):
         ))
 
         self.assertEqual(found, {})
+
+    def test_only_the_checked_sha1_backend_can_use_its_cpu_features(self) -> None:
+        prefix = "_RNvNtNtCs1avx21_4sha18compress3x86"
+        backend = prefix + "13digest_blocks"
+        other = [
+            prefix + "8compress",
+            backend + "_copy",
+            "other_" + backend,
+            "_RNvNtNtCs5_4sha18compress4soft13digest_blocks",
+        ]
+        instructions = ["pshufb %xmm0,%xmm1", "pinsrd $1,%eax,%xmm0", "sha1msg1 %xmm0,%xmm1"]
+        found = self.module.violations(disassembly(
+            (backend, instructions),
+            (backend.replace("1avx21", "5"), instructions),
+            *((name, instructions) for name in other),
+        ))
+
+        self.assertEqual(found, {name: instructions[0] for name in other})
+        for extra in ("vpxor %xmm0,%xmm0,%xmm0", "popcnt %eax,%eax", "mulx %rdx,%rax,%rbx"):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.module.violations(disassembly(
+                    (backend, [*instructions, extra]),
+                )), {backend: extra})
+
+    def test_unverified_sha1_packages_do_not_get_cpu_dispatch(self) -> None:
+        name = "_RNvNtNtCs1avx21_4sha18compress3x8613digest_blocks"
+        instruction = "sha1msg1 %xmm0,%xmm1"
+        packages = tomllib.loads((REPO_ROOT / "Cargo.lock").read_text(encoding="utf-8"))["package"]
+        package, = [p for p in packages if p["name"] == "sha1"]
+        for case, records in {
+            "missing": [],
+            "ambiguous": [package, {**package, "version": "0.11.0"}],
+            "version": [{**package, "version": "0.10.8"}],
+            "source": [{**package, "source": "registry+file:///other"}],
+            "checksum": [{**package, "checksum": "0" * 64}],
+        }.items():
+            with self.subTest(case=case), patch.object(tomllib, "load", return_value={"package": records}):
+                found = self.module.violations(disassembly((name, [instruction])))
+                self.assertEqual(found, {name: instruction})
 
     def test_the_nightly_functions_of_httparse_and_ring_mulx_pass(self) -> None:
         # Ночь 44423152914: httparse выбирает модуль sse42 через

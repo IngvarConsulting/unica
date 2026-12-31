@@ -1,0 +1,11 @@
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+  <Configuration>
+    <Properties>
+      <Name>Store</Name>
+    </Properties>
+    <ChildObjects>
+      <CommonModule>Calc</CommonModule>
+      <Catalog>Items</Catalog>
+    </ChildObjects>
+  </Configuration>
+</MetaDataObject>

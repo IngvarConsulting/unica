@@ -22,7 +22,7 @@ mod losses;
 use super::protocol::InvocationRequest;
 use super::v13_infobase_exports::{
     digest_optional_workspace_file, digest_required_workspace_file, missing_runner_rejection,
-    note_runner_warnings, resolve_bundled_runner, runner_envelope_refusal, runner_rejection,
+    note_config_warnings, resolve_bundled_runner, runner_envelope_refusal, runner_rejection,
     runner_start_rejection, valid_1c_identifier, CONFIG_NAME, LOCAL_CONFIG_NAME,
     RUNNER_OUTPUT_LIMIT,
 };
@@ -118,9 +118,6 @@ pub(super) struct PreparedSourceExport {
     /// `fetch.accept`: the snapshot to check or adopt as the exchange base.
     accept: Option<String>,
     git_before_pull: Option<losses::GitLocation>,
-    /// The call as made: the question about the infobase of another copy
-    /// repeats it.
-    call: Map<String, Value>,
 }
 
 pub(super) enum Preparation {
@@ -299,7 +296,6 @@ impl PreparedSourceExport {
             drop: None,
             accept: None,
             git_before_pull,
-            call: request.arguments().clone(),
         })
     }
 
@@ -393,7 +389,6 @@ impl PreparedSourceExport {
             drop: None,
             accept: None,
             git_before_pull: None,
-            call: request.arguments().clone(),
         })
     }
 
@@ -486,6 +481,23 @@ fn discover_context(request: &InvocationRequest) -> Result<WorkspaceContext, Dom
     })
 }
 
+fn parse_export_extension(
+    operation: &str,
+    args: &Map<String, Value>,
+) -> Result<Option<String>, DomainResult> {
+    match args.get("extension") {
+        None => Ok(None),
+        Some(Value::String(name)) if name.split('.').all(valid_1c_identifier) => {
+            Ok(Some(name.clone()))
+        }
+        Some(_) => Err(reject_at(
+            operation,
+            RefusalCode::BadValue,
+            format!("{operation} extension must be a 1C identifier or a dot-separated sequence of 1C identifiers"),
+        )),
+    }
+}
+
 fn parse_export_arguments(args: &Map<String, Value>) -> Result<ExportArguments, DomainResult> {
     const ACCEPTED: [&str; 3] = ["mode", "sourceSet", "extension"];
     if let Some(unknown) = args.keys().find(|key| !ACCEPTED.contains(&key.as_str())) {
@@ -514,16 +526,7 @@ fn parse_export_arguments(args: &Map<String, Value>) -> Result<ExportArguments, 
             ))
         }
     };
-    let extension = match args.get("extension") {
-        None => None,
-        Some(Value::String(value)) if valid_1c_identifier(value) => Some(value.clone()),
-        Some(_) => {
-            return Err(reject(
-                RefusalCode::BadValue,
-                "pull extension must be a non-empty 1C identifier",
-            ))
-        }
-    };
+    let extension = parse_export_extension(OPERATION, args)?;
     Ok(ExportArguments {
         mode,
         source_set,
@@ -749,22 +752,6 @@ fn execute_with_resolved_runner(
     // Существование цели снимается до запуска: после записи раннером оно
     // уже не говорит, создана цель или обновлена.
     let existed_before = selected_target_exists(prepared, &root);
-    // Запись в базу другой копии — по согласию человека: исполнение над
-    // файловой базой сначала сверяется с превью раннера.
-    if !prepared.dry_run
-        && super::v13_infobase_another_copy::needs_preview(
-            &prepared.context.workspace_root,
-            &prepared.call,
-        )
-    {
-        if let Ok(preview) = invoke_runner(prepared, tool, runner, &cancellation, true, &[]) {
-            if let Some(refusal) =
-                super::v13_infobase_another_copy::refusal_for(OPERATION, &preview, &prepared.call)
-            {
-                return refusal;
-            }
-        }
-    }
     let choice_snapshot = (!prepared.dry_run && prepared.arguments.extension.is_some())
         .then(|| {
             let (_, directory) = selected_source_set(&root, &prepared.arguments)?;
@@ -926,7 +913,7 @@ fn invoke_runner(
         if envelope["data"]["provider_dispatched"] != false {
             note_partial_export(prepared, &mut result);
         }
-        note_runner_warnings(&mut result, &envelope);
+        note_config_warnings(&mut result, &envelope);
         result
     })
 }
@@ -1628,7 +1615,7 @@ fn applied_result(
     if !up_to_date {
         result.changed.push(json!({"path": target, "kind": state}));
     }
-    note_runner_warnings(&mut result, envelope);
+    note_config_warnings(&mut result, envelope);
     result
 }
 
@@ -1666,7 +1653,7 @@ fn preview_result(
         "args": {"op": OPERATION, "args": public_arguments(prepared), "dryRun": false},
         "reason": "execute with the current arguments",
     }));
-    note_runner_warnings(&mut result, envelope);
+    note_config_warnings(&mut result, envelope);
     result
 }
 
@@ -2010,7 +1997,6 @@ mod medium_tests {
             drop: None,
             accept: None,
             git_before_pull: None,
-            call: super::super::v13_infobase_another_copy::with_consent(&Map::new()),
         }
     }
 
@@ -2357,15 +2343,9 @@ mod medium_tests {
         assert!(result.changed.is_empty());
     }
 
-    /// Живые конверты раннера 0.14.0: `pull` копии в базу другой рабочей копии
-    /// идёт с предупреждением раннера. Ответ называет его своим предупреждением
-    /// и выходом к своей базе, без прозы раннера. Проверяется путь
-    /// предупреждения, а не форма данных: конверт 0.14 без обязательного
-    /// в 0.15 `requested_mode` отвергается, поэтому поле добавлено в тесте
-    /// (`tests/fixtures/v8_runner_014/README.md`).
     /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
     #[test]
-    fn captured_pull_into_the_infobase_of_another_copy_names_it() {
+    fn pull_checks_the_receipt_without_a_separate_ownership_request() {
         let root = workspace();
         fs::create_dir_all(root.path().join("main")).unwrap();
         let target = normalize_path_identity(root.path()).unwrap().join("main");
@@ -2394,7 +2374,7 @@ mod medium_tests {
             &runner,
         );
         assert!(result.ok, "{result:?}");
-        super::super::v13_source_import::tests::assert_another_copy_is_named(&result);
+        assert!(result.human_choice.is_none());
 
         let runner = SequenceRunner::new(vec![process(applied, true)]);
         let result = run(
@@ -2403,18 +2383,9 @@ mod medium_tests {
             &runner,
         );
         assert!(result.ok, "{result:?}");
-        super::super::v13_source_import::tests::assert_another_copy_is_named(&result);
-
-        // Без согласия человека исполнение после превью отменяется с вопросом.
-        let mut unasked = prepared(root.path(), ExportMode::Full, Some("main"), None, false);
-        unasked.call = Map::new();
-        let runner = SequenceRunner::new(vec![process(preview, true)]);
-        let refused = run(root.path(), &unasked, &runner);
-        assert_eq!(refused.diagnostics[0]["code"], "cancelled", "{refused:?}");
-        assert_eq!(
-            refused.human_choice.as_deref().expect("a question").code,
-            "infobase.another_copy"
-        );
+        assert!(result.human_choice.is_none());
+        assert_eq!(runner.call_count(), 1);
+        assert!(!runner.joined_args(0).contains("--dry-run"));
     }
     /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
     #[test]
@@ -2548,10 +2519,40 @@ mod medium_tests {
             .joined_args(0)
             .ends_with("--extension Sales --dry-run"));
     }
+    /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+    /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
+    #[test]
+    fn source_exports_reject_malformed_extension_names() {
+        let root = workspace();
+        for op in ["fetch", "pull"] {
+            for name in ["", ".A", "A.", "A..B", "A.1B", "A/B", r"A\B"] {
+                let request = InvocationRequest::new(
+                    ToolIdentity::Run,
+                    json!({"op": op, "args": {"sourceSet": "Sales", "extension": name}, "dryRun": true}),
+                    root.path().display().to_string(),
+                    7000,
+                )
+                .unwrap();
+                let parsed = if op == "fetch" {
+                    PreparedSourceExport::parse_fetch(&request)
+                } else {
+                    PreparedSourceExport::parse(&request)
+                };
+                let error = parsed
+                    .err()
+                    .unwrap_or_else(|| panic!("{op} accepted {name:?}"));
+                assert_eq!(error.diagnostics[0]["code"], "bad_value", "{error:?}");
+            }
+        }
+    }
+
     #[test]
     fn preview_accepts_cyrillic_extension_source_set_from_public_run_request() {
-        for name in ["Доработки", "ДемонстрационноеРасширениеПримера1"]
-        {
+        for name in [
+            "Доработки",
+            "ДемонстрационноеРасширениеПримера1",
+            "Демо.Документ",
+        ] {
             let root = workspace();
             let config = root.path().join(CONFIG_NAME);
             let yaml = fs::read_to_string(&config).unwrap().replace("Sales", name);
@@ -2575,6 +2576,7 @@ mod medium_tests {
             let result = run(root.path(), &prepared, &runner);
             assert!(result.ok, "{result:?}");
             assert_eq!(result.data.as_ref().unwrap()["plan"]["sourceSet"], name);
+            assert_eq!(result.data.as_ref().unwrap()["plan"]["extension"], name);
             assert_eq!(result.data.as_ref().unwrap()["plan"]["target"], name);
             assert!(runner
                 .joined_args(0)

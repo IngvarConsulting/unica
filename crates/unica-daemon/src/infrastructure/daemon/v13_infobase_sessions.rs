@@ -7,8 +7,8 @@
 //! а его варианты привязываются к исходному вызову там, где он известен
 //! ([`bind_to_call`]). Сеансы завершаются и сервер перезапускается только по
 //! отметке ответа человека ([`terminates_sessions`], [`restarts_server`]).
+use super::infobase::INFOBASE_NAME;
 use super::v13_infobase_exports::{runner_rejection, runner_start_rejection, RUNNER_OUTPUT_LIMIT};
-use super::v13_source_import::INFOBASE_NAME;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use unica_artifact_delivery::engine::BundledTool;

@@ -78,49 +78,33 @@ may override local-only `workPath`, `infobases` (or legacy `infobase`), `provide
 settings. It is not selectable by a call and must not redefine shared
 `source-set` or `format`.
 
-## File infobase holder
+## File infobase and working copies
 
-A file infobase is held by one working copy. The runner records the holder next
-to the infobase directory. A write from another working copy is not refused: it
-changes that copy's infobase, and the answer warns
-`infobase_of_another_copy`. Give each working copy its own infobase
-(`infobase.create`).
-
-The holder is the working copy of the config the runner read. Unica starts the
-runner with `--config` on the workspace `v8project.yaml`, so Unica and a person
-running the runner by hand in the same working copy are one holder.
+Check the selected infobase before writing. Working copies can point to the
+same file infobase. The runner does not assign the infobase to a working copy
+or warn when another copy uses it. Each copy keeps its own exchange history.
 
 ## Live Designer agent
 
-The runner keeps the Designer agent of a working copy alive between its
-commands, so a command does not start the Designer anew or take another license
-session. The answer of a runner operation whose command used that agent carries
-`data.agent`:
+The runner can keep a managed Designer agent alive between commands.
+When available, `data.agent` describes the agent at the time of the command.
 
-- `reused`: the command took an agent already running;
-- `kept`: the agent stays after the command;
-- `reason`: why it did not stay, in the runner's word (`limit`,
-  `live_agent_off`, `job` and others);
-- `holders`: how many processes hold it;
-- `heldByUnica`: Unica holds it.
+- `reused` tells whether this command used an agent that was already running.
+- `kept` tells whether the agent remained alive after the command.
+- `reason` can be `interrupted`, `keeper_failed` or `removed`.
+- `holders` counts the current holds, including timed holds.
+- `heldByUnica` tells whether the daemon was among the holders.
 
-Unica holds the agent after a command it stayed after. Unica lets it go after
-10 minutes without runner commands and without editor sessions of the working
-copy, when the last editor session of the working copy closes, or to make room
-for a third working copy: Unica holds the agents of two working copies at most,
-the runner's default `tools.designer_agent.live-max`. An editor session does not
-start an agent. When the limit left a command without an agent, the answer warns
-`live_agent_not_held`. An agent switched off (`tools.designer_agent.live:
-false`) or impossible in the Windows Job Unica was started in is named once in
-`data.agent.note`.
+Each Unica daemon holds agents for up to two working copies. It requests a
+hold after a command leaves an agent running. It releases the hold after
+10 minutes without runner commands or open editor sessions, when the last
+editor session closes, or to free a slot in a copy without an editor.
+A release can remove the hold while a busy agent remains connected.
+A connected agent may block other configuration tools on a file infobase.
 
-A live agent stays connected to its infobase between commands, as the runner
-keeps it, and so locks a file infobase for configuring: while Unica holds the
-agent, a batch update or restore of the infobase in the Designer is refused with
-a lock error. To free the infobase, run `v8-runner agent release` in the working
-copy: it disconnects the agent, and the next runner command connects it again.
-Otherwise Unica lets the agent go after 10 minutes without runner commands and
-without editor sessions of the working copy.
+Remove obsolete `tools.designer_agent.live` and `tools.designer_agent.live-max`
+from the project layer that declares them. If a Windows Job prevents the
+agent from starting, `live_agent_job` reports a refusal.
 
 ## Runner migration
 
@@ -162,8 +146,8 @@ installation with `ibcmd` must be available and verifiable; configure
 
 Use `unica.run` to preview and execute `pull`; see
 [workspace runtime](../use-cases/workspace-runtime.md#headless-pull).
-The Unica adapter requires `force:true` and replaces the whole source set,
-including untracked files. It does not expose incremental `--sync` export.
+The runner chooses the export mode when `force` is omitted or `false`.
+Use `force:true` to require full replacement of the source set.
 The `pull` provider does not choose the executor of `push`.
 
 ## Strict platform resolution
@@ -275,9 +259,9 @@ directory named `main` keeps it.
 | Intent | `unica.run` operation |
 | --- | --- |
 | Check access to the selected infobase | `infobase.check` with empty args. Set `dryRun: false` for a read-only login to `origin`. Success returns the exact version of the Designer client in `data.platformVersion`. Use `dryRun: true` to preview without logging in. |
-| Create an absent infobase | `infobase.create`, empty args; a file infobase is created with the main configuration of the `CONFIGURATION` source set (`initializesSources: true`), and the first `push` loads that set only if it changed and the other sets in full; a cluster infobase is created empty, and the first `push` loads every set in full |
-| Send sources / delete an extension | `push`, optional `sourceSet`, `full` and `force`; applies the database configuration after the generation check, `force:true` overwrites the infobase. Deletion uses only `delete: "InstalledName"` |
-| Export one source set from the working configuration | `pull`, optional `sourceSet`, `extension` and `force`; without `force` the runner chooses a partial or full export, `force:true` replaces the whole set; no copy of the previous sources is kept |
+| Create an absent infobase | `infobase.create` creates the target. Check `creationMode` and `initializesSources` to see whether the main configuration was loaded. Check installed extensions separately. |
+| Send sources or delete an extension | `push` with optional `sourceSet`, `full` and `force` includes the selected set and its dependencies. A general push covers all declared sets. External reports and processors are skipped. Deletion uses only `delete: "InstalledName"`. |
+| Export one source set from the working configuration | `pull` with optional `sourceSet`, `extension` and `force`. Omit `force` or set it to `false` to let the runner choose a partial or full export. Set `force:true` to replace the whole set. |
 | Re-export one source set in a writable export format | `source.reexport`, `sourceSet` and `format` (`2.20`, `2.21` or `2.22`); the set is loaded into a temporary file infobase with the platform line of the format (8.3.27, 8.5.1, 8.5.4) and exported back in full, replacing the files of the set; the project infobase and files stay unchanged. An edit refused for an older or mixed export format asks the person to re-export |
 | Fetch a separate infobase snapshot for comparison | `fetch`, optional `sourceSet` and `extension`; the runner exports the set in full into `.build/unica/fetch/<snapshotId>`. The answer names `snapshotId`, `snapshot`, `sourceFingerprint` and any additional paths in `sourceFingerprintExcludes`, the provider-confirmed `generation` or `null`, and `baseSnapshot` when the previous raw snapshot still matches the runner's exchange baseline. |
 | Check or accept a snapshot during a local merge | `fetch.accept` with `snapshotId`; `dryRun:true` checks the current generation. After the client writes the selected local changes, `dryRun:false` records the raw infobase snapshot as the runner's exchange baseline. A compatible runner and a provider-confirmed generation are required. |
@@ -288,23 +272,44 @@ directory named `main` keeps it.
 | Export the whole infobase as `.dt` | `infobase.dump`, `output` |
 | Load a `.dt` | `infobase.restore`, `input`, `mode=create` or `mode=replace` |
 | Launch a 1C client | `launch`, `clientMode`, optional `execute` and `applicationParameter`; `waitForExit` with `waitTimeoutMs` supports `thin` + `.epf` or an explicit application parameter; terminal, no preview required |
-| Inspect installed extensions | `extensions.list`, empty args; preview/apply opens a platform session |
+| Inspect installed extensions | `extensions.list` with empty args and `dryRun:false` reads the installed names. |
+| Create an extension from its definition | Preview `extensions.create` with `sourceSet`. Compare the returned name with the installed names before explicit creation. Check the list again after creation. A separate `push` loads the sources. |
+| Run YAxUnit tests | `test.yaxunit` takes `infobase`, `sourceSet` and `scope`. Preview shows the selection. Execution tests the code already loaded in the infobase. To update that code, use a separate `push` first. |
 | Change installed extension activity | `extensions.set`, `name`, boolean `active`; other properties are unavailable |
 | Apply or discard pending configuration changes | `apply` and `reset` — unavailable until the runner supports them ([#1246](https://github.com/IngvarConsulting/unica/issues/1246)) |
 
-Syntax checks are `unica.check`; test runs and Designer/EDT conversion are not
-operations of the dictionary. A previewApply operation requires explicit boolean
+Syntax checks use `unica.check`. Designer/EDT conversion is outside this
+dictionary. A previewApply operation requires explicit boolean
 `dryRun`: `true` returns a non-mutating plan; `false` executes using the current
 inputs, without requiring a previous preview. `unica.run` accepts no `ifRev`
 and returns no `rev`. In this workflow, inspect the preview before execution.
 Preview does not freeze the workspace or the database between calls.
 
-Source `push` checks the infobase generation before loading a set and is refused with `non_fast_forward` when the infobase moved ahead of this working copy's record, or with `untracked_base` when this working copy has no memory of the infobase. The runner does not carry over its memory across an upgrade, so the first `push` of every working copy after one gets `untracked_base`; the next step is one full `pull` of the set, then `push` as usual. The refusal offers a `pull` preview and a `push` preview with `force:true`; overwrite the infobase only if the sources, not the infobase, hold the right state. `force:true` overwrites the infobase: every selected set is loaded in full without that check, and changes made in the infobase are lost. A set the runner skips by its memory is neither loaded nor checked. Without `force`, `pull` lets the runner choose a partial or full export by its memory of earlier exchanges; `force:true` exports the whole set. Source
-`push` also applies the database configuration; `noApply:true` is unavailable.
-With `force:true`, `pull` discards uncommitted and untracked files of the
-source set without a copy. Unica keeps no copy of the previous sources: a failed
-`pull` may leave a partial export, and the answer offers to repeat it with
-`force:true`. `upload`, `apply` and `reset` are unavailable until
+A regular `push` checks the generation before loading a set. The runner can
+refuse the load with `non_fast_forward` if it cannot confirm the recorded
+generation, or `untracked_base` when it lacks the necessary history.
+An upgrade can preserve exchange history. The first plan may still require
+a full load when migrating older file hashes. Review that plan before writing.
+
+On divergence, preview `pull` and `push` with `force:true` separately.
+A forced push overwrites all selected configuration and extension sets,
+including dependencies, without the generation check. Changes made in the
+infobase can be lost. A skipped step does not attest to the current generation.
+If its `applied` field is true, the runner applied an earlier load.
+A source push applies changes to the database configuration. Unica does not
+support `noApply:true`.
+
+When `force` is omitted or `false`, the runner chooses a partial or full
+`pull` based on earlier exchanges. `force:true` requires a full export that
+replaces the whole set, including uncommitted changes and untracked files.
+Before executing with `force:true`, Unica checks the set's Git status. If it
+finds uncommitted changes or untracked files, or if the set is outside Git,
+Unica asks for confirmation through clients that support it. On other clients
+the call can proceed without a prompt. Unica keeps no copy of the previous
+sources. A failed `pull` may leave a partial export, and the answer may offer
+to repeat it with `force:true`.
+
+`upload`, `apply` and `reset` are unavailable until
 the runner can load without applying and apply separately
 ([#1246](https://github.com/IngvarConsulting/unica/issues/1246)).
 `unica.apply` edits source files and is unrelated to the runtime `apply`.
@@ -321,7 +326,7 @@ the runner can load without applying and apply separately
   deadline nor a partial-load threshold and refuses a config with either key. Unica exposes no `timeoutMs` argument.
 - `upload`, `apply` and `reset` are unavailable: report loading a CF/CFE as a Unica MCP contract gap ([#1246](https://github.com/IngvarConsulting/unica/issues/1246)) and do not call the runner directly.
 - Designer/EDT conversion is not on the surface: Unica reads platform XML only.
-- Designer `rawKeys` are not on the surface. Source `push` checks the infobase generation unless `force:true` is given; never add `force:true` on your own after a `non_fast_forward` or `untracked_base` refusal: choosing between pulling the infobase and overwriting it belongs to the user. `pull` requires explicit `force:true` and does not protect local work.
+- Designer `rawKeys` are not on the surface. Source `push` checks the infobase generation unless `force:true` is given; never add `force:true` on your own after a `non_fast_forward` or `untracked_base` refusal: choosing between pulling the infobase and overwriting it belongs to the user.
 - When credentials are absent, do not initiate a runtime probe to discover them. Ask the user; classify only authentication evidence already supplied by a verified boundary.
 - If a command reports a 1C license problem, stop and ask the user to fix licensing. Do not edit license services, HASP settings, registry, or license files.
 - If a runtime flag or debug-server step is missing from the `unica.run`

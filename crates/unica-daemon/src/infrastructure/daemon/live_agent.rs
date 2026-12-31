@@ -12,8 +12,8 @@
 //! then the one the command used, and `agent hold` only marks it. Unica lets
 //! go of it after [`IDLE`] without runner commands and without editor sessions
 //! of the working copy, when the last editor session of the working copy
-//! closes, and before it holds a third one ([`LIMIT`], the runner's
-//! `live-max` by default). When the daemon exits, the runner removes the mark
+//! closes, and before it holds a third one (Unica's [`LIMIT`]). On daemon
+//! exit the runner removes the mark
 //! of a holder that is gone. Holding and letting go run apart from the answer
 //! of the command, and a hold that fails never fails a command.
 //!
@@ -21,7 +21,7 @@
 //! between commands and so locks a file infobase for configuring;
 //! `v8-runner agent release` in the working copy disconnects it.
 use super::runner::PinnedRunner;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -29,7 +29,7 @@ use unica_process::runner::{ProcessCommand, ProcessRunner};
 use unica_work_control::cancellation::CancellationToken;
 use unica_workspace::paths::normalize_path_identity;
 
-/// Live agents Unica holds at most: the runner's `live-max` by default.
+/// Live agents held at most by this Unica process, independent of the runner.
 // resource-limit: live-agent.held-agents
 // class: concurrency
 // unit: count
@@ -37,8 +37,8 @@ use unica_workspace::paths::normalize_path_identity;
 // value: 2
 // resource: Живые агенты Конфигуратора, которых держит один процесс демона Unica.
 // status: unproven
-// origin: предел live-max раннера v8-runner 0.17 по умолчанию (#2802)
-// problem: третий удержанный агент занял бы место, которого у учётной записи ОС нет, и лишний сеанс лицензии
+// origin: предел удержаний демона Unica, выбранный при переходе на v8-runner 0.17 (#2802)
+// problem: третье удержание занимает дополнительный сеанс лицензии
 // on-reach: перед удержанием агента третьей рабочей копии Unica отпускает давно не нужного агента без сессий редактора
 pub(super) const LIMIT: usize = 2;
 
@@ -60,34 +60,6 @@ pub(super) const IDLE: Duration = Duration::from_secs(600);
 // problem: отметка живого агента, которая не завершилась, держала бы поток удержания
 // on-reach: процесс раннера завершается; неоконченное удержание повторяется на следующей команде, отпуск считается сделанным
 const MARK_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Code of the warning that the agent of a command was not kept.
-pub(super) const NOT_HELD_CODE: &str = "live_agent_not_held";
-
-const NOT_HELD: &str = "the live Designer agent of this workspace is not held: this OS account already keeps the most live agents the runner allows (tools.designer_agent.live-max); this command ran with a one-off agent that starts the Designer anew. Unica tries to hold the agent again on the next runner command";
-
-const OFF_NOTE: &str = "the live Designer agent is off in this workspace (tools.designer_agent.live: false): each runner command starts the Designer anew, and Unica does not hold an agent here until that setting changes";
-
-const JOB_NOTE: &str = "the live Designer agent cannot be held: the process that started Unica keeps it in a Windows Job that does not allow leaving it; each runner command starts the Designer anew";
-
-/// What a runner command that named its agent leads to.
-#[derive(Debug, PartialEq)]
-pub(super) struct AfterCommand {
-    /// What the answer adds.
-    pub(super) reply: Option<AgentReply>,
-    /// What Unica does with live agents, apart from the answer
-    /// ([`LiveAgents::perform`]).
-    pub(super) marks: Vec<(PathBuf, Mark)>,
-}
-
-/// What the answer of a runner command adds about its agent.
-#[derive(Debug, PartialEq)]
-pub(super) enum AgentReply {
-    /// A warning of the answer.
-    Warning(serde_json::Value),
-    /// `data.agent.note`.
-    Note(&'static str),
-}
 
 /// What Unica asks of the agent of a working copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,8 +104,8 @@ struct Root {
     /// The runner refused a hold for good ([`gives_up`]): it is not repeated
     /// until the daemon restarts.
     gave_up: bool,
-    /// Notes this working copy has already had.
-    noted: HashSet<&'static str>,
+    /// Reserve a slot while another working copy may also be asking for one.
+    taking_hold: bool,
 }
 
 pub(super) struct LiveAgents {
@@ -169,23 +141,17 @@ impl LiveAgents {
         }
     }
 
-    /// After a runner command of `root` whose answer named its agent
-    /// (`data.agent`): says what the answer adds and what Unica does with live
-    /// agents. Unica holds the agent when it stays and Unica is not among its
-    /// holders; when the limit kept the command from an agent, it lets go of
-    /// the least recently needed agent of another working copy.
+    /// The runner only describes its own session. Unica decides which of
+    /// the surviving agents to hold for its editor sessions.
     pub(super) fn after_command(
         &self,
         root: &Path,
         program: &Path,
         agent: &serde_json::Value,
         now: Instant,
-    ) -> AfterCommand {
+    ) -> Vec<(PathBuf, Mark)> {
         let Ok(root) = normalize_path_identity(root) else {
-            return AfterCommand {
-                reply: None,
-                marks: Vec::new(),
-            };
+            return Vec::new();
         };
         let kept = agent["kept"] == true;
         let reason = agent["reason"].as_str();
@@ -193,51 +159,62 @@ impl LiveAgents {
         let entry = roots.entry(root.clone()).or_default();
         entry.program = Some(program.to_path_buf());
         entry.last_used = Some(now);
-        // Only a receipt of the live agent names its holders: a command that
-        // ran with a one-off agent says nothing about the held one.
-        if kept || agent["reused"] == true || reason == Some("removed") {
-            entry.held = agent["heldByUnica"] == true;
+        // With no keeper confirmation we cannot infer that a mark is gone.
+        if kept || reason == Some("removed") {
+            entry.held = kept && agent["heldByUnica"] == true;
         }
-        let hold = kept && !entry.held && !entry.gave_up;
-        let reply = match reason {
-            Some("limit") => Some(AgentReply::Warning(serde_json::json!({
-                "code": NOT_HELD_CODE,
-                "message": NOT_HELD,
-            }))),
-            Some("live_agent_off") if entry.noted.insert(OFF_NOTE) => {
-                Some(AgentReply::Note(OFF_NOTE))
-            }
-            Some("job") if entry.noted.insert(JOB_NOTE) => Some(AgentReply::Note(JOB_NOTE)),
-            _ => None,
-        };
+        if !kept || entry.held || entry.gave_up || entry.taking_hold {
+            return Vec::new();
+        }
         let mut marks = Vec::new();
-        // Another working copy of Unica takes a place this one needs.
-        if hold || reason == Some("limit") {
-            if let Some(other) = least_recently_used(&roots, &root, LIMIT - 1) {
-                marks.push((other, Mark::Release));
-            }
+        if let Some(other) = least_recently_used(&roots, &root, LIMIT - 1) {
+            marks.push((other, Mark::Release));
         }
-        if hold {
-            marks.push((root, Mark::Hold));
-        }
-        AfterCommand { reply, marks }
+        marks.push((root, Mark::Hold));
+        marks
     }
 
     /// Runs the marks of [`Self::after_command`]. Returns whether Unica holds
     /// an agent: then the sweep is needed ([`Self::keep_sweeping`]).
     pub(super) fn perform(&self, runner: &dyn ProcessRunner, marks: &[(PathBuf, Mark)]) -> bool {
         for (root, mark) in marks {
-            let result = self.mark(runner, root, *mark);
-            if *mark == Mark::Hold {
-                let mut roots = self.roots();
-                let entry = roots.entry(root.clone()).or_default();
-                match result {
-                    Ok(()) => entry.held = true,
-                    // A refusal for good is not repeated; the limit, a busy
-                    // agent or a hold that did not finish may pass later.
-                    Err(Some(error)) if gives_up(&error) => entry.gave_up = true,
-                    Err(_) => {}
+            if *mark == Mark::Release {
+                if self
+                    .roots()
+                    .get(root)
+                    .is_some_and(|entry| entry.editor_sessions > 0)
+                    || self.mark(runner, root, *mark).is_err()
+                {
+                    break;
                 }
+                continue;
+            }
+            // Recheck the limit after release, before leaving the lock to
+            // call the runner. Commands from different roots run concurrently.
+            {
+                let mut roots = self.roots();
+                if roots
+                    .values()
+                    .filter(|entry| entry.held || entry.taking_hold)
+                    .count()
+                    >= LIMIT
+                {
+                    break;
+                }
+                let entry = roots.entry(root.clone()).or_default();
+                if entry.held || entry.taking_hold || entry.gave_up {
+                    break;
+                }
+                entry.taking_hold = true;
+            }
+            let result = self.mark(runner, root, *mark);
+            let mut roots = self.roots();
+            let entry = roots.entry(root.clone()).or_default();
+            entry.taking_hold = false;
+            match result {
+                Ok(()) => entry.held = true,
+                Err(Some(error)) if gives_up(&error) => entry.gave_up = true,
+                Err(_) => {}
             }
         }
         self.holding()
@@ -364,14 +341,30 @@ impl LiveAgents {
             .as_ref()
             .ok()
             .and_then(|output| serde_json::from_str(output.stdout.trim()).ok());
-        let done = output.is_ok_and(|output| output.status_success)
-            && envelope
-                .as_ref()
-                .is_some_and(|envelope| envelope["ok"] == true);
-        if mark == Mark::Release {
+        let done = output.is_ok_and(|output| {
+            output.status_success
+                && !output.timed_out
+                && !output.cancelled
+                && !output.stdout_truncated
+                && !output.stdout_had_invalid_utf8
+        }) && envelope.as_ref().is_some_and(|envelope| {
+            let data = &envelope["data"];
+            let Some(holders) = data["holders"].as_array() else {
+                return false;
+            };
+            let held = holders
+                .iter()
+                .any(|holder| holder["pid"] == self.holder.pid);
+            envelope["ok"] == true
+                && match mark {
+                    Mark::Hold => held,
+                    // released=false is a success when there was no mark.
+                    // disconnected is about the infobase connection, not the mark.
+                    Mark::Release => data["released"].is_boolean() && !held,
+                }
+        });
+        if done && mark == Mark::Release {
             if let Some(entry) = self.roots().get_mut(root) {
-                // A release that failed leaves nothing Unica can do: the runner
-                // removes the mark when the daemon exits.
                 entry.held = false;
             }
         }
@@ -383,14 +376,9 @@ impl LiveAgents {
     }
 }
 
-/// Whether a refused `agent hold` is final until the daemon restarts. The
-/// limit may free a place, and an agent busy with another command answers
-/// `environment_unavailable` without a layer (v8-runner 0.17.2): both pass
-/// later. An agent whose keeper did not start (`agent_start`) and any other
-/// refusal do not.
+/// A busy agent (environment_unavailable without a layer) may be held later.
 fn gives_up(error: &serde_json::Value) -> bool {
     match error["code"].as_str() {
-        Some("agent_limit") => false,
         Some("environment_unavailable") => error.get("layer").is_some(),
         // An answer without a code says nothing final.
         None => false,
@@ -454,13 +442,22 @@ mod tests {
     impl ProcessRunner for Runner {
         fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
             let mark = command.args[4].clone();
+            let hold = mark == "hold";
             self.calls
                 .lock()
                 .unwrap()
                 .push((command.cwd.clone(), mark, command.args.clone()));
             let mut answers = self.answers.lock().unwrap();
             let answer = if answers.is_empty() {
-                serde_json::json!({"ok": true, "data": {}})
+                if hold {
+                    serde_json::json!({"ok": true, "data": {"holders": [
+                        {"pid": 4242, "started_at": "2026-11-13T08:00:00Z"}
+                    ]}})
+                } else {
+                    serde_json::json!({"ok": true, "data": {
+                        "released": true, "disconnected": false, "holders": []
+                    }})
+                }
             } else {
                 answers.remove(0)
             };
@@ -496,7 +493,7 @@ mod tests {
         serde_json::json!({"reused": true, "kept": true, "holders": 0, "heldByUnica": held_by_unica})
     }
 
-    fn one_off(reason: &str) -> serde_json::Value {
+    fn not_kept(reason: &str) -> serde_json::Value {
         serde_json::json!({
             "reused": false, "kept": false, "holders": 0, "heldByUnica": false, "reason": reason
         })
@@ -509,10 +506,9 @@ mod tests {
         root: &Path,
         agent: serde_json::Value,
         now: Instant,
-    ) -> Option<AgentReply> {
-        let after = agents.after_command(root, Path::new("v8-runner"), &agent, now);
-        agents.perform(runner, &after.marks);
-        after.reply
+    ) {
+        let marks = agents.after_command(root, Path::new("v8-runner"), &agent, now);
+        agents.perform(runner, &marks);
     }
 
     fn held(agents: &LiveAgents, root: &Path) -> bool {
@@ -529,9 +525,8 @@ mod tests {
         let runner = Runner::default();
         let now = Instant::now();
         let after = agents.after_command(&root, Path::new("v8-runner"), &kept(false), now);
-        assert_eq!(after.reply, None);
-        assert_eq!(after.marks, vec![(root.clone(), Mark::Hold)]);
-        assert!(agents.perform(&runner, &after.marks));
+        assert_eq!(after, vec![(root.clone(), Mark::Hold)]);
+        assert!(agents.perform(&runner, &after));
         assert!(held(&agents, &root));
         let calls = runner.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 1);
@@ -553,25 +548,23 @@ mod tests {
         );
 
         command(&agents, &runner, &root, kept(true), now);
-        command(&agents, &runner, &root, one_off("live_agent_off"), now);
         assert_eq!(runner.calls().len(), 1);
     }
 
-    /// Команда с разовым агентом (агент занят, сторож не ответил, команду
-    /// прервали) о живом агенте не говорит: удержанный остаётся удержанным.
+    /// Потеря ответа не снимает отметку. Подтверждённое удаление её снимает.
     #[test]
-    fn a_one_off_command_keeps_the_held_agent_held() {
+    fn an_interruption_is_not_a_release() {
         let (_dir, root) = root();
         let agents = agents();
         let runner = Runner::default();
         let now = Instant::now();
         command(&agents, &runner, &root, kept(false), now);
-        for reason in ["busy", "keeper_failed", "interrupted"] {
-            command(&agents, &runner, &root, one_off(reason), now);
+        for reason in ["keeper_failed", "interrupted"] {
+            command(&agents, &runner, &root, not_kept(reason), now);
             assert!(held(&agents, &root), "{reason}");
         }
         // Сторож снял агента после команды: удержания больше нет.
-        command(&agents, &runner, &root, one_off("removed"), now);
+        command(&agents, &runner, &root, not_kept("removed"), now);
         assert!(!held(&agents, &root));
     }
 
@@ -611,72 +604,70 @@ mod tests {
         );
     }
 
-    /// Предел не дал команде агента: ответ предупреждает, а Unica, если места
-    /// заняты её агентами, освобождает давно не нужное для следующей команды.
     #[test]
-    fn the_limit_warns_and_makes_room_for_the_next_command() {
+    fn a_failed_release_keeps_its_slot_until_the_runner_confirms_absence() {
         let ((_a, a), (_b, b), (_c, c)) = (root(), root(), root());
         let agents = agents();
-        let runner = Runner::default();
-        let start = Instant::now();
-        command(&agents, &runner, &a, kept(false), start);
-        command(
-            &agents,
-            &runner,
-            &b,
-            kept(false),
-            start + Duration::from_secs(1),
-        );
-        let reply = command(
-            &agents,
-            &runner,
-            &c,
-            one_off("limit"),
-            start + Duration::from_secs(2),
-        );
-        assert_eq!(
-            reply,
-            Some(AgentReply::Warning(serde_json::json!({
-                "code": "live_agent_not_held",
-                "message": NOT_HELD,
-            })))
-        );
-        assert!(!held(&agents, &c));
-        assert_eq!(
-            runner.calls().last(),
-            Some(&(a.clone(), "release".to_string()))
-        );
-    }
-
-    /// Выключенный живой агент и Job без выхода — заметка, один раз на рабочую
-    /// копию.
-    #[test]
-    fn off_and_job_are_noted_once() {
-        let (_dir, root) = root();
-        let agents = agents();
-        let runner = Runner::default();
         let now = Instant::now();
-        for (reason, note) in [("live_agent_off", OFF_NOTE), ("job", JOB_NOTE)] {
-            let first = command(&agents, &runner, &root, one_off(reason), now);
-            assert_eq!(first, Some(AgentReply::Note(note)));
-            assert_eq!(command(&agents, &runner, &root, one_off(reason), now), None);
+        let runner = Runner::default();
+        command(&agents, &runner, &a, kept(false), now);
+        command(&agents, &runner, &b, kept(false), now);
+        agents.editor_session_opened(&b);
+        let runner = Runner::answering(vec![
+            serde_json::json!({"ok": false, "error": {"code": "workspace_busy"}}),
+            serde_json::json!({"ok": true, "data": {}}),
+            serde_json::json!({"ok": true, "data": {"released": true, "holders": [{"pid": 4242}]}}),
+            serde_json::json!({"ok": true, "data": {"released": false, "disconnected": false,
+                "holders": [{"pid": 753}, {"until":"2030-01-01T00:00:00Z"}]}}),
+        ]);
+        for _ in 0..3 {
+            command(&agents, &runner, &c, kept(false), now);
+            assert!(held(&agents, &a) && held(&agents, &b));
+            assert!(!held(&agents, &c));
         }
-        assert!(runner.calls().is_empty());
+        command(&agents, &runner, &c, kept(false), now);
+        assert!(!held(&agents, &a));
+        assert!(held(&agents, &b) && held(&agents, &c));
+        assert_eq!(
+            runner.calls(),
+            vec![
+                (a.clone(), "release".to_string()),
+                (a.clone(), "release".to_string()),
+                (a.clone(), "release".to_string()),
+                (a, "release".to_string()),
+                (c, "hold".to_string())
+            ]
+        );
     }
 
-    /// Отказ `agent hold` команду не роняет. Предел и незавершённый hold Unica
-    /// пробует снова на следующей команде, иной отказ — уже нет, до перезапуска
-    /// демона.
+    #[test]
+    fn open_editors_keep_their_slots_and_a_hold_requires_our_process() {
+        let ((_a, a), (_b, b), (_c, c)) = (root(), root(), root());
+        let agents = agents();
+        let now = Instant::now();
+        let runner = Runner::answering(vec![
+            serde_json::json!({"ok": true, "data": {"holders": [{"pid": 753}]}}),
+        ]);
+        command(&agents, &runner, &a, kept(false), now);
+        assert!(!held(&agents, &a));
+        for path in [&a, &b] {
+            agents.editor_session_opened(path);
+            command(&agents, &runner, path, kept(false), now);
+            assert!(held(&agents, path));
+        }
+        command(&agents, &runner, &c, kept(false), now);
+        assert!(!held(&agents, &c));
+        assert_eq!(runner.calls().len(), 3);
+    }
+
+    /// При временном отказе повторяем hold на следующей команде.
     #[test]
     fn a_refused_hold_is_retried_unless_the_runner_refused_it() {
         let (_dir, root) = root();
         let agents = agents();
         let now = Instant::now();
         let refused = |error: serde_json::Value| serde_json::json!({"ok": false, "error": error});
-        // The limit, an unfinished hold and an agent busy with another command
-        // (no layer) are retried; a keeper that did not start is not.
         let runner = Runner::answering(vec![
-            refused(serde_json::json!({"code": "agent_limit"})),
             serde_json::json!({"ok": false}),
             refused(serde_json::json!({"code": "environment_unavailable"})),
             refused(serde_json::json!({"code": "environment_unavailable", "layer": "agent_start"})),
@@ -685,7 +676,7 @@ mod tests {
             command(&agents, &runner, &root, kept(false), now);
             assert!(!held(&agents, &root));
         }
-        assert_eq!(runner.calls().len(), 4);
+        assert_eq!(runner.calls().len(), 3);
     }
 
     /// Простой без команд и без редактора отпускает агента; открытый редактор

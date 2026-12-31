@@ -11,6 +11,7 @@ use unica_artifact_delivery::engine::InstallMode;
 use unica_artifact_delivery::engine::MissingEngine;
 
 use unica_artifact_delivery::engine::BundledTool;
+use unica_source_contract::read::FileStamp;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,6 +146,66 @@ pub fn resolve_bundled_tool_with_root(
     plugin_root: &Path,
     tool_name: &str,
     verify: bool,
+) -> Result<(BundledTool, PathBuf), BundledToolError> {
+    resolve_for_host(plugin_root, tool_name, verify.into())
+}
+
+/// Для вызовов, которые могут ждать между сверкой SHA-256 и запуском.
+/// Метка относится к дескриптору, с которого прочитаны проверенные байты.
+pub fn resolve_stamped_tool(
+    plugin_root: &Path,
+    tool_name: &str,
+    accepts_version: &dyn Fn(&str) -> bool,
+) -> Result<(BundledTool, FileStamp), BundledToolError> {
+    let stamp = std::cell::Cell::new(None);
+    let (tool, _) = resolve_for_host(
+        plugin_root,
+        tool_name,
+        Verification::Stamped(&stamp, accepts_version),
+    )?;
+    let stamp = stamp
+        .get()
+        .ok_or_else(|| BundledToolError::Io("missing verified file stamp".into()))?;
+    Ok((tool, stamp))
+}
+
+#[derive(Clone, Copy)]
+enum Verification<'a> {
+    Skip,
+    Required,
+    Stamped(
+        &'a std::cell::Cell<Option<FileStamp>>,
+        &'a dyn Fn(&str) -> bool,
+    ),
+}
+
+impl Verification<'_> {
+    fn accepts(self, manifest: &BundledManifest, name: &str) -> bool {
+        let Self::Stamped(_, expected) = self else {
+            return true;
+        };
+        let mut entries = manifest.tools.iter().filter(|t| t.name == name);
+        entries
+            .next()
+            .and_then(|t| t.version.as_deref())
+            .is_some_and(expected)
+            && entries.next().is_none()
+    }
+}
+impl From<bool> for Verification<'_> {
+    fn from(verify: bool) -> Self {
+        if verify {
+            Self::Required
+        } else {
+            Self::Skip
+        }
+    }
+}
+
+fn resolve_for_host(
+    plugin_root: &Path,
+    tool_name: &str,
+    verify: Verification<'_>,
 ) -> Result<(BundledTool, PathBuf), BundledToolError> {
     let Ok(target_id) = current_target_id() else {
         return Err(BundledToolError::missing(describe_missing(
@@ -295,21 +356,22 @@ fn host_label() -> String {
 
 /// Разрешение с явно названным кешем артефактов: так его видно в тесте, а
 /// переменная окружения остаётся деталью вызывающего.
-fn resolve_bundled_tool_in(
+fn resolve_bundled_tool_in<'a>(
     plugin_root: &Path,
     artifact_cache: Option<&Path>,
     tool_name: &str,
     target_id: &str,
-    verify: bool,
+    verification: impl Into<Verification<'a>>,
 ) -> Result<(BundledTool, PathBuf), BundledToolError> {
+    let verification = verification.into();
     if let Some(cache) = artifact_cache {
         if let Some(tool) =
-            resolve_from_artifact_cache(plugin_root, cache, tool_name, target_id, verify)?
+            resolve_from_artifact_cache(plugin_root, cache, tool_name, target_id, verification)?
         {
             return Ok((tool, cache.to_path_buf()));
         }
     }
-    resolve_bundled_tool_for_target(plugin_root, tool_name, target_id, verify)
+    resolve_bundled_tool_for_target(plugin_root, tool_name, target_id, verification)
         .map(|tool| (tool, plugin_root.to_path_buf()))
 }
 
@@ -460,22 +522,38 @@ fn path_is_absent(path: &Path) -> bool {
 /// `<кеш>/<артефакт>/<версия--sha256-поставки>/<цель>/<путь>`.
 /// Отсутствие установки — не ошибка: её ещё могут доставить, и решает это
 /// вызывающий, а не резолвер.
-fn resolve_from_artifact_cache(
+fn resolve_from_artifact_cache<'a>(
     plugin_root: &Path,
     cache: &Path,
     tool_name: &str,
     target_id: &str,
-    verify: bool,
+    verification: impl Into<Verification<'a>>,
 ) -> Result<Option<BundledTool>, BundledToolError> {
-    let Ok(version) = bundled_tool_version(plugin_root, tool_name) else {
-        return Ok(None);
-    };
+    let verification = verification.into();
+    let verify = !matches!(verification, Verification::Skip);
     let Some(manifest) = read_manifest(plugin_root) else {
         return Ok(None);
     };
     if manifest.source_manifest {
         return Ok(None);
     }
+    if !verification.accepts(&manifest, tool_name) {
+        return Ok(None);
+    }
+    let version = match verification {
+        Verification::Stamped(_, _) => manifest
+            .tools
+            .iter()
+            .find(|t| t.name == tool_name)
+            .and_then(|t| t.version.clone())
+            .expect("verified manifest entry"),
+        _ => {
+            let Ok(version) = bundled_tool_version(plugin_root, tool_name) else {
+                return Ok(None);
+            };
+            version
+        }
+    };
     let Ok(binary) = manifest_binary(&manifest, tool_name, target_id) else {
         return Ok(None);
     };
@@ -504,7 +582,14 @@ fn resolve_from_artifact_cache(
         return Ok(None);
     }
     if verify {
-        verify_binary(plugin_root, tool_name, target_id, &program, &binary.sha256)?;
+        verify_binary(
+            plugin_root,
+            tool_name,
+            target_id,
+            &program,
+            &binary.sha256,
+            verification,
+        )?;
     }
     Ok(Some(BundledTool {
         program,
@@ -712,12 +797,14 @@ fn expected_engine_path(plugin_root: &Path, tool_name: &str, target_id: &str) ->
     )
 }
 
-fn resolve_bundled_tool_for_target(
+fn resolve_bundled_tool_for_target<'a>(
     plugin_root: &Path,
     tool_name: &str,
     target_id: &str,
-    verify: bool,
+    verification: impl Into<Verification<'a>>,
 ) -> Result<BundledTool, BundledToolError> {
+    let verification = verification.into();
+    let verify = !matches!(verification, Verification::Skip);
     let absent = |stage: EngineStage| {
         BundledToolError::missing(describe_missing(
             plugin_root,
@@ -753,13 +840,23 @@ fn resolve_bundled_tool_for_target(
         }
         Err((stage, _)) => return Err(absent(stage)),
     };
+    if !verification.accepts(&manifest, tool_name) {
+        return Err(absent(EngineStage::Manifest));
+    }
 
     let program = manifest_relative_path(plugin_root, &binary.binary_path)
         .map_err(|_| absent(EngineStage::Manifest))?;
     let mut warnings = Vec::new();
     let mut missing = None;
     if verify {
-        verify_binary(plugin_root, tool_name, target_id, &program, &binary.sha256)?;
+        verify_binary(
+            plugin_root,
+            tool_name,
+            target_id,
+            &program,
+            &binary.sha256,
+            verification,
+        )?;
     } else if !program.is_file() {
         warnings.push(format!(
             "dry run: bundled tool binary is not present yet: {}",
@@ -894,6 +991,7 @@ fn verify_binary(
     target_id: &str,
     program: &Path,
     expected_sha: &str,
+    verification: Verification<'_>,
 ) -> Result<(), BundledToolError> {
     let absent = |stage: EngineStage| {
         BundledToolError::missing(describe_missing(
@@ -907,16 +1005,48 @@ fn verify_binary(
     if !program.is_file() {
         return Err(absent(EngineStage::Delivery));
     }
-    let actual = sha256_file(program).map_err(BundledToolError::Io)?;
+    let actual = if let Verification::Stamped(result, _) = verification {
+        let mut file = open_program(program).map_err(|e| BundledToolError::Io(e.to_string()))?;
+        let before = file
+            .stamp()
+            .map_err(|e| BundledToolError::Io(e.to_string()))?;
+        let sha = sha256_reader(&mut file).map_err(BundledToolError::Io)?;
+        if file
+            .stamp()
+            .map_err(|e| BundledToolError::Io(e.to_string()))?
+            != before
+        {
+            return Err(absent(EngineStage::Checksum));
+        }
+        result.set(Some(before));
+        sha
+    } else {
+        sha256_file(program).map_err(BundledToolError::Io)?
+    };
     if !actual.eq_ignore_ascii_case(expected_sha) {
         return Err(absent(EngineStage::Checksum));
     }
     Ok(())
 }
 
+fn open_program(path: &Path) -> std::io::Result<unica_workspace::read::ReadFile> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    unica_workspace::read::open_directory_reader(parent)?.open_regular_child(name)
+}
+
+pub fn program_stamp(path: &Path) -> std::io::Result<FileStamp> {
+    open_program(path)?.stamp()
+}
+
 fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path)
         .map_err(|err| format!("failed to open bundled tool for checksum: {err}"))?;
+    sha256_reader(&mut file)
+}
+
+fn sha256_reader(file: &mut impl Read) -> Result<String, String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 1024 * 64];
     loop {
@@ -965,6 +1095,66 @@ mod medium_tests {
     use super::*;
     use std::fs;
     use std::path::Path;
+
+    #[test]
+    fn project_history_pin_never_borrows_a_version_from_another_manifest() {
+        let plugin = temp_plugin_root("history-version");
+        let root = unica_workspace::paths::normalize_path_identity(&plugin).unwrap();
+        write_manifest_with_bsl_analyzer(&root);
+        let stamp = std::cell::Cell::new(None);
+        let checked = || {
+            resolve_bundled_tool_for_target(
+                &root,
+                "bsl-analyzer",
+                "win-x64",
+                Verification::Stamped(&stamp, &|v| v == "test"),
+            )
+        };
+        assert!(checked().is_ok());
+        let path = root.join("third-party/manifest.json");
+        let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        fs::write(
+            root.join("third-party/tools.lock.json"),
+            r#"{"tools":[{"name":"bsl-analyzer","version":"test"}]}"#,
+        )
+        .unwrap();
+        for version in [serde_json::Value::Null, serde_json::json!("old")] {
+            doc["tools"][0]["version"] = version;
+            fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+            stamp.set(None);
+            assert!(checked().is_err());
+            assert!(stamp.get().is_none());
+        }
+    }
+
+    #[test]
+    fn verification_remembers_the_hashed_file_even_if_its_name_is_reused() {
+        let plugin = temp_plugin_root("stamp-target");
+        let root = unica_workspace::paths::normalize_path_identity(&plugin).unwrap();
+        write_manifest_with_bsl_analyzer(&root);
+        let stamp = std::cell::Cell::new(None);
+        let tool = resolve_bundled_tool_for_target(
+            &root,
+            "bsl-analyzer",
+            "win-x64",
+            Verification::Stamped(&stamp, &|v| v == "test"),
+        )
+        .unwrap();
+        let path = tool.program;
+        let verified = stamp.get().unwrap();
+        assert_eq!(program_stamp(&path).unwrap(), verified);
+        let replacement = vec![42; fs::metadata(&path).unwrap().len() as usize];
+        fs::rename(&path, root.join("previous")).unwrap();
+        fs::write(&path, replacement).unwrap();
+        assert_ne!(program_stamp(&path).unwrap(), verified);
+        assert!(resolve_bundled_tool_for_target(
+            &root,
+            "bsl-analyzer",
+            "win-x64",
+            Verification::Stamped(&stamp, &|v| v == "test"),
+        )
+        .is_err());
+    }
 
     #[test]
     fn resolves_windows_binary_from_manifest_without_script_wrapper() {

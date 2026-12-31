@@ -176,6 +176,7 @@ pub use form_payload::FormRowSource;
 mod http_service_handler;
 mod method_doc;
 mod module_body_read;
+pub mod module_relations;
 mod module_variables;
 mod notification_bindings;
 mod ordinary_interface;
@@ -1606,9 +1607,14 @@ fn common_module_properties(
             .borrowing(name)
             .map_err(|error| ViewError::detailed(RefusalDetail::SourceUnreadable, error.message))
     };
-    borrowing_property("ObjectBelonging")?;
-    let borrowed = source_kind == SourceSetKind::Extension
-        && borrowing_property("ExtendedConfigurationObject")?.is_some();
+    // У заимствованного общего модуля без привязки по UUID остаётся Adopted.
+    // Проверяем оба поля и при явном признаке, чтобы не пропустить повреждённый UUID.
+    let borrowing = unica_metadata::borrowing::MetaBorrowing {
+        object_belonging: borrowing_property("ObjectBelonging")?,
+        extends: borrowing_property("ExtendedConfigurationObject")?,
+        ..Default::default()
+    };
+    let borrowed = source_kind == SourceSetKind::Extension && borrowing.is_borrowed();
     // Платформа 8.3.27 принимает и выгружает заимствованный общий модуль без
     // любого из этих свойств и не переносит в него значения родителя.
     // Отсутствие у заимствованного модуля читается как неизвестное (`None`),
