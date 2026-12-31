@@ -485,6 +485,98 @@ fn check_choice_preview(relative: &str, original: &str, replacement: &str, accep
 
 /// rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION
 #[test]
+fn medium_member_choice_refuses_ambiguous_registration() {
+    check_choice_preview(
+        "Catalogs/Codes.xml",
+        "<Form>Choose</Form>",
+        "<Form>Choose</Form><Form>Choose</Form>",
+        false,
+    );
+    check_choice_preview(
+        "Catalogs/Codes.xml",
+        "<Form>Choose</Form>",
+        "<Form>Choose</Form><Form><Properties><Name> choose </Name></Properties></Form>",
+        false,
+    );
+}
+
+/// rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION
+#[test]
+fn medium_member_choice_refuses_ambiguous_owner() {
+    check_choice_preview(
+        "Configuration.xml",
+        "<Catalog>Codes</Catalog>",
+        "<Catalog>Codes</Catalog><Catalog>Codes</Catalog>",
+        false,
+    );
+    check_choice_preview(
+        "Configuration.xml",
+        "<Catalog>Codes</Catalog>",
+        "<Catalog>Codes</Catalog><Catalog>codes</Catalog>",
+        false,
+    );
+}
+
+#[test]
+fn medium_member_choice_preview_uses_the_type_observed_by_can() {
+    let runtime = runtime();
+    let (at, op, relative) = CASES[0];
+    let fixture = Fixture::new("workspace-member-choice");
+    let path = fixture.source.join(relative);
+    let xml = std::fs::read_to_string(&path).unwrap();
+    let original = "<v8:Type>cfg:CatalogRef.Валюты</v8:Type>";
+    assert!(xml.contains(original));
+    std::fs::write(
+        path,
+        xml.replacen(
+            original,
+            "<v8:Type> cfg:CatalogRef.Вал<!--x-->юты </v8:Type>",
+            1,
+        ),
+    )
+    .unwrap();
+    let schema = contract(&runtime, &fixture, at, op);
+    assert!(schema["argsSchema"]["properties"]["values"]["properties"]["quickChoice"].is_object());
+    publish(
+        &runtime,
+        &fixture,
+        request(at, op, json!({"quickChoice":"Use"})),
+    );
+    assert_eq!(view(&runtime, &fixture, at)["props"]["QuickChoice"], "Use");
+}
+
+#[test]
+fn medium_member_choice_non_reference_can_and_preview_agree() {
+    let runtime = runtime();
+    let fixture = Fixture::new("workspace-member-choice");
+    let at = "main:Catalog.Валюты.Attribute.Наценка";
+    let op = "attribute.set";
+    let schema = contract(&runtime, &fixture, at, op);
+    let fields = &schema["argsSchema"]["properties"]["values"]["properties"];
+    assert!(fields.get("newName").is_some());
+    let before = unica_workspace::test_support::tree_snapshot(&fixture.source);
+    for property in unica_metadata::MemberChoiceProperty::ALL {
+        let Some(values) = property.values() else {
+            continue;
+        };
+        let key = property.argument();
+        let result = call(
+            &runtime,
+            &fixture,
+            ToolIdentity::Apply,
+            request(at, op, json!({key:values[1]})),
+        );
+        assert!(!result.ok, "{key}: {result:?}");
+        assert!(fields.get(key).is_none(), "{key}");
+        assert_eq!(
+            unica_workspace::test_support::tree_snapshot(&fixture.source),
+            before
+        );
+    }
+}
+
+/// rule: INV.SOURCE.MUTATION-PREVIEW-VALIDATION
+#[test]
 fn medium_member_choice_preview_checks_complete_form_registration() {
     for (value, accepted) in [
         ("Choose<!--x-->Other", false),

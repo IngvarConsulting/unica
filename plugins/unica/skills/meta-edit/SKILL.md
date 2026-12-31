@@ -411,14 +411,17 @@ Font/Border, повреждённый или отсутствующий Value н
 а также реквизиты InformationRegister. У InformationRegister настройки также
 принимают `dimension.set` и `resource.set`. Перед правкой прочитай `Can` поля.
 
-В `values` доступны `choiceFoldersAndItems` (`Items/Folders/FoldersAndItems`),
+Для одиночных ссылок CatalogRef и DocumentRef профиль поддерживает
 `choiceHistoryOnInput` (`Auto/DontUse`), `quickChoice` и `createOnInput`
-(`Auto/Use/DontUse`), `choiceForm` (пустая строка очищает настройку).
+(`Auto/Use/DontUse`). Только для одиночной ссылки CatalogRef доступна
+`choiceFoldersAndItems` (`Items/Folders/FoldersAndItems`).
+Для других типов `Can` скрывает эти четыре настройки. Предпросмотр проверяет
+итоговый тип поля. Пустая строка в `choiceForm` очищает назначение формы.
 Непустая `choiceForm` поддерживает набор Configuration, одиночный CatalogRef
 или DocumentRef и зарегистрированную управляемую форму того же source set со стандартным списком:
 один главный DynamicList, `ManualQuery=false`, MainTable соответствует типу
 поля, единственная таблица связана с этим списком и имеет `ChoiceMode=true`.
-Владелец формы может отличаться.
+Владелец формы может отличаться. Регистрации владельца и формы должны быть однозначными.
 Исполняемый BSL формы, пользовательские обработчики, команды и запросы,
 дополнительные реквизиты списка и составной тип находятся вне этого профиля.
 Расширения не входят в этот профиль: локальный модуль не доказывает отсутствие

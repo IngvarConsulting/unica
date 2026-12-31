@@ -46,34 +46,29 @@ fn observed<'a, 'i>(
     Ok(node)
 }
 
-fn scalar_eq(node: Node<'_, '_>, expected: &str) -> bool {
-    node.attributes().len() == 0
-        && !node.children().any(|child| child.is_element())
-        && node
-            .children()
-            .filter(Node::is_text)
-            .filter_map(|child| child.text())
-            .collect::<String>()
-            == expected
+fn scalar_text(node: Node<'_, '_>) -> Option<String> {
+    (node.attributes().len() == 0 && !node.children().any(|child| child.is_element()))
+        .then(|| unica_xml_format::read::direct_text(node))
 }
 
-fn registers_form(node: Node<'_, '_>, form_name: &str) -> bool {
+fn registered_form_name(node: Node<'_, '_>) -> Option<String> {
     if !node.has_tag_name((MD, "Form")) {
-        return false;
+        return None;
     }
     if !node.children().any(|child| child.is_element()) {
-        return scalar_eq(node, form_name);
+        return scalar_text(node);
     }
     // An embedded descriptor must not mix a registration name with Properties.
     if node.children().any(|child| {
         (child.is_text() && !child.text().unwrap_or_default().trim().is_empty())
             || (child.is_element() && !child.has_tag_name((MD, "Properties")))
     }) {
-        return false;
+        return None;
     }
     child(node, "Properties")
         .and_then(|properties| child(properties, "Name"))
-        .is_ok_and(|name| scalar_eq(name, form_name))
+        .ok()
+        .and_then(scalar_text)
 }
 
 /// Resolve exact registered form identities through the proposal's retained reads.
@@ -111,12 +106,16 @@ fn validate_form(
     let (table_kind, table_name) = reference_table
         .split_once('.')
         .ok_or("expected a reference metadata table")?;
-    if !registrations
+    if registrations
         .registrations
         .iter()
-        .any(|(k, n)| k == table_kind && unica_metadata::metadata_name_eq(n, table_name))
+        .filter(|(k, n)| k == table_kind && unica_metadata::metadata_name_eq(n, table_name))
+        .count()
+        != 1
     {
-        return Err("field reference table is not registered in Configuration".into());
+        return Err(
+            "field reference table must be registered exactly once in Configuration".into(),
+        );
     }
     let table_address =
         MetadataAddress::parse_logical(reference_table).map_err(|e| e.to_string())?;
@@ -128,12 +127,12 @@ fn validate_form(
     {
         return Err("field reference table identity mismatch".into());
     }
-    if !registrations
+    let mut owners = registrations
         .registrations
         .iter()
-        .any(|(k, n)| k == kind && n == owner_name)
-    {
-        return Err("form owner is not registered in Configuration".into());
+        .filter(|(k, n)| k == kind && unica_metadata::metadata_name_eq(n, owner_name));
+    if owners.next().is_none_or(|(_, name)| name != owner_name) || owners.next().is_some() {
+        return Err("form owner must be registered exactly once in Configuration".into());
     }
     if kind != "CommonForm" {
         let owner = MetadataAddress::parse_logical(&format!("{kind}.{owner_name}"))
@@ -145,11 +144,12 @@ fn validate_form(
             return Err("form owner identity mismatch".into());
         }
         let (_, doc) = unica_xml_format::read::parse_metadata_image(&owner_bytes)?;
-        if !child(child(doc.root_element(), kind)?, "ChildObjects")?
+        let mut forms = child(child(doc.root_element(), kind)?, "ChildObjects")?
             .children()
-            .any(|node| registers_form(node, form_name))
-        {
-            return Err("form is not registered by its owner".into());
+            .filter_map(registered_form_name)
+            .filter(|name| unica_metadata::metadata_name_eq(name.trim(), form_name));
+        if forms.next().as_deref() != Some(form_name) || forms.next().is_some() {
+            return Err("form must be registered exactly once by its owner".into());
         }
     }
     let path = metadata_descriptor_relative(&address, source_kind)?;
@@ -171,7 +171,7 @@ fn validate_form(
         child(descriptor.root_element(), &identity.object_type)?,
         "Properties",
     )?;
-    if !scalar_eq(child(properties, "FormType")?, "Managed") {
+    if scalar_text(child(properties, "FormType")?).as_deref() != Some("Managed") {
         return Err("expected a managed form descriptor".into());
     }
     let payload = path.with_extension("").join("Ext/Form.xml");
@@ -188,6 +188,8 @@ pub struct MemberChoicePlan {
 }
 
 struct ChoiceCheck {
+    modes: Vec<(MemberChoiceProperty, usize)>,
+    check_type_change: bool,
     original_type: Option<String>,
     explicit: bool,
     op_index: usize,
@@ -233,7 +235,7 @@ impl MemberChoicePlan {
                 .0
                 .iter()
                 .any(|(property, _)| *property == MemberChoiceProperty::Form);
-            if !explicit && element.r#type.is_none() {
+            if element.choice.0.is_empty() && element.r#type.is_none() {
                 continue;
             }
             let (range, _) = crate::edit::find_typed_element_identity(
@@ -252,13 +254,13 @@ impl MemberChoicePlan {
                 child(member, "Properties").map_err(|error| form_error(error, op_index))?;
             let form_name =
                 (crate::dialect::writable().member_choice_name)(MemberChoiceProperty::Form);
-            if !explicit
-                && !properties.children().any(|node| {
+            let check_type_change = element.r#type.is_some()
+                && properties.children().any(|node| {
                     node.is_element()
                         && node.tag_name().name() == form_name
                         && node.text().is_some_and(|text| !text.is_empty())
-                })
-            {
+                });
+            if element.choice.0.is_empty() && !check_type_change {
                 continue;
             }
             let id = member_uuid(member)
@@ -267,10 +269,18 @@ impl MemberChoicePlan {
                 .checks
                 .entry((relative.to_owned(), id))
                 .or_insert_with(|| ChoiceCheck {
+                    modes: Vec::new(),
+                    check_type_change: false,
                     original_type: type_image(properties).map(str::to_owned),
                     explicit: false,
                     op_index,
                 });
+            check.check_type_change |= check_type_change;
+            for &(property, _) in &element.choice.0 {
+                if property != MemberChoiceProperty::Form {
+                    check.modes.push((property, op_index));
+                }
+            }
             if explicit {
                 check.explicit = true;
                 check.op_index = op_index;
@@ -312,7 +322,30 @@ impl MemberChoicePlan {
                 return Err(fail("field UUID is duplicated".into()));
             }
             let properties = child(member, "Properties").map_err(fail)?;
-            if !check.explicit && type_image(properties) == check.original_type.as_deref() {
+            if !check.modes.is_empty() {
+                let observed =
+                    crate::info_projection::parse_observed_metadata_type_node(properties).ok();
+                let table = match observed.as_ref().map(|ty| ty.variants.as_slice()) {
+                    Some(
+                        [unica_metadata::ObservedMetadataTypeVariant::Reference { metadata_path }],
+                    ) => Some(metadata_path.as_str()),
+                    _ => None,
+                };
+                for &(property, index) in &check.modes {
+                    if !property.applies_to_reference(table) {
+                        let key = property.argument();
+                        return Err(ApplyPlanError::new(
+                            ApplyPlanErrorKind::BadValue,
+                            format!("{key} is not supported for this field type"),
+                        )
+                        .at_path(format!("ops[{index}].args.values.{key}")));
+                    }
+                }
+            }
+            if !check.explicit
+                && (!check.check_type_change
+                    || type_image(properties) == check.original_type.as_deref())
+            {
                 continue;
             }
             let form = observed(properties, MemberChoiceProperty::Form).map_err(fail)?;

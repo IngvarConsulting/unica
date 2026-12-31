@@ -44,6 +44,16 @@ impl MemberChoiceProperty {
             Self::Form => None,
         }
     }
+    pub fn applies_to_reference(self, table: Option<&str>) -> bool {
+        match table.and_then(|name| name.split_once('.')) {
+            Some(("Catalog", name)) => !name.is_empty() && !name.contains('.'),
+            Some(("Document", name)) => {
+                self != Self::FoldersAndItems && !name.is_empty() && !name.contains('.')
+            }
+            _ => false,
+        }
+    }
+
     pub fn accepts(self, value: &str) -> bool {
         self.values().is_none_or(|values| values.contains(&value))
     }
@@ -51,6 +61,23 @@ impl MemberChoiceProperty {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemberChoiceChanges(pub Vec<(MemberChoiceProperty, String)>);
+
+pub fn narrow_member_choice_schema(schema: &mut serde_json::Value, ty: &serde_json::Value) {
+    let table = match ty["variants"].as_array().map(Vec::as_slice) {
+        Some([variant]) if variant["kind"] == "reference" => variant["metadataPath"].as_str(),
+        _ => None,
+    };
+    if let Some(fields) = schema
+        .pointer_mut("/properties/values/properties")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for &property in MemberChoiceProperty::ALL {
+            if property != MemberChoiceProperty::Form && !property.applies_to_reference(table) {
+                fields.remove(property.argument());
+            }
+        }
+    }
+}
 
 /// This slice supports configuration Catalog/Document fields and independent
 /// information-register fields. Numeric accumulation resources are outside it.
