@@ -1,0 +1,364 @@
+{
+  "id": "S-3454-borrowed-module-preview",
+  "issue": 3454,
+  "area": "Код BSL",
+  "task": "В заимствованном модуле Calc с заменой условия под контролем просмотреть добавление комментария в конец модуля без записи.",
+  "workspace": "tests/fixtures/acceptance/workspace-borrowed-preview",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "ext:CommonModule.Calc"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/belonging",
+          "eq": "borrowed"
+        },
+        {
+          "pointer": "/data/props/parentStatus",
+          "eq": "resolved"
+        },
+        {
+          "pointer": "/data/props/extends",
+          "eq": "main:CommonModule.Calc"
+        },
+        {
+          "pointer": "/data/props/overrides",
+          "eq": "Module"
+        },
+        {
+          "pointer": "/data/branches/4/at",
+          "eq": "ext:CommonModule.Calc.Body"
+        }
+      ],
+      "captures": {
+        "bodyAt": {
+          "pointer": "/data/branches/4/at"
+        },
+        "baseCode": {
+          "file": "src/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256"
+        },
+        "baseDescriptor": {
+          "file": "src/CommonModules/Calc.xml",
+          "kind": "sha256"
+        },
+        "extensionCode": {
+          "file": "ext/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256"
+        },
+        "extensionDescriptor": {
+          "file": "ext/CommonModules/Calc.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.bodyAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "ext:CommonModule.Calc.Body"
+        },
+        {
+          "pointer": "/sourceText",
+          "eq": "&ИзменениеИКонтроль(\"Заполнить\")\nПроцедура Ск_Заполнить(Объект, Значение)\n#Удаление\nЕсли Не ЗначениеЗаполнено(Объект.Реквизит)\n\tИли Объект.Реквизит <> Значение Тогда\n#КонецУдаления\n#Вставка\nЕсли Не ЗначениеЗаполнено(Объект.Реквизит) Тогда\n#КонецВставки\n\tОбъект.Реквизит = Значение;\nКонецЕсли;\nКонецПроцедуры\n"
+        }
+      ],
+      "captures": {
+        "initialText": {
+          "pointer": "/sourceText"
+        },
+        "initialRev": {
+          "pointer": "/rev"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "ext:CommonModule.Calc.Method.Ск_Заполнить.ChangeControl"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/state",
+          "eq": "matched"
+        },
+        {
+          "pointer": "/data/props/sourceAt",
+          "eq": "ext:CommonModule.Calc.Method.Ск_Заполнить"
+        },
+        {
+          "pointer": "/data/props/sourceRev",
+          "eq": "$capture.initialRev"
+        },
+        {
+          "pointer": "/data/props/targetAt",
+          "eq": "main:CommonModule.Calc.Method.Заполнить"
+        },
+        {
+          "pointer": "/data/props/original",
+          "eq": "Если Не ЗначениеЗаполнено(Объект.Реквизит)\n\tИли Объект.Реквизит <> Значение Тогда\n\tОбъект.Реквизит = Значение;\nКонецЕсли;\n"
+        },
+        {
+          "pointer": "/data/props/current",
+          "eq": "Если Не ЗначениеЗаполнено(Объект.Реквизит)\n\tИли Объект.Реквизит <> Значение Тогда\n\tОбъект.Реквизит = Значение;\nКонецЕсли;\n"
+        },
+        {
+          "pointer": "/data/props/edited",
+          "eq": "Если Не ЗначениеЗаполнено(Объект.Реквизит) Тогда\n\tОбъект.Реквизит = Значение;\nКонецЕсли;\n"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.bodyAt",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "text": "// строка\n"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        },
+        {
+          "pointer": "/data/effects",
+          "eq": 1
+        },
+        {
+          "pointer": "/changed",
+          "eq": [
+            {
+              "at": "ext:CommonModule.Calc",
+              "event": "ModuleChanged"
+            }
+          ]
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.baseCode"
+        },
+        {
+          "path": "src/CommonModules/Calc.xml",
+          "kind": "sha256",
+          "eq": "$capture.baseDescriptor"
+        },
+        {
+          "path": "ext/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.extensionCode"
+        },
+        {
+          "path": "ext/CommonModules/Calc.xml",
+          "kind": "sha256",
+          "eq": "$capture.extensionDescriptor"
+        }
+      ]
+    },
+    {
+      "tool": "unica.diff",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sourceSet",
+          "eq": "ext"
+        },
+        {
+          "pointer": "/data/truncated",
+          "eq": false
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/data/chunks",
+          "eq": [
+            {
+              "pathEncoding": "utf8",
+              "path": "CommonModules/Calc/Ext/Module.bsl",
+              "side": "before",
+              "present": true,
+              "totalBytes": 563,
+              "rangeStart": 463,
+              "rangeEnd": 563,
+              "startByte": 463,
+              "endByte": 563,
+              "encoding": "utf8",
+              "content": "\tОбъект.Реквизит = Значение;\nКонецЕсли;\nКонецПроцедуры\n"
+            },
+            {
+              "pathEncoding": "utf8",
+              "path": "CommonModules/Calc/Ext/Module.bsl",
+              "side": "after",
+              "present": true,
+              "totalBytes": 579,
+              "rangeStart": 463,
+              "rangeEnd": 579,
+              "startByte": 463,
+              "endByte": 579,
+              "encoding": "utf8",
+              "content": "\tОбъект.Реквизит = Значение;\nКонецЕсли;\nКонецПроцедуры\n// строка\n"
+            }
+          ]
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.baseCode"
+        },
+        {
+          "path": "src/CommonModules/Calc.xml",
+          "kind": "sha256",
+          "eq": "$capture.baseDescriptor"
+        },
+        {
+          "path": "ext/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.extensionCode"
+        },
+        {
+          "path": "ext/CommonModules/Calc.xml",
+          "kind": "sha256",
+          "eq": "$capture.extensionDescriptor"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.bodyAt"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "$capture.bodyAt"
+        },
+        {
+          "pointer": "/sourceText",
+          "eq": "$capture.initialText"
+        },
+        {
+          "pointer": "/rev",
+          "eq": "$capture.initialRev"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.bodyAt",
+        "ops": [
+          {
+            "op": "code.insert",
+            "args": {
+              "text": "Если Тогда\n"
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/at",
+          "eq": "ops[0].args.text"
+        },
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixCall"
+        },
+        {
+          "pointer": "/diagnostics/1/code",
+          "eq": "bsl-parse-error"
+        },
+        {
+          "pointer": "/diagnostics/1/textRange",
+          "eq": {
+            "startLine": 0,
+            "startColumn": 5,
+            "endLine": 0,
+            "endColumn": 5
+          }
+        },
+        {
+          "pointer": "/diagnostics/1/focus/range",
+          "eq": {
+            "startLine": 12,
+            "startColumn": 5,
+            "endLine": 12,
+            "endColumn": 5
+          }
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.baseCode"
+        },
+        {
+          "path": "src/CommonModules/Calc.xml",
+          "kind": "sha256",
+          "eq": "$capture.baseDescriptor"
+        },
+        {
+          "path": "ext/CommonModules/Calc/Ext/Module.bsl",
+          "kind": "sha256",
+          "eq": "$capture.extensionCode"
+        },
+        {
+          "path": "ext/CommonModules/Calc.xml",
+          "kind": "sha256",
+          "eq": "$capture.extensionDescriptor"
+        }
+      ],
+      "refusal": "bad_value: text makes the BSL module unparsable: Неожиданный токен 'Тогда' at line 13, column 6 (line 1 of text); 2 syntax errors in all"
+    }
+  ]
+}
