@@ -115,6 +115,14 @@ pub(super) fn project_form_metadata(
     ))
 }
 
+fn event_sources(payload: &Value) -> impl Iterator<Item = &Value> {
+    payload
+        .pointer("/relations/source")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
 fn project_metadata(
     address: &QualifiedAddress,
     payload: &Value,

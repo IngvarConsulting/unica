@@ -1,0 +1,16 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">
+	<EventSubscription uuid="13f01112-204e-57fe-a2c8-1507d8cc5981">
+		<Properties>
+			<Name>ТриСемейства</Name>
+			<Comment/>
+			<Source>
+				<v8:TypeSet>cfg:InformationRegisterRecordSet</v8:TypeSet>
+				<v8:TypeSet>cfg:AccountingRegisterRecordSet</v8:TypeSet>
+				<v8:TypeSet>cfg:AccumulationRegisterRecordSet</v8:TypeSet>
+			</Source>
+			<Event>BeforeWrite</Event>
+			<Handler>CommonModule.EventHandlers.OnBeforeWrite</Handler>
+		</Properties>
+	</EventSubscription>
+</MetaDataObject>

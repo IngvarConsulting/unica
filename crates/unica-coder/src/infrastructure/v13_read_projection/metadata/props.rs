@@ -1,4 +1,4 @@
-use super::{place_prop, safe_prop};
+use super::{event_sources, place_prop, safe_prop};
 use serde_json::{json, Map, Value};
 use unica_address::address::QualifiedAddress;
 
@@ -82,6 +82,10 @@ pub(super) fn metadata_property_props(
     limits: &mut Vec<String>,
 ) -> Map<String, Value> {
     let mut props = Map::new();
+    let subscription = address
+        .segments()
+        .first()
+        .is_some_and(|owner| owner.kind() == unica_address::address::NodeKind::EventSubscription);
     for property in payload
         .get("properties")
         .and_then(Value::as_array)
@@ -95,11 +99,7 @@ pub(super) fn metadata_property_props(
             continue;
         };
         let subject = format!("metadata property {key}");
-        if key == "Handler"
-            && address.segments().first().is_some_and(|owner| {
-                owner.kind() == unica_address::address::NodeKind::EventSubscription
-            })
-        {
+        if subscription && key == "Handler" {
             if let Some(at) = value.as_str().and_then(|handler| {
                 unica_metadata::subscription_handler_address(address.source_set(), handler)
             }) {
@@ -118,6 +118,24 @@ pub(super) fn metadata_property_props(
             continue;
         }
         place_prop(&mut props, limits, address, key, value, true, &subject);
+    }
+
+    if subscription {
+        let families = event_sources(payload)
+            .filter(|source| source["kind"] == "family")
+            .cloned()
+            .collect::<Vec<_>>();
+        if !families.is_empty() {
+            place_prop(
+                &mut props,
+                limits,
+                address,
+                "sourceFamilies",
+                &Value::Array(families),
+                false,
+                "metadata sourceFamilies",
+            );
+        }
     }
     props
 }

@@ -1,0 +1,23 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+	<Configuration uuid="78950ff1-68c7-41a6-aa3c-b643ecc62a0a">
+		<Properties>
+			<Name>CorpusConfiguration</Name>
+			<DefaultLanguage>Language.Русский</DefaultLanguage>
+			<CompatibilityMode>Version8_3_27</CompatibilityMode>
+		</Properties>
+		<ChildObjects>
+			<Language>Русский</Language>
+			<CommonModule>EventHandlers</CommonModule>
+			<EventSubscription>ТриСемейства</EventSubscription>
+			<EventSubscription>Смешанная</EventSubscription>
+			<EventSubscription>ОдинОбъект</EventSubscription>
+			<EventSubscription>ДваОбъекта</EventSubscription>
+			<Catalog>Пользователи</Catalog>
+			<Catalog>ВнешниеПользователи</Catalog>
+			<Catalog>ВариантыОтчетов</Catalog>
+			<Catalog>ИдентификаторыОбъектовРасширений</Catalog>
+			<Catalog>ИдентификаторыОбъектовМетаданных</Catalog>
+		</ChildObjects>
+	</Configuration>
+</MetaDataObject>

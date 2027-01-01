@@ -1014,6 +1014,11 @@ fn canonical_event_source_family_and_constant_manager_choice_round_trip() {
         );
     };
 
+    let families = || {
+        let view = call(&runtime, &fixture, ToolIdentity::View, json!({"at":at}));
+        assert!(view.ok, "{view:?}");
+        view.data.unwrap()["props"].get("sourceFamilies").cloned()
+    };
     let relation = |fixture: &Fixture| {
         let view = call(
             &runtime,
@@ -1032,10 +1037,8 @@ fn canonical_event_source_family_and_constant_manager_choice_round_trip() {
     });
     let family = json!({"kind":"family","sourceClass":"catalogObject"});
     publish(&runtime, &fixture, replace(family.clone()));
-    assert_eq!(
-        relation(&fixture),
-        json!([{"relation":"source","kind":"family","target":family}, handler])
-    );
+    assert_eq!(families(), Some(json!([family])));
+    assert_eq!(relation(&fixture), json!([handler]));
     assert_eq!(
         subscription_source(&fixture),
         [("TypeSet".to_owned(), "CatalogObject".to_owned())]
@@ -1077,6 +1080,7 @@ fn canonical_event_source_family_and_constant_manager_choice_round_trip() {
             [("Type".to_owned(), written.to_owned())],
             "{class}"
         );
+        assert_eq!(families(), None, "{class}");
         assert_eq!(
             relation(&fixture),
             json!([{"relation":"source","at":"main:Constant.Sample","kind":"Constant","target":target}, handler]),
