@@ -1,0 +1,134 @@
+{
+  "id": "S-3573-callback-description-binding",
+  "issue": 3573,
+  "area": "Код BSL",
+  "task": "Найти место, где обработчик назначен через New CallbackDescription, и прочитать эту строку. Обработчик, назначенный через New NotifyDescription, находится как прежде.",
+  "workspace": "tests/fixtures/acceptance/workspace-notification-binding",
+  "journey": {
+    "client": "agent",
+    "request": "Где в форме Item справочника «Команды» назначается обработчик оповещения StepCallback?",
+    "outcome": "Обработчик назначает процедура StartCallback в строке 13: New CallbackDescription(\"StepCallback\", ThisObject).",
+    "last": 3
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Команды.Form.Item.Module.Form.Method.StepCallback"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/export",
+          "eq": true
+        },
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "main:Catalog.Команды.Form.Item.Module.Form.Method.StepCallback.Binding"
+        }
+      ],
+      "captures": {
+        "binding": {
+          "pointer": "/data/branches/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.binding"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Команды.Form.Item.Module.Form.Method.StartCallback"
+        },
+        {
+          "pointer": "/data/items/0/binding",
+          "eq": "notifyDescription"
+        },
+        {
+          "pointer": "/data/items/0/range",
+          "eq": {
+            "start": {
+              "line": 12,
+              "character": 15
+            },
+            "end": {
+              "line": 12,
+              "character": 66
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/1",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "creation": {
+          "pointer": "/data/items/0/sourceAt"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.creation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/sourceText",
+          "eq": "    Callback = New CallbackDescription(\"StepCallback\", ThisObject);\n"
+        },
+        {
+          "pointer": "/data/props/lines",
+          "eq": {
+            "state": "range",
+            "from": 13,
+            "to": 13
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Команды.Form.Item.Module.Form.Method.Step.Binding"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Команды.Form.Item.Module.Form.Method.Start"
+        },
+        {
+          "pointer": "/data/items/0/binding",
+          "eq": "notifyDescription"
+        },
+        {
+          "pointer": "/data/items/1",
+          "absent": true
+        }
+      ]
+    }
+  ]
+}
