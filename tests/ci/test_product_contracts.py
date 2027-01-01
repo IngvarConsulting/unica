@@ -21,6 +21,11 @@ from unittest.mock import patch
 from tree_sitter import Language, Parser
 import tree_sitter_rust
 
+if __package__:
+    from .rust_process_calls import command_calls
+else:
+    from rust_process_calls import command_calls
+
 # Размер тестов модуля (scripts/ci/python_sizes.py).
 # Контракт продукта: тест зовёт `cargo metadata`.
 MEDIUM = ("ProductContractTests.test_rmcp_transport_is_confined_to_mcp_interface",)
@@ -101,46 +106,7 @@ def productive_rust_code(source: bytes) -> bytes:
 
 
 def direct_git_command_calls(source: bytes) -> list[int]:
-    """Return productive direct std::process git spawn offsets."""
-    parser = Parser(Language(tree_sitter_rust.language()))
-    tree = parser.parse(source)
-    test_ranges = cfg_test_item_ranges(source, tree)
-
-    def is_test_only(node) -> bool:
-        return any(
-            node.start_byte >= start and node.end_byte <= end
-            for start, end in test_ranges
-        )
-
-    def is_git_literal(node) -> bool:
-        literal = source[node.start_byte : node.end_byte]
-        if node.type == "string_literal":
-            return literal == b'"git"'
-        if node.type != "raw_string_literal":
-            return False
-        match = re.fullmatch(rb'r(?P<hashes>#{0,255})"git"(?P=hashes)', literal)
-        return match is not None
-
-    calls = []
-    stack = [tree.root_node]
-    while stack:
-        node = stack.pop()
-        if is_test_only(node):
-            continue
-        if node.type == "call_expression":
-            function = node.child_by_field_name("function")
-            arguments = node.child_by_field_name("arguments")
-            if (
-                function is not None
-                and source[function.start_byte : function.end_byte]
-                == b"std::process::Command::new"
-                and arguments is not None
-                and arguments.named_child_count == 1
-                and is_git_literal(arguments.named_child(0))
-            ):
-                calls.append(node.start_byte)
-        stack.extend(node.named_children)
-    return sorted(calls)
+    return [call.offset for call in command_calls(source) if call.program in {"git", "git.exe"}]
 
 
 def cargo_workspace_metadata(repo_root: Path) -> dict:
@@ -2066,9 +2032,7 @@ class ProductContractTests(unittest.TestCase):
     def test_application_layer_does_not_spawn_git_directly(self) -> None:
         """rule: INV.APP.DEPENDENCY-DIRECTION"""
         repo_root = Path(__file__).resolve().parents[2]
-        application_root = (
-            repo_root / "crates" / "unica-application" / "src" / "application"
-        )
+        application_root = repo_root / "crates" / "unica-application" / "src"
         offenders = []
         for path in application_root.rglob("*.rs"):
             if direct_git_command_calls(path.read_bytes()):
@@ -2089,6 +2053,83 @@ fn test_only() { std::process::Command::new("git"); }
 '''
 
         self.assertEqual(len(direct_git_command_calls(source)), 1)
+
+    def test_direct_git_command_guard_tracks_imports_and_local_programs(self) -> None:
+        """rule: INV.APP.DEPENDENCY-DIRECTION"""
+        cases = [
+            ("use std::process::Command;", "", 'Command::new("git")'),
+            ("type Run = std::process::Command;", "", 'Run::new("git")'),
+            ("use ::{std::process::Command as P};", "", 'P::new("git")'),
+            ("use std::process::{self as p};", "", 'p::Command::new("git")'),
+            ("use std::process:: /* runner */ Command as Runner;", "", 'Runner::new("git")'),
+            ("use std::process::Command;", 'let tool = "git";', "Command::new((tool))"),
+            ("", "", 'std::process::Command::new("git.exe")'),
+            ("use std::process::Command;", 'let tool = "git";', "Command::new(&tool)"),
+            ("use std::process::Command as Run;", "", 'Run::new(r#"git"#)'),
+            ("use std::{process::{Command as Cmd}};", 'let tool = "git";', "Cmd::new(tool)"),
+            ("use std::process as child;", 'const TOOL: &str = "git";', "child::Command::new(TOOL)"),
+            ("", 'let tool = r"git";', "std::process::Command::new(/* program */ tool)"),
+        ]
+        for imports, binding, call in cases:
+            with self.subTest(call=call):
+                source = f"{imports} fn run() {{ {binding} {call}; }}".encode()
+                self.assertEqual(direct_git_command_calls(source), [source.index(call.encode())])
+
+    def test_direct_git_command_guard_respects_scope_and_test_attributes(self) -> None:
+        """rule: INV.APP.DEPENDENCY-DIRECTION"""
+        source = b"""
+use std::process::Command;
+#[cfg(test)] // applies to the whole module
+mod tests { fn fixture() { Command::new("git"); } }
+#[cfg(not(test))]
+fn run() {
+    let program = "git";
+    Command::new(program);
+    { let program = "cargo"; Command::new(program); }
+    Command::new(program);
+    let program = "cargo";
+    Command::new(program);
+    #[cfg(test)] { Command::new("git"); }
+}
+fn other(program: &str) { Command::new(program); let program = "git"; }
+"""
+        self.assertEqual(direct_git_command_calls(source), [
+            source.index(b"Command::new(program)"),
+            source.index(b"Command::new(program);\n    let"),
+        ])
+
+        for allowed in [
+            b'#![cfg(test)]\nfn f() { std::process::Command::new("git"); }',
+            b'fn f() { let s = r#"Command::new("git")"#; }',
+            b'use other::Command; fn f() { Command::new("git"); }',
+            b'struct Command; fn f() { Command::new("git"); }',
+            b'mod Command { pub fn new(_: &str) {} } fn f() { Command::new("git"); }',
+            b'#[cfg(/* test */ test)] fn f() { Command::new("git"); }',
+            b'type Command = other::Command; fn f() { Command::new("git.exe"); }',
+            b'fn f() { let x = "git"; fn g(x: &str) { Command::new(x); } }',
+            b'fn f() { let x = "git"; let g = |x| Command::new(x); }',
+            b'fn f() { let mut x = "git"; x = "cargo"; Command::new(x); }',
+            b'#[cfg(test)] use std::process::Command as Run; fn f() { Run::new("git"); }',
+            b'use std::process::Command as Run; mod m { fn f() { Run::new("git"); } }',
+            b'fn f() { std::process::Command::new("cargo"); }',
+            b'fn f() { use std::process::Command as Run; } fn g() { Run::new("git"); }',
+        ]:
+            with self.subTest(allowed=allowed):
+                self.assertEqual(direct_git_command_calls(allowed), [])
+
+    def test_direct_git_command_guard_limits_pattern_bindings_to_their_scope(self) -> None:
+        """rule: INV.APP.DEPENDENCY-DIRECTION"""
+        for inner in [
+            '{ let (tool, _) = ("cargo", false); Command::new(tool); }',
+            'for tool in ["cargo"] { Command::new(tool); }',
+            'match Some("cargo") { Some(tool) => { Command::new(tool); } None => {} }',
+            'if let Some(tool) = Some("cargo") { Command::new(tool); }',
+            'while let Some(tool) = Some("cargo") { Command::new(tool); break; }',
+            'let run = |mut tool| Command::new(tool);',
+        ]:
+            with self.subTest(inner=inner):
+                source = f'use std::process::Command; fn f() {{ let tool = "git"; {inner} Command::new(tool); }}'.encode()
+                self.assertEqual(direct_git_command_calls(source), [source.rindex(b"Command::new(tool)")])
 
     def write_executable(self, tools_dir: Path, name: str, body: str) -> None:
         commands = {

@@ -37,14 +37,19 @@ def load_package_module():
     return module
 
 
-SCRIPT_INTERPRETER_LAUNCH = re.compile(
-    r'Command::new\(\s*"(python3?|bash|powershell|pwsh)(?:\.exe)?"\s*\)'
-)
+SCRIPT_INTERPRETERS = {"python", "python3", "bash", "powershell", "pwsh"}
 
 
 def script_interpreter_launches(source: str) -> list[str]:
-    """Интерпретаторы скриптов, которые исходник запускает буквальным `Command::new`."""
-    return SCRIPT_INTERPRETER_LAUNCH.findall(source)
+    if __package__:
+        from .rust_process_calls import command_calls
+    else:
+        from rust_process_calls import command_calls
+
+    return [
+        name for call in command_calls(source.encode())
+        if (name := call.program.removesuffix(".exe")) in SCRIPT_INTERPRETERS
+    ]
 
 
 class PackageUnicaPluginTests(unittest.TestCase):
@@ -320,6 +325,91 @@ class PackageUnicaPluginTests(unittest.TestCase):
             'Command::new("powershell"); Command::new("cargo"); Command::new(path);'
         )
         self.assertEqual(script_interpreter_launches(source), ["python3", "bash", "pwsh", "powershell"])
+
+    def test_script_interpreters_are_found_through_imports_and_local_programs(self) -> None:
+        """rule: INV.APP.NATIVE-OPERATION-BACKEND"""
+        for interpreter in ("python", "python3", "bash", "powershell", "pwsh"):
+            for name in (interpreter, interpreter + ".exe"):
+                with self.subTest(name=name):
+                    source = f'''use std::process::Command;
+use std::process::Command as Runner;
+use std::{{process::{{Command as Run}}}};
+type Launch = std::process::Command;
+fn operation() {{
+    std::process::Command::new("{name}");
+    Command::new("{name}");
+    Runner::new(r#"{name}"#);
+    let tool = "{name}";
+    Command::new(tool);
+    const PROGRAM: &str = "{name}";
+    Run::new(PROGRAM);
+    Launch::new(tool);
+}}'''
+                    self.assertEqual(script_interpreter_launches(source), [interpreter] * 6)
+
+    def test_script_interpreter_guard_resolves_groups_and_parentheses(self) -> None:
+        """rule: INV.APP.NATIVE-OPERATION-BACKEND"""
+        for declaration, call in [
+            ("use ::{std::process::Command as P};", "P::new(tool)"),
+            ("use std::process::{self as p};", "p::Command::new(tool)"),
+            ("use std::process:: /* runner */ Command as Runner;", "Runner::new(tool)"),
+            ("use std::process::Command;", "Command::new((tool))"),
+        ]:
+            with self.subTest(declaration=declaration):
+                source = f'{declaration} fn f() {{ let tool = "python3"; {call}; }}'
+                self.assertEqual(script_interpreter_launches(source), ["python3"])
+
+    def test_script_interpreter_guard_respects_pattern_bindings(self) -> None:
+        """rule: INV.APP.NATIVE-OPERATION-BACKEND"""
+        source = """
+use std::process::Command;
+fn f() {
+    let tool = "bash";
+    { let (tool, _) = ("cargo", false); Command::new(tool); }
+    for tool in ["cargo"] { Command::new(tool); }
+    match Some("cargo") { Some(tool) => { Command::new(tool); } None => {} }
+    if let Some(tool) = Some("cargo") { Command::new(tool); } else { Command::new(tool); }
+    while let Some(tool) = Some("cargo") { Command::new(tool); break; }
+    let run = |mut tool| Command::new(tool);
+    Command::new(tool);
+}
+"""
+        self.assertEqual(script_interpreter_launches(source), ["bash", "bash"])
+
+    def test_script_interpreter_guard_ignores_mentions_and_test_code(self) -> None:
+        """rule: INV.APP.NATIVE-OPERATION-BACKEND"""
+        for allowed in [
+            '// Command::new("bash")',
+            '/* std::process::Command::new("python") */',
+            'fn f() { let s = r#"Command::new("python3")"#; }',
+            '#![cfg(test)]\nfn fixture() { Command::new("pwsh"); }',
+            '#[cfg(test)] /// fixture\nmod tests { fn f() { Command::new("python3"); } }',
+            'fn f() { #[cfg(test)] { Command::new("bash"); } }',
+            'use other::Command; fn f() { Command::new("python"); }',
+            'type Command = other::Command; fn f() { Command::new("python"); }',
+            'mod Command { pub fn new(_: &str) {} } fn f() { Command::new("bash"); }',
+            '#[cfg(/* test */ test)] fn f() { Command::new("pwsh"); }',
+            'fn f() { use std::process::Command as R; } fn g() { R::new("bash"); }',
+            'fn f() { Command::new("cargo"); }',
+        ]:
+            with self.subTest(allowed=allowed):
+                self.assertEqual(script_interpreter_launches(allowed), [])
+
+        source = """
+use std::process::Command;
+fn f() {
+    let tool = "bash";
+    Command::new(tool);
+    { let tool = "cargo"; Command::new(tool); }
+    Command::new(tool);
+    let tool = "pwsh";
+    Command::new(tool);
+}
+fn g(tool: &str) { Command::new(tool); let tool = "python"; }
+#[cfg(not(test))]
+fn h() { Command::new("powershell"); }
+"""
+        self.assertEqual(script_interpreter_launches(source), ["bash", "bash", "pwsh", "powershell"])
 
     def test_source_mcp_does_not_use_runtime_shell_wrappers(self) -> None:
         repo_root = Path(__file__).resolve().parents[2]
