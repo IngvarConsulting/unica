@@ -30,6 +30,7 @@ DELIVERY_FAILURE_ADDRESSES = (
 DCS_WORKSPACE = "tests/fixtures/acceptance/workspace-dcs"
 MXL_WORKSPACE = "tests/fixtures/acceptance/workspace-mxl"
 EXTERNAL_WORKSPACE = "tests/fixtures/acceptance/workspace-external"
+CALL_GRAPH_WORKSPACE = "tests/fixtures/acceptance/workspace-call-graph-modules"
 EXTERNAL_CHECK_ADDRESSES = {
     None,
     "epf:ExternalDataProcessor.Import.Module.Object",
@@ -281,6 +282,13 @@ def select_profile(corpus, profile):
             elif driver == "bsl-analyzer-invalidation" and workspace == SYMBOL_WORKSPACE:
                 if "evaluation" in scenario or not all(helper_invalidation_step(step) for step in scenario["wire"]):
                     raise ValueError(f"{scenario['id']}: invalid analyzer invalidation wire")
+            elif driver == "bsl-analyzer-call-graph" and workspace == CALL_GRAPH_WORKSPACE:
+                if "evaluation" in scenario or any(
+                    step["tool"] != "unica.view" or set(step["args"]) != {"at"}
+                    or not step["args"]["at"].endswith((".Caller", ".Callee"))
+                    for step in scenario["wire"]
+                ):
+                    raise ValueError(f"{scenario['id']}: call graph driver reads method branches only")
             elif driver == "bsl-analyzer-form-diagnostics":
                 from tests.ci.form_runtime_diagnostics import valid_scenario
                 if not valid_scenario(scenario):
@@ -469,8 +477,12 @@ def completed_delivery_call(server, tool, arguments, label, *, retry_pending_ind
         else:
             if not retry_pending_index:
                 return response
-            sections = (result.get("data") or {}).get("matches") or []
-            if not (result.get("ok") is False and len(sections) == 1
+            data = result.get("data") or {}
+            sections = data.get("matches") or []
+            # A cold graph is a successful view that names its state.
+            indexing = (tool == "unica.view" and result.get("ok") is True
+                        and (data.get("props") or {}).get("callGraph") == "indexing")
+            if not indexing and not (result.get("ok") is False and len(sections) == 1
                     and sections[0].get("role") == "symbol"
                     and sections[0].get("provider") == "bsl-analyzer"
                     and (sections[0].get("termination") or {}).get("code") == "dependencyPending"

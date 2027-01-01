@@ -13,6 +13,8 @@ use unica_code_intelligence::model::CallGraphDirection;
 use unica_code_intelligence::model::CallGraphResult;
 use unica_code_intelligence::model::CallGraphState;
 use unica_execution_contract::invocation::DomainResult;
+use unica_execution_contract::view_error::ViewError;
+use unica_refusal::RefusalCode;
 
 pub(super) enum CallGraphFetchError {
     Provider(String),
@@ -39,15 +41,17 @@ pub(super) struct CallGraphSummary {
 }
 
 impl CallGraphSummary {
-    /// Есть ли в запрошенном направлении сосед, которого анализатор называет
-    /// файлом: только ему нужна раскладка, чтобы получить адрес. Направление
+    /// Есть ли в запрошенном направлении сосед, чей адрес даёт раскладка: файл
+    /// формы или команды. Остальным соседям она не нужна. Направление
     /// спрашивается именно потому, что страница отвечает за своё: сосед другого
     /// направления не повод строить раскладку и не повод отказать этой странице.
-    pub(super) fn names_a_peer_by_file(&self, direction: CallGraphDirection) -> bool {
-        self.result(direction)
-            .edges
-            .iter()
-            .any(|edge| edge.id.starts_with("method/file/"))
+    pub(super) fn names_a_peer_by_layout(&self, direction: CallGraphDirection) -> bool {
+        self.result(direction).edges.iter().any(|edge| {
+            matches!(
+                CallGraphIdentity::parse_analyzer_id(&edge.id),
+                Ok(CallGraphIdentity::File { path, .. }) if placed_for_module_file(&path).is_some()
+            )
+        })
     }
 
     pub(super) fn result(&self, direction: CallGraphDirection) -> &CallGraphResult {
@@ -162,10 +166,12 @@ pub(super) fn declare_method_branches(data: &mut Map<String, Value>) {
     data.insert("branches".to_string(), Value::Array(branches));
 }
 
-/// Поддерживает ли анализатор граф вызовов для метода. По файлу он узнаёт
-/// методы формы объекта, команды объекта и общей команды. Проверка обходится
-/// без запроса к анализатору и построения раскладки. По ней узел называет
-/// ветви, а неподдерживаемая ветвь отказывает до заказа поставки.
+/// Есть ли у узла метода граф вызовов: метод BSL-модуля роли, которую
+/// анализатор называет. Модули формы и команды объекта, общей команды, набора
+/// записей последовательности и сеанса он называет файлом — такой метод
+/// узнаётся по месту модуля в адресе. Ответ не спрашивает анализатор и не
+/// строит раскладку: им узел называет ветви, а ветвь отказывает до заказа
+/// поставки.
 pub(super) fn call_graph_support(at: &QualifiedAddress) -> Result<(), String> {
     match CallGraphIdentity::from_address(at, None) {
         Ok(_) => Ok(()),
@@ -178,6 +184,12 @@ pub(super) fn call_graph_support(at: &QualifiedAddress) -> Result<(), String> {
                 .filter(|segment| segment.kind() == NodeKind::Module);
             match module.and_then(AddressSegment::name) {
                 Some("Form" | "Command") if segments.len() > 3 => Ok(()),
+                Some("RecordSet")
+                    if segments.len() == 3 && segments[0].kind() == NodeKind::Sequence =>
+                {
+                    Ok(())
+                }
+                Some("Session") if segments.len() == 2 => Ok(()),
                 Some("Command") if segments[0].kind() == NodeKind::CommonCommand => Ok(()),
                 _ => Err("call graph answers for a BSL module method only".to_string()),
             }
@@ -201,13 +213,15 @@ fn method_has_call_graph(at: &str) -> bool {
 /// Элемент несёт адрес чужого метода и происхождение ребра. Личность, которую
 /// в адрес перевести нечем, не выбрасывается и не отдаётся внутренним именем
 /// анализатора: она названа в `limits`. Приём уже применён к командам
-/// интерфейса, заданным идентификатором исчезнувшего объекта.
-pub(super) fn branch_collection(
+/// интерфейса, заданным идентификатором исчезнувшего объекта. Туда же попадает
+/// адрес, который `openable` не подтвердил; её ошибка отменяет всю страницу.
+pub(super) fn branch_collection<E>(
     at: &QualifiedAddress,
     direction: CallGraphDirection,
     summary: &CallGraphSummary,
     address_for_path: impl Fn(&str) -> Option<QualifiedAddress> + Copy,
-) -> Value {
+    mut openable: impl FnMut(&QualifiedAddress) -> Result<bool, E>,
+) -> Result<Value, E> {
     let result = summary.result(direction);
     let kind = match direction {
         CallGraphDirection::Callers => NodeKind::Caller,
@@ -219,7 +233,7 @@ pub(super) fn branch_collection(
         let peer = CallGraphIdentity::parse_analyzer_id(&edge.id)
             .and_then(|identity| identity.to_address(at.source_set(), address_for_path));
         match peer {
-            Ok(address) => items.push(json!({
+            Ok(address) if openable(&address)? => items.push(json!({
                 "at": address.to_string(),
                 "kind": address
                     .segments()
@@ -232,7 +246,7 @@ pub(super) fn branch_collection(
                     CallEdgeProvenance::Inferred => "inferred",
                 },
             })),
-            Err(CallGraphIdentityError::PathRequired) | Err(_) => unaddressable += 1,
+            Ok(_) | Err(_) => unaddressable += 1,
         }
     }
     let mut node = Map::new();
@@ -266,11 +280,11 @@ pub(super) fn branch_collection(
             json!([{
                 "kind": "unaddressablePeer",
                 "count": unaddressable,
-                "reason": "the analyzer names this method by file, and its logical address was not resolved",
+                "reason": "the logical address of this method was not resolved or does not open in this source set",
             }]),
         );
     }
-    Value::Object(node)
+    Ok(Value::Object(node))
 }
 
 /// A graph that is still indexing or unavailable has no complete collection
@@ -281,7 +295,13 @@ pub(super) fn unready_branch_result(
     summary: &CallGraphSummary,
 ) -> DomainResult {
     debug_assert_ne!(summary.result(direction).state, CallGraphState::Ready);
-    let mut data = branch_collection(at, direction, summary, |_| None);
+    let Ok(mut data) = branch_collection(
+        at,
+        direction,
+        summary,
+        |_| None,
+        |_| Ok::<_, std::convert::Infallible>(true),
+    );
     data.as_object_mut()
         .expect("branch collection is a node")
         .remove("items");
@@ -399,10 +419,66 @@ pub(super) fn fetch_summary(
     })
 }
 
+/// Файл модуля сеанса от корня набора: своего дескриптора у него нет.
+pub(super) const SESSION_MODULE_FILE: &str = "Ext/SessionModule.bsl";
+
+/// Адрес модуля, который виден по самому пути файла: модуль сеанса и набор
+/// записей последовательности. Раскладка им не нужна, но путь не доказывает ни
+/// самого файла, ни состава конфигурации: их проверяет вызывающий.
+pub(super) fn module_addressed_by_path(source_set: &str, path: &str) -> Option<QualifiedAddress> {
+    let module = if path == SESSION_MODULE_FILE {
+        "Module.Session".to_string()
+    } else {
+        let name = path
+            .strip_prefix("Sequences/")?
+            .strip_suffix("/Ext/RecordSetModule.bsl")
+            .filter(|name| !name.contains('/'))?;
+        format!("Sequence.{name}.Module.RecordSet")
+    };
+    QualifiedAddress::parse(&format!("{source_set}:{module}")).ok()
+}
+
+/// Модуль, который адрес соседа называет, но не доказывает: набор записей,
+/// значение константы, модуль сеанса. Анализатор читает файлы и не сверяет их с
+/// составом конфигурации, поэтому регистрацию владельца и сам файл проверяет
+/// вызывающий. Форму и команду объекта доказывает раскладка.
+pub(super) fn module_to_confirm(method: &QualifiedAddress) -> Option<QualifiedAddress> {
+    let module = method.segments().len().checked_sub(2)?;
+    let segment = &method.segments()[module];
+    (segment.kind() == NodeKind::Module
+        && matches!(
+            segment.name(),
+            Some("RecordSet" | "ValueManager" | "Session")
+        ))
+    .then(|| method.prefix(module + 1))
+}
+
+/// Что проверка модуля доказала о его адресе. Прерванная проверка не доказала
+/// ничего: она остаётся ошибкой, а не отсутствием объекта.
+pub(super) fn module_confirmed<T>(checked: Result<T, ViewError>) -> Result<bool, ViewError> {
+    match checked {
+        Ok(_) => Ok(true),
+        Err(error)
+            if matches!(
+                error.code(),
+                RefusalCode::Cancelled
+                    | RefusalCode::DeadlineExceeded
+                    | RefusalCode::StaleCursor
+                    | RefusalCode::ConcurrentChange
+            ) =>
+        {
+            Err(error)
+        }
+        Err(_) => Ok(false),
+    }
+}
+
 /// Файл модуля, которым анализатор называет форму или команду, по месту их
 /// дескриптора в раскладке: форма размещена по `…/Forms/<Имя>.xml`, её модуль
 /// лежит в `…/Forms/<Имя>/Ext/Form/Module.bsl`. У общей команды есть свой
-/// дескриптор XML, у команды объекта раскладка указывает сразу на каталог.
+/// дескриптор XML, у команды объекта раскладка указывает сразу на каталог, а
+/// модуль обеих — `Ext/CommandModule.bsl`. Остальным видам раскладка не нужна:
+/// их анализатор называет логически или файлом, известным по адресу.
 pub(super) fn module_file_for_placed(kind: &str, placed: &str) -> Option<String> {
     match kind {
         "Form" => placed
@@ -452,20 +528,38 @@ fn unavailable() -> CallGraphResult {
 mod tests {
     use super::{
         branch_collection, branch_direction, branch_owner, complete_branch,
-        declare_method_branches, full_branch_matches, module_file_for_placed,
-        placed_for_module_file, required_full_branch_limit, unready_branch_result,
-        CallGraphSummary, CompleteBranchError,
+        declare_method_branches, full_branch_matches, module_addressed_by_path, module_confirmed,
+        module_file_for_placed, module_to_confirm, placed_for_module_file,
+        required_full_branch_limit, unready_branch_result, CallGraphSummary, CompleteBranchError,
     };
-    use serde_json::{json, Map};
+    use serde_json::{json, Map, Value};
     use unica_address::address::QualifiedAddress;
     use unica_code_intelligence::model::CallEdgeProvenance;
     use unica_code_intelligence::model::CallGraphDirection;
     use unica_code_intelligence::model::CallGraphEdge;
     use unica_code_intelligence::model::CallGraphResult;
     use unica_code_intelligence::model::CallGraphState;
+    use unica_execution_contract::view_error::ViewError;
+    use unica_refusal::{RefusalCode, RefusalDetail};
 
     fn address(raw: &str) -> QualifiedAddress {
         QualifiedAddress::parse(raw).expect("адрес разбирается")
+    }
+
+    /// Страница вызывающих, у которой открывается всякий адрес.
+    fn callers_page(
+        at: &QualifiedAddress,
+        summary: &CallGraphSummary,
+        address_for_path: impl Fn(&str) -> Option<QualifiedAddress> + Copy,
+    ) -> Value {
+        branch_collection(
+            at,
+            CallGraphDirection::Callers,
+            summary,
+            address_for_path,
+            |_| Ok::<_, ViewError>(true),
+        )
+        .unwrap()
     }
 
     fn ready(total: u64, edges: Vec<CallGraphEdge>) -> CallGraphResult {
@@ -581,7 +675,7 @@ mod tests {
         .unwrap();
         assert_eq!(requested, [73]);
         let at = address("main:CommonModule.Модуль.Method.Проба.Caller");
-        let collection = branch_collection(&at, CallGraphDirection::Callers, &accepted, |_| None);
+        let collection = callers_page(&at, &accepted, |_| None);
         assert_eq!(collection["items"].as_array().unwrap().len(), 73);
         assert_eq!(
             collection["items"][72]["at"],
@@ -712,10 +806,30 @@ mod tests {
         );
         declare_method_branches(&mut form);
         assert_eq!(form["branches"].as_array().unwrap().len(), 2);
-        // Модуль общей формы и набора записей граф пока не покрывает.
+        for supported in [
+            "main:InformationRegister.Курсы.Module.RecordSet.Method.ПередЗаписью",
+            "main:Constant.Курс.Module.ValueManager.Method.ПередЗаписью",
+            "main:Sequence.Партии.Module.RecordSet.Method.ПередЗаписью",
+            "main:Module.Session.Method.УстановкаПараметровСеанса",
+        ] {
+            let mut node = Map::new();
+            node.insert("kind".to_string(), json!("Method"));
+            node.insert("at".to_string(), json!(supported));
+            declare_method_branches(&mut node);
+            assert_eq!(
+                node.get("branches"),
+                Some(&json!([
+                    {"at": format!("{supported}.Caller")},
+                    {"at": format!("{supported}.Callee")}
+                ])),
+                "{supported}"
+            );
+        }
+        // Модуль общей формы, приложения и перерасчёта граф пока не покрывает.
         for unsupported in [
             "main:CommonForm.Форма.Module.Form.Method.ПриОткрытии",
-            "main:InformationRegister.Курсы.Module.RecordSet.Method.ПередЗаписью",
+            "main:Module.ManagedApplication.Method.ПриНачалеРаботыСистемы",
+            "main:CalculationRegister.Начисления.Recalculation.База.Module.RecordSet.Method.ПередЗаписью",
         ] {
             let mut node = Map::new();
             node.insert("kind".to_string(), json!("Method"));
@@ -788,7 +902,7 @@ mod tests {
             ),
             callees: ready(0, Vec::new()),
         };
-        let page = branch_collection(&at, CallGraphDirection::Callers, &summary, |_| None);
+        let page = callers_page(&at, &summary, |_| None);
 
         assert_eq!(page["kind"], "Caller");
         assert_eq!(page["props"]["callGraph"], "ready");
@@ -817,7 +931,7 @@ mod tests {
             .is_some_and(|reason| !reason.trim().is_empty()));
 
         // С резолвером тот же элемент получает адрес, и `limits` исчезает.
-        let resolved = branch_collection(&at, CallGraphDirection::Callers, &summary, |path| {
+        let resolved = callers_page(&at, &summary, |path| {
             assert_eq!(path, "Catalogs/Валюты/Forms/Форма/Ext/Form/Module.bsl");
             QualifiedAddress::parse("main:Catalog.Валюты.Form.Форма.Module.Form").ok()
         });
@@ -881,17 +995,133 @@ mod tests {
         );
     }
 
-    /// Страница отвечает за своё направление: файловый сосед у вызываемых не
-    /// заставляет страницу вызывающих просить раскладку.
+    /// Модуль сеанса и набор записей последовательности узнаются по пути и
+    /// раскладки не просят.
     #[test]
-    fn a_file_named_peer_is_seen_only_in_its_own_direction() {
+    fn session_and_sequence_modules_are_addressed_by_their_path() {
+        for (path, module) in [
+            ("Ext/SessionModule.bsl", "main:Module.Session"),
+            (
+                "Sequences/Партии/Ext/RecordSetModule.bsl",
+                "main:Sequence.Партии.Module.RecordSet",
+            ),
+        ] {
+            assert_eq!(
+                module_addressed_by_path("main", path),
+                Some(address(module)),
+                "{path}"
+            );
+            assert_eq!(placed_for_module_file(path), None, "{path}");
+        }
+        for foreign in [
+            "InformationRegisters/Курсы/Ext/RecordSetModule.bsl",
+            "ext/Sequences/Партии/Ext/RecordSetModule.bsl",
+            "Sequences/Ext/RecordSetModule.bsl",
+            "Sequences//Ext/RecordSetModule.bsl",
+            "Catalogs/Валюты/Forms/Форма/Ext/Form/Module.bsl",
+        ] {
+            assert_eq!(module_addressed_by_path("main", foreign), None, "{foreign}");
+        }
+    }
+
+    /// Проверки просят только модули, которых адрес не доказывает.
+    #[test]
+    fn only_a_module_the_address_does_not_prove_asks_for_confirmation() {
+        for (method, module) in [
+            (
+                "main:InformationRegister.Курсы.Module.RecordSet.Method.ПриЗаписи",
+                Some("main:InformationRegister.Курсы.Module.RecordSet"),
+            ),
+            (
+                "main:Constant.Курс.Module.ValueManager.Method.ПриЗаписи",
+                Some("main:Constant.Курс.Module.ValueManager"),
+            ),
+            (
+                "main:Sequence.Партии.Module.RecordSet.Method.ПриЗаписи",
+                Some("main:Sequence.Партии.Module.RecordSet"),
+            ),
+            (
+                "main:Module.Session.Method.УстановкаПараметровСеанса",
+                Some("main:Module.Session"),
+            ),
+            ("main:CommonModule.Общий.Method.Утилита", None),
+            ("main:Catalog.Валюты.Module.Object.Method.ПриЗаписи", None),
+            (
+                "main:Catalog.Валюты.Form.Форма.Module.Form.Method.ПриОткрытии",
+                None,
+            ),
+        ] {
+            assert_eq!(
+                module_to_confirm(&address(method)),
+                module.map(address),
+                "{method}"
+            );
+        }
+    }
+
+    /// Адрес, который не открывается, уходит в `limits`, а прерванная проверка
+    /// страницу не выдаёт: иначе она выглядела бы как отсутствие объекта.
+    /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+    #[test]
+    fn an_interrupted_check_refuses_the_branch_instead_of_hiding_the_peer() {
+        let at = address("main:CommonModule.Общий.Method.Утилита.Caller");
         let summary = CallGraphSummary {
+            reason: None,
             callers: ready(
                 1,
                 vec![edge(
-                    "method/object/Catalog/Валюты/ПриЗаписи",
+                    "method/recordset/InformationRegister/Курсы/ПриЗаписи",
                     CallEdgeProvenance::Resolved,
                 )],
+            ),
+            callees: ready(0, Vec::new()),
+        };
+        let page = |error: ViewError| {
+            branch_collection(
+                &at,
+                CallGraphDirection::Callers,
+                &summary,
+                |_| None,
+                |_| module_confirmed(Err::<(), _>(error.clone())),
+            )
+        };
+
+        for absent in [
+            ViewError::new(RefusalCode::NotFound, "not registered"),
+            ViewError::detailed(RefusalDetail::SourceUnreadable, "no descriptor"),
+        ] {
+            let page = page(absent).unwrap();
+            assert_eq!(page["props"]["total"], 1);
+            assert_eq!(page["items"], json!([]));
+            assert_eq!(page["limits"][0]["kind"], "unaddressablePeer");
+            assert_eq!(page["limits"][0]["count"], 1);
+        }
+        for interrupted in [
+            RefusalCode::Cancelled,
+            RefusalCode::DeadlineExceeded,
+            RefusalCode::StaleCursor,
+            RefusalCode::ConcurrentChange,
+        ] {
+            let error = page(ViewError::new(interrupted, "interrupted")).unwrap_err();
+            assert_eq!(error.code(), interrupted);
+        }
+    }
+
+    /// Страница отвечает за своё направление: файловый сосед у вызываемых не
+    /// заставляет страницу вызывающих просить раскладку, а сосед, чей адрес
+    /// виден по пути, не просит её и в своём направлении.
+    #[test]
+    fn a_peer_placed_by_layout_is_seen_only_in_its_own_direction() {
+        let summary = CallGraphSummary {
+            callers: ready(
+                3,
+                [
+                    "method/object/Catalog/Валюты/ПриЗаписи",
+                    "method/file/Ext/SessionModule.bsl::УстановкаПараметровСеанса",
+                    "method/file/Sequences/Партии/Ext/RecordSetModule.bsl::ПриЗаписи",
+                ]
+                .map(|id| edge(id, CallEdgeProvenance::Resolved))
+                .to_vec(),
             ),
             callees: ready(
                 1,
@@ -903,8 +1133,8 @@ mod tests {
             reason: None,
         };
 
-        assert!(!summary.names_a_peer_by_file(CallGraphDirection::Callers));
-        assert!(summary.names_a_peer_by_file(CallGraphDirection::Callees));
+        assert!(!summary.names_a_peer_by_layout(CallGraphDirection::Callers));
+        assert!(summary.names_a_peer_by_layout(CallGraphDirection::Callees));
     }
 
     /// Адрес, не называющий ветвь графа, направления не даёт.

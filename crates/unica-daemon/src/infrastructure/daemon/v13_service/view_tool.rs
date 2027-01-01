@@ -436,10 +436,11 @@ impl CanonicalV13ReadService {
                     // через раскладку: файл модуля → дескриптор → узел → роль
                     // модуля. Раскладка строится один раз и только когда такой
                     // сосед есть; кого раскладка не размещает, тот остаётся в
-                    // `limits`.
+                    // `limits`. Модуль сеанса и последовательность обходятся
+                    // без неё: их адрес виден по пути.
                     let directory = match directory {
                         Some(directory) => Some(directory),
-                        None if summary.names_a_peer_by_file(direction) => {
+                        None if summary.names_a_peer_by_layout(direction) => {
                             match self.layout_directory(
                                 invocation,
                                 Some(owner.to_string()),
@@ -453,7 +454,44 @@ impl CanonicalV13ReadService {
                         None => None,
                     };
                     let source_set = owner.source_set();
-                    let data = branch_collection(&address, direction, &summary, |path| {
+                    // Имя у анализатора не доказывает состава конфигурации.
+                    // Регистрацию и файл модуля проверяет один читатель на всю
+                    // ветвь: сам модуль он не читает, а соседи из одного модуля
+                    // проверяются один раз.
+                    let reader = match source.logical_view_read_authority(cancellation) {
+                        Ok(reader) => reader,
+                        Err(error) => {
+                            return error_result_detailed(
+                                Some(at.to_string()),
+                                RefusalDetail::ProviderAbsent,
+                                error,
+                            )
+                        }
+                    };
+                    let module_opens = |module: &QualifiedAddress| -> Result<String, ViewError> {
+                        let snapshot = reader.snapshot(module)?;
+                        if module.segments().len() > 1 {
+                            reader.validate_search_scope_owner(&module.prefix(1), &snapshot)?;
+                        }
+                        reader.existing_export_path(module, None)
+                    };
+                    let mut confirmed = std::collections::BTreeMap::<String, bool>::new();
+                    let openable = |method: &QualifiedAddress| -> Result<bool, ViewError> {
+                        let Some(module) = module_to_confirm(method) else {
+                            return Ok(true);
+                        };
+                        let key = module.to_string();
+                        if let Some(known) = confirmed.get(&key) {
+                            return Ok(*known);
+                        }
+                        let opens = module_confirmed(module_opens(&module))?;
+                        confirmed.insert(key, opens);
+                        Ok(opens)
+                    };
+                    let address_for_path = |path: &str| {
+                        if let Some(module) = module_addressed_by_path(source_set, path) {
+                            return Some(module);
+                        }
                         let directory = directory.as_ref()?;
                         let (placed, role) = placed_for_module_file(path)?;
                         let entry = directory.locate_path(&placed)?;
@@ -474,7 +512,17 @@ impl CanonicalV13ReadService {
                             }
                         }
                         Some(module)
-                    });
+                    };
+                    let data = match branch_collection(
+                        &address,
+                        direction,
+                        &summary,
+                        address_for_path,
+                        openable,
+                    ) {
+                        Ok(data) => data,
+                        Err(error) => return view_error_result(Some(at.to_string()), error),
+                    };
                     let mut answer = service.view_preloaded_collection(
                         request,
                         &owner,
@@ -795,11 +843,11 @@ impl CanonicalV13ReadService {
 
     /// Сводка графа вызовов для одного метода.
     ///
-    /// Личность узла строится из адреса; модуль формы или команды анализатор
-    /// называет файлом, и путь к нему даёт раскладка — та же, которой живёт
-    /// `resolve`. Раскладка строится только для таких адресов и возвращается
-    /// вызывающему, чтобы соседей, названных файлом, не переводить второй
-    /// сборкой.
+    /// Личность узла строится из адреса. Если анализатор называет модуль
+    /// файлом, путь к форме и команде даёт раскладка — та же, которой живёт
+    /// `resolve`. Она строится только для них и возвращается вызывающему, чтобы
+    /// соседей, названных файлом, не переводить второй сборкой. У модуля сеанса
+    /// путь постоянен, а у последовательности его даёт чтение самого модуля.
     pub(super) fn call_graph_summary(
         &self,
         invocation: &ActorBoundExecution,
@@ -809,6 +857,22 @@ impl CanonicalV13ReadService {
     ) -> Result<(CallGraphSummary, Option<FindIndex>), Box<DomainResult>> {
         let mut directory = None;
         let identity = match CallGraphIdentity::from_address(method_at, None) {
+            Err(CallGraphIdentityError::PathRequired)
+                if method_at.segments()[0].kind() == NodeKind::Module
+                    && method_at.segments()[0].name() == Some("Session") =>
+            {
+                CallGraphIdentity::from_address(method_at, Some(SESSION_MODULE_FILE))
+            }
+            Err(CallGraphIdentityError::PathRequired)
+                if method_at.segments()[0].kind() == NodeKind::Sequence =>
+            {
+                let resolved = self
+                    .resolve_projected_source(invocation, method_at, cancellation)
+                    .map_err(|error| {
+                        Box::new(view_error_result(Some(method_at.to_string()), error))
+                    })?;
+                CallGraphIdentity::from_address(method_at, Some(resolved.path()))
+            }
             Err(CallGraphIdentityError::PathRequired) => {
                 let built = self.layout_directory(
                     invocation,

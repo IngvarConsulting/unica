@@ -2986,7 +2986,6 @@ fn canonical_selected_engine_routes_refuse_absent_provider_without_delivery() {
         for branch in [
             "main:HTTPService.Связь.URLTemplate.Шаблон.Method.POST.Caller",
             "main:CommonForm.Форма.Module.Form.Method.ПриОткрытии.Callee",
-            "main:InformationRegister.Курсы.Module.RecordSet.Method.ПередЗаписью.Caller",
         ] {
             let result = submit_canonical(
                 &runtime,
@@ -13082,6 +13081,327 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
         "each branch read asks both directions"
     );
 }
+/// Вызывающие из модулей набора записей, значения константы и сеанса
+/// приходят строками с адресом, а их собственные ветви спрашивают анализатор
+/// измеренным именем. Регистр, константа и последовательность, исключённые из
+/// состава конфигурации, адреса не получают, хотя файлы их модулей на месте.
+/// Раскладка конфигурации этим ветвям не нужна: они открываются и там, где её
+/// предел исчерпан.
+/// rule: INV.ANALYSIS.CALL-GRAPH-ON-DEMAND
+/// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+#[test]
+fn call_graph_branches_address_record_set_value_manager_and_session_modules() {
+    use crate::infrastructure::daemon::v13_service::CanonicalV13ReadService;
+    use unica_code_intelligence::model::CallEdgeProvenance;
+    use unica_code_intelligence::model::CallGraphDirection;
+    use unica_code_intelligence::model::CallGraphEdge;
+    use unica_code_intelligence::model::CallGraphResult;
+    use unica_code_intelligence::model::CallGraphState;
+    use unica_code_intelligence::model::CodeIntelligenceContext;
+    use unica_code_intelligence::model::CodeIntelligenceProvider;
+    use unica_code_intelligence::model::CodeIntelligenceReadData;
+    use unica_code_intelligence::model::CodeIntelligenceReadRequest;
+    use unica_code_intelligence::model::ProviderCapability;
+    use unica_code_intelligence::model::ProviderIdentity;
+    use unica_code_intelligence::model::ProviderReadOutcome;
+    use unica_code_intelligence::model::ProviderRole;
+    use unica_code_intelligence::model::ProviderSearchSection;
+    use unica_code_intelligence::model::SearchRequest;
+
+    // Адрес метода, имя у анализатора, файл модуля.
+    const HANDLERS: [(&str, &str, &str); 7] = [
+        (
+            "main:InformationRegister.Rates.Module.RecordSet.Method.OnWrite",
+            "method/recordset/InformationRegister/Rates/OnWrite",
+            "InformationRegisters/Rates/Ext/RecordSetModule.bsl",
+        ),
+        (
+            "main:AccumulationRegister.Stock.Module.RecordSet.Method.OnWrite",
+            "method/recordset/AccumulationRegister/Stock/OnWrite",
+            "AccumulationRegisters/Stock/Ext/RecordSetModule.bsl",
+        ),
+        (
+            "main:AccountingRegister.Ledger.Module.RecordSet.Method.OnWrite",
+            "method/recordset/AccountingRegister/Ledger/OnWrite",
+            "AccountingRegisters/Ledger/Ext/RecordSetModule.bsl",
+        ),
+        (
+            "main:CalculationRegister.Payroll.Module.RecordSet.Method.OnWrite",
+            "method/recordset/CalculationRegister/Payroll/OnWrite",
+            "CalculationRegisters/Payroll/Ext/RecordSetModule.bsl",
+        ),
+        (
+            "main:Constant.Rate.Module.ValueManager.Method.OnWrite",
+            "method/object/Constant/Rate/OnWrite",
+            "Constants/Rate/Ext/ValueManagerModule.bsl",
+        ),
+        (
+            "main:Sequence.Seq.Module.RecordSet.Method.OnWrite",
+            "method/file/Sequences/Seq/Ext/RecordSetModule.bsl::OnWrite",
+            "Sequences/Seq/Ext/RecordSetModule.bsl",
+        ),
+        (
+            "main:Module.Session.Method.OnWrite",
+            "method/file/Ext/SessionModule.bsl::OnWrite",
+            "Ext/SessionModule.bsl",
+        ),
+    ];
+    // Имя у анализатора, файл модуля: владельца в составе конфигурации нет.
+    const EXCLUDED: [(&str, &str); 3] = [
+        (
+            "method/recordset/InformationRegister/Orphan/OnWrite",
+            "InformationRegisters/Orphan/Ext/RecordSetModule.bsl",
+        ),
+        (
+            "method/object/Constant/Orphan/OnWrite",
+            "Constants/Orphan/Ext/ValueManagerModule.bsl",
+        ),
+        (
+            "method/file/Sequences/Orphan/Ext/RecordSetModule.bsl::OnWrite",
+            "Sequences/Orphan/Ext/RecordSetModule.bsl",
+        ),
+    ];
+    const SHARED: &str = "main:CommonModule.Handlers.Method.Run";
+
+    struct MeasuredCallGraph(Mutex<Vec<String>>);
+    impl CodeIntelligenceProvider for MeasuredCallGraph {
+        fn identity(&self) -> ProviderIdentity {
+            ProviderIdentity::new(ProviderRole::Symbol, "measured-call-graph")
+        }
+        fn capabilities(&self) -> &[ProviderCapability] {
+            &[ProviderCapability::CallGraph]
+        }
+        fn search(
+            &self,
+            _request: &SearchRequest,
+            _context: &CodeIntelligenceContext,
+            _deadline: ProviderDeadline,
+            _cancellation: &CancellationToken,
+        ) -> ProviderSearchSection {
+            unreachable!("the call graph test never searches")
+        }
+        fn read(
+            &self,
+            request: &CodeIntelligenceReadRequest,
+            _context: &CodeIntelligenceContext,
+            _deadline: ProviderDeadline,
+            _cancellation: &CancellationToken,
+        ) -> Result<ProviderReadOutcome, String> {
+            let CodeIntelligenceReadRequest::CallGraph { id, direction, .. } = request else {
+                return Err("only the call graph is read".to_string());
+            };
+            self.0.lock().unwrap().push(id.clone());
+            let peers: Vec<&str> = match (id.as_str(), direction) {
+                ("method/common/Handlers/Run", CallGraphDirection::Callers) => {
+                    HANDLERS.iter().map(|(_, id, _)| *id).collect()
+                }
+                ("method/common/Handlers/Last", CallGraphDirection::Callers) => {
+                    vec!["method/file/Ext/SessionModule.bsl::OnWrite"]
+                }
+                ("method/common/Handlers/Next", CallGraphDirection::Callers) => {
+                    let mut peers = vec![HANDLERS[0].1, HANDLERS[4].1];
+                    peers.extend(EXCLUDED.map(|(id, _)| id));
+                    peers
+                }
+                (id, CallGraphDirection::Callees) if !id.starts_with("method/common/") => {
+                    vec!["method/common/Handlers/Run"]
+                }
+                _ => Vec::new(),
+            };
+            let edges = peers
+                .into_iter()
+                .map(|id| CallGraphEdge {
+                    id: id.to_string(),
+                    provenance: CallEdgeProvenance::Resolved,
+                })
+                .collect::<Vec<_>>();
+            Ok(ProviderReadOutcome {
+                provider: self.identity(),
+                ok: true,
+                summary: "call graph".to_string(),
+                warnings: Vec::new(),
+                errors: Vec::new(),
+                artifacts: Vec::new(),
+                stdout: None,
+                stderr: None,
+                data: Some(CodeIntelligenceReadData::CallGraph(CallGraphResult {
+                    state: CallGraphState::Ready,
+                    total: Some(edges.len() as u64),
+                    edges,
+                    revision: Some(7),
+                    stale: Some(false),
+                    complete: true,
+                })),
+            })
+        }
+    }
+
+    let workspace = scheduled_handler_workspace(
+        "CONFIGURATION",
+        "Procedure Run() Export\nEndProcedure\nProcedure Next() Export\nEndProcedure\nProcedure Last() Export\nEndProcedure\n",
+    );
+    let source = workspace.path().join("src");
+    let mut registered = String::new();
+    for (index, (kind, directory, name)) in [
+        ("InformationRegister", "InformationRegisters", "Rates"),
+        ("AccumulationRegister", "AccumulationRegisters", "Stock"),
+        ("AccountingRegister", "AccountingRegisters", "Ledger"),
+        ("CalculationRegister", "CalculationRegisters", "Payroll"),
+        ("Constant", "Constants", "Rate"),
+        ("Sequence", "Sequences", "Seq"),
+        ("InformationRegister", "InformationRegisters", "Orphan"),
+        ("Constant", "Constants", "Orphan"),
+        ("Sequence", "Sequences", "Orphan"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        std::fs::create_dir_all(source.join(directory)).unwrap();
+        std::fs::write(
+            source.join(directory).join(format!("{name}.xml")),
+            format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><{kind} uuid="37560000-0000-4000-8000-00000000000{index}"><Properties><Name>{name}</Name></Properties></{kind}></MetaDataObject>"#),
+        )
+        .unwrap();
+        if name != "Orphan" {
+            registered.push_str(&format!("<{kind}>{name}</{kind}>"));
+        }
+    }
+    let configuration = source.join("Configuration.xml");
+    let descriptor = std::fs::read_to_string(&configuration).unwrap();
+    std::fs::write(
+        &configuration,
+        descriptor.replace("</ChildObjects>", &format!("{registered}</ChildObjects>")),
+    )
+    .unwrap();
+    for file in HANDLERS
+        .iter()
+        .map(|(_, _, file)| *file)
+        .chain(EXCLUDED.map(|(_, file)| file))
+    {
+        let file = source.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            file,
+            "Procedure OnWrite(Cancel)\n\tHandlers.Run();\nEndProcedure\n",
+        )
+        .unwrap();
+    }
+
+    let runtime = bootstrap_runtime();
+    let service = CanonicalV13ReadService::default();
+    let without_layout = CanonicalV13ReadService::with_directory_fact_limit_for_test(1);
+    let cancellation = CancellationToken::new();
+    let provider = Arc::new(MeasuredCallGraph(Mutex::new(Vec::new())));
+    // Сбрасывает подмену на любом выходе из теста, в том числе при панике.
+    struct ResetOverride;
+    impl Drop for ResetOverride {
+        fn drop(&mut self) {
+            crate::infrastructure::application_ports::CODE_INTELLIGENCE_PROVIDER_OVERRIDE
+                .with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    let _reset_override = ResetOverride;
+    crate::infrastructure::application_ports::CODE_INTELLIGENCE_PROVIDER_OVERRIDE
+        .with(|slot| *slot.borrow_mut() = Some(vec![provider.clone()]));
+    let view_with = |service: &CanonicalV13ReadService, at: String| {
+        let request = InvocationRequest::new(
+            ToolIdentity::View,
+            serde_json::json!({"at": at}),
+            std::fs::canonicalize(workspace.path())
+                .unwrap()
+                .to_string_lossy(),
+            7_000,
+        )
+        .unwrap();
+        let execution = bind_workspace_invocation(
+            &request,
+            &runtime.workspace_actors,
+            Arc::clone(&runtime.deliveries),
+            Arc::clone(&runtime.provider_hosts),
+            Arc::clone(&runtime.runtime_resources),
+            None,
+            runtime.capture_response_deadline_for_test(),
+        )
+        .unwrap()
+        .begin_execution(&cancellation)
+        .unwrap();
+        let result = service.execute(&execution, cancellation.clone()).unwrap();
+        let result = execution
+            .publish(Ok(result), &cancellation)
+            .unwrap()
+            .unwrap();
+        assert!(result.ok, "{at}: {result:?}");
+        result.data.unwrap()
+    };
+    let view = |at: String| view_with(&service, at);
+    fn addresses(branch: &serde_json::Value) -> std::collections::BTreeSet<&str> {
+        let items = branch["items"].as_array().unwrap();
+        items
+            .iter()
+            .map(|item| item["at"].as_str().unwrap())
+            .collect()
+    }
+
+    let callers = view(format!("{SHARED}.Caller"));
+    assert_eq!(callers["props"]["total"], HANDLERS.len());
+    assert!(callers.get("limits").is_none(), "{callers:#}");
+    assert_eq!(addresses(&callers), HANDLERS.map(|(at, _, _)| at).into());
+
+    for service in [&service, &without_layout] {
+        // Модуль сеанса здесь единственный сосед, названный файлом.
+        let session = view_with(
+            service,
+            "main:CommonModule.Handlers.Method.Last.Caller".to_string(),
+        );
+        assert_eq!(
+            session["items"][0]["at"],
+            "main:Module.Session.Method.OnWrite"
+        );
+        assert!(session.get("limits").is_none(), "{session:#}");
+
+        let callees = view_with(
+            service,
+            "main:Sequence.Seq.Module.RecordSet.Method.OnWrite.Callee".to_string(),
+        );
+        assert_eq!(callees["items"][0]["at"], SHARED);
+
+        let callers = view_with(service, format!("{SHARED}.Caller"));
+        assert_eq!(callers["items"].as_array().unwrap().len(), HANDLERS.len());
+
+        // Файлы всех пяти модулей на месте, но в составе только два владельца.
+        let mixed = view_with(
+            service,
+            "main:CommonModule.Handlers.Method.Next.Caller".to_string(),
+        );
+        assert_eq!(mixed["props"]["total"], 5);
+        assert_eq!(addresses(&mixed), [HANDLERS[0].0, HANDLERS[4].0].into());
+        assert_eq!(mixed["limits"].as_array().unwrap().len(), 1);
+        assert_eq!(mixed["limits"][0]["kind"], "unaddressablePeer");
+        assert_eq!(mixed["limits"][0]["count"], EXCLUDED.len());
+    }
+
+    for (at, id, _) in HANDLERS {
+        let node = view(at.to_string());
+        for kind in ["Caller", "Callee"] {
+            assert!(
+                node["branches"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!({"at": format!("{at}.{kind}")})),
+                "{at} names {kind}"
+            );
+        }
+        provider.0.lock().unwrap().clear();
+        let callees = view(format!("{at}.Callee"));
+        assert_eq!(callees["items"][0]["at"], SHARED, "{at}");
+        assert_eq!(
+            *provider.0.lock().unwrap(),
+            [id, id],
+            "both directions ask for the measured name"
+        );
+    }
+}
+
 /// rule: INV.APP.DEFERRED-READ
 #[test]
 fn saved_call_graph_pages_survive_deleted_owner_without_analyzer_reads() {
