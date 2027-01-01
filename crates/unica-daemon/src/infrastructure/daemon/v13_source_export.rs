@@ -117,7 +117,30 @@ pub(super) struct PreparedSourceExport {
     drop: Option<String>,
     /// `fetch.accept`: the snapshot to check or adopt as the exchange base.
     accept: Option<String>,
-    git_before_pull: Option<losses::GitLocation>,
+    replacement: Option<Replacement>,
+}
+
+#[derive(Debug, Clone)]
+struct Replacement {
+    source_set: String,
+    directory: PathBuf,
+    git: Option<losses::GitLocation>,
+}
+
+impl Replacement {
+    fn still_selected(&self, root: &Path, arguments: &ExportArguments) -> bool {
+        selected_source_set(root, arguments).is_some_and(|(name, path)| {
+            self.source_set == name
+                && normalize_path_identity(&path).is_ok_and(|directory| directory == self.directory)
+        })
+    }
+}
+
+fn replacement_changed() -> DomainResult {
+    reject(
+        RefusalCode::ConcurrentChange,
+        "the selected source directory changed after confirmation",
+    )
 }
 
 pub(super) enum Preparation {
@@ -282,7 +305,7 @@ impl PreparedSourceExport {
         // задаётся до допуска: вызов, ушедший в фоновую задачу, спросить уже
         // не может. Превью и чистый набор не спрашивают. Набор, который по
         // проекту не определить, разбирает исполнение своим отказом.
-        let git_before_pull = if force && !dry_run {
+        let replacement = if force && !dry_run {
             require_replacement_consent(&context.workspace_root, &arguments, request)?
         } else {
             None
@@ -295,7 +318,7 @@ impl PreparedSourceExport {
             fetch: false,
             drop: None,
             accept: None,
-            git_before_pull,
+            replacement,
         })
     }
 
@@ -388,7 +411,7 @@ impl PreparedSourceExport {
             fetch: false,
             drop: None,
             accept: None,
-            git_before_pull: None,
+            replacement: None,
         })
     }
 
@@ -429,6 +452,14 @@ impl PreparedSourceExport {
         SafeIdentityHash::from_sha256(hasher.finalize().into())
     }
 
+    fn bind_replacement(&self, runner: &super::runner::PinnedRunner) {
+        if let Some(target) = self.replacement.clone() {
+            let root = self.context.workspace_root.clone();
+            let arguments = self.arguments.clone();
+            runner.check_before_dispatch(move || target.still_selected(&root, &arguments));
+        }
+    }
+
     pub(super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
         if let Some(id) = &self.drop {
             return fetch::drop_snapshot(self, id, cancellation);
@@ -466,7 +497,14 @@ impl PreparedSourceExport {
             &self.context.cwd,
             OPERATION,
             cancellation,
-            |runner, cancellation| execute_with_runner(self, runner, cancellation),
+            |runner, cancellation| {
+                self.bind_replacement(runner);
+                let result = execute_with_runner(self, runner, cancellation);
+                if runner.dispatch_refused() {
+                    return replacement_changed();
+                }
+                result
+            },
         )
     }
 }
@@ -763,6 +801,13 @@ fn execute_with_resolved_runner(
         .flatten();
     // Исполнение вызывает раннер один раз; цель пишет сам раннер, а правки
     // набора через Unica на это время исключены блокировкой рабочей области.
+    if prepared
+        .replacement
+        .as_ref()
+        .is_some_and(|target| !target.still_selected(&root, &prepared.arguments))
+    {
+        return replacement_changed();
+    }
     let envelope = match invoke_runner(prepared, tool, runner, &cancellation, prepared.dry_run, &[])
     {
         Ok(envelope) => envelope,
@@ -782,7 +827,10 @@ fn execute_with_resolved_runner(
         plan.existed = existed;
     }
     let reported = &envelope["data"]["losses"];
-    let mut git = prepared.git_before_pull.clone();
+    let mut git = prepared
+        .replacement
+        .as_ref()
+        .and_then(|target| target.git.clone());
     let mut result = if prepared.dry_run {
         // Полная выгрузка заменяет весь набор: превью называет, сколько
         // несохранённых в git правок она сотрёт, или что набор не под git.
@@ -991,24 +1039,45 @@ fn require_replacement_consent(
     root: &Path,
     arguments: &ExportArguments,
     request: &InvocationRequest,
-) -> Result<Option<losses::GitLocation>, DomainResult> {
+) -> Result<Option<Replacement>, DomainResult> {
+    let call = request.arguments();
+    let answered = HumanChoice::has_target_confirmation(call);
     let Some((source_set, directory)) = selected_source_set(root, arguments) else {
-        return Ok(None);
+        return if answered {
+            Err(replacement_changed())
+        } else {
+            Ok(None)
+        };
     };
+    // Re-export uses its own private recipe and retains its existing question.
+    let target = if call.get("op").and_then(Value::as_str) == Some(OPERATION) {
+        Some(normalize_path_identity(&directory).map_err(|_| {
+            reject(
+                RefusalCode::InvalidState,
+                "the selected source directory cannot be resolved",
+            )
+        })?)
+    } else {
+        None
+    };
+    let identity = target
+        .as_ref()
+        .map(|path| path.as_os_str().as_encoded_bytes());
     let (local, git) =
         inspect_local_changes(&SystemProcessRunner, &directory, &CancellationToken::new())
             .map_err(|(code, error)| reject(code, error))?;
     match pull_unsaved_question(&source_set, local) {
         Some(question)
-            if !HumanChoice::is_confirmed(&question, "unica.run", request.arguments()) =>
+            if !HumanChoice::is_confirmed_for_target(&question, "unica.run", call, identity) =>
         {
-            Err(pull_unsaved_unconfirmed(
-                &source_set,
-                local,
-                request.arguments(),
-            ))
+            Err(pull_unsaved_unconfirmed(&source_set, local, call, identity))
         }
-        _ => Ok(git),
+        None if answered => Err(replacement_changed()),
+        _ => Ok(target.map(|directory| Replacement {
+            source_set,
+            directory,
+            git,
+        })),
     }
 }
 
@@ -1317,6 +1386,7 @@ fn pull_unsaved_confirmation(
     source_set: &str,
     local: LocalChanges,
     call: &Map<String, Value>,
+    target: Option<&[u8]>,
 ) -> Option<HumanChoice> {
     let question = pull_unsaved_question(source_set, local)?;
     let (description, cancel, facts) = match local {
@@ -1331,13 +1401,14 @@ fn pull_unsaved_confirmation(
             json!({"sourceSet": source_set, "underGit": false}),
         ),
     };
-    let mut choice = HumanChoice::confirmation(
+    let mut choice = HumanChoice::confirmation_for_target(
         PULL_UNSAVED_CODE,
         question,
         "Перезаписать исходники",
         description,
         "unica.run",
         call,
+        target,
     )
     .with_data(facts);
     choice.cancel_description = cancel;
@@ -1351,12 +1422,14 @@ fn pull_unsaved_unconfirmed(
     source_set: &str,
     local: LocalChanges,
     call: &Map<String, Value>,
+    target: Option<&[u8]>,
 ) -> DomainResult {
     let mut rejection = reject(
         RefusalCode::Cancelled,
         "pull with force:true replaces the whole source set, which has unsaved changes or is not under git; it runs only with the person's confirmation, it was not given, and the sources are unchanged",
     );
-    rejection.human_choice = pull_unsaved_confirmation(source_set, local, call).map(Box::new);
+    rejection.human_choice =
+        pull_unsaved_confirmation(source_set, local, call, target).map(Box::new);
     rejection
 }
 
@@ -1996,7 +2069,7 @@ mod medium_tests {
             fetch: false,
             drop: None,
             accept: None,
-            git_before_pull: None,
+            replacement: None,
         }
     }
 
@@ -3180,6 +3253,74 @@ mod medium_tests {
             PreparedSourceExport::parse(&pull_request(root.path(), unasked.clone()))
                 .unwrap_or_else(|refused| panic!("{unasked} is not asked: {refused:?}"));
         }
+    }
+
+    /// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+    #[test]
+    fn confirmation_target_full_pull_tracks_the_directory() {
+        let root = committed_workspace();
+        let config = root.path().join(CONFIG_NAME);
+        let original = fs::read_to_string(&config).unwrap();
+        let set = |path: &str| {
+            fs::write(
+                &config,
+                original.replace("path: main", &format!("path: {path}")),
+            )
+            .unwrap()
+        };
+        let a = root.path().join("main/Configuration.xml");
+        let b = root.path().join("other/Configuration.xml");
+        fs::create_dir(root.path().join("other")).unwrap();
+        fs::write(&a, "A").unwrap();
+        fs::write(&b, "B").unwrap();
+        let parse = |call| PreparedSourceExport::parse(&pull_request(root.path(), call));
+        let first = parse(json!({"op":"pull","args":{"force":true},"dryRun":false})).unwrap_err();
+        let answer = Value::Object(first.human_choice.unwrap().options[0].arguments.clone());
+        set("./main");
+        let approved = parse(answer.clone()).unwrap();
+        let pinned = super::super::runner::PinnedRunner::default();
+        approved.bind_replacement(&pinned);
+        let cancellation = CancellationToken::new();
+        let lock = super::super::runner::lock_working_copy(root.path(), &cancellation).unwrap();
+        set("other");
+        drop(lock);
+        let runner = SequenceRunner::new(vec![]);
+        let result = run(root.path(), &approved, &runner);
+        assert_eq!(result.diagnostics[0]["code"], "concurrent_change");
+        assert_eq!(runner.call_count(), 0);
+        assert!(invoke_runner(
+            &approved,
+            &tool(root.path()),
+            &pinned,
+            &cancellation,
+            false,
+            &[]
+        )
+        .is_err());
+        assert!(pinned.dispatch_refused());
+        let refused = parse(answer.clone()).unwrap_err();
+        assert_eq!(refused.human_choice.unwrap().code, "source.pull_unsaved");
+        assert_eq!(fs::read_to_string(&a).unwrap(), "A");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "B");
+        git(root.path(), &["add", "other/Configuration.xml"]);
+        git(
+            root.path(),
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=",
+                "commit",
+                "-qm",
+                "clean B",
+            ],
+        );
+        assert_eq!(
+            parse(answer.clone()).unwrap_err().diagnostics[0]["code"],
+            "concurrent_change"
+        );
+        set("absent");
+        assert!(parse(answer).is_err());
     }
 
     /// Набор не под git: правки проверить нельзя, и полный `pull` спрашивает

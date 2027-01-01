@@ -309,11 +309,29 @@ impl HumanChoice {
         tool: impl Into<String>,
         arguments: &serde_json::Map<String, Value>,
     ) -> Self {
+        Self::confirmation_for_target(code, question, title, description, tool, arguments, None)
+    }
+
+    /// Include a private operation target in the mark only. The target never
+    /// becomes an argument, a displayed fact or part of the question.
+    pub fn confirmation_for_target(
+        code: impl Into<String>,
+        question: impl Into<String>,
+        title: impl Into<String>,
+        description: impl Into<String>,
+        tool: impl Into<String>,
+        arguments: &serde_json::Map<String, Value>,
+        target: Option<&[u8]>,
+    ) -> Self {
         let question = question.into();
         let tool = tool.into();
         let mut confirmed = without_confirmation(arguments);
-        let token = confirmation_token(&question, &tool, &confirmed);
+        let token = confirmation_token(&question, &tool, &confirmed, target);
         let mut marks = confirmation_marks(arguments);
+        if target.is_some() {
+            // A new selection supersedes the old target of this operation.
+            marks.retain(|mark| !mark.starts_with(TARGET_MARK));
+        }
         if !marks.contains(&token.as_str()) {
             marks.push(&token);
         }
@@ -352,10 +370,40 @@ impl HumanChoice {
         tool: &str,
         arguments: &serde_json::Map<String, Value>,
     ) -> bool {
-        let expected = confirmation_token(question, tool, &without_confirmation(arguments));
+        Self::is_confirmed_for_target(question, tool, arguments, None)
+    }
+
+    /// Match both the public question and the private destination, if any.
+    pub fn is_confirmed_for_target(
+        question: &str,
+        tool: &str,
+        arguments: &serde_json::Map<String, Value>,
+        target: Option<&[u8]>,
+    ) -> bool {
+        let expected = confirmation_token(question, tool, &without_confirmation(arguments), target);
         confirmation_marks(arguments).contains(&expected.as_str())
     }
+
+    /// An InputRequired replay must recover the question before the door can
+    /// check the answer. This is deliberately not a valid confirmation token.
+    /// Issuing the question replaces it with the mark for the actual target.
+    pub fn mark_target_retry(arguments: &mut serde_json::Map<String, Value>) {
+        arguments.insert(
+            HUMAN_CONFIRMATION_KEY.into(),
+            Value::String(format!("{TARGET_MARK}retry")),
+        );
+    }
+
+    /// A reply must not fall back to a fresh call if the new destination
+    /// would not itself prompt for confirmation.
+    pub fn has_target_confirmation(arguments: &serde_json::Map<String, Value>) -> bool {
+        confirmation_marks(arguments)
+            .iter()
+            .any(|mark| mark.starts_with(TARGET_MARK))
+    }
 }
+
+const TARGET_MARK: &str = "unica-confirmation-target-1:";
 
 /// The confirmation marks a call carries, one per answered question.
 fn confirmation_marks(arguments: &serde_json::Map<String, Value>) -> Vec<&str> {
@@ -378,6 +426,7 @@ fn confirmation_token(
     question: &str,
     tool: &str,
     arguments: &serde_json::Map<String, Value>,
+    target: Option<&[u8]>,
 ) -> String {
     use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(&serde_json::json!({
@@ -386,6 +435,14 @@ fn confirmation_token(
         "arguments": canonical(&Value::Object(arguments.clone())),
     }))
     .expect("a confirmed call serializes");
+    if let Some(target) = target {
+        let digest = Sha256::new()
+            .chain_update(bytes)
+            .chain_update([0])
+            .chain_update(target)
+            .finalize();
+        return format!("{TARGET_MARK}{digest:x}");
+    }
     let digest = Sha256::digest(bytes);
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("unica-confirmation-1:{hex}")
@@ -542,6 +599,40 @@ mod confirmation_tests {
 
     fn call(value: Value) -> Map<String, Value> {
         value.as_object().unwrap().clone()
+    }
+
+    /// rule: INV.MCP.HUMAN-CHOICE
+    #[test]
+    fn confirmation_target_is_private_and_specific_to_one_selection() {
+        let args = call(json!({"op":"pull","args":{"force":true},"dryRun":false}));
+        let choice = HumanChoice::confirmation_for_target(
+            "source.pull_unsaved",
+            QUESTION,
+            "confirm",
+            "loss",
+            "unica.run",
+            &args,
+            Some(b"private-path"),
+        );
+        let marked = &choice.options[0].arguments;
+        assert!(HumanChoice::has_target_confirmation(marked));
+        assert!(HumanChoice::is_confirmed_for_target(
+            QUESTION,
+            "unica.run",
+            marked,
+            Some(b"private-path")
+        ));
+        assert!(!HumanChoice::is_confirmed_for_target(
+            QUESTION,
+            "unica.run",
+            marked,
+            Some(b"other")
+        ));
+        assert!(!HumanChoice::is_confirmed(QUESTION, "unica.run", marked));
+        assert!(!serde_json::to_string(&choice)
+            .unwrap()
+            .contains("private-path"));
+        assert_eq!(super::without_confirmation(marked), args);
     }
 
     /// The confirmation offers the same call with a mark bound to this

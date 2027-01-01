@@ -1177,3 +1177,162 @@ async fn only_a_confirmed_choice_task_links_its_receipt_to_the_observed_result()
         client.shutdown().await;
     }
 }
+
+/// InputRequired starts by replaying the original call. Even when the new
+/// destination would allow a fresh write without a question, that replay
+/// must carry the restriction before it reaches the daemon.
+#[tokio::test]
+async fn confirmation_target_retry_cannot_become_a_new_call() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use unica_refusal::RefusalCode;
+    for arguments in [
+        json!(pull_call()),
+        json!({"op":"infobase.create","args":{},"dryRun":false}),
+    ] {
+        let writes = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&writes);
+        let current = Arc::new(Mutex::new(Some("first")));
+        let selected = Arc::clone(&current);
+        let (server, _) = scripted_server(move |args| {
+            let target = *selected.lock().unwrap();
+            if let Some(target) = target {
+                let key = Some(target.as_bytes());
+                if !HumanChoice::is_confirmed_for_target("Replace?", "unica.run", args, key) {
+                    return Ok(CanonicalCallOutcome::Choice {
+                        refusal: refusal_result(RefusalCode::Cancelled, REFUSAL),
+                        choice: Box::new(HumanChoice::confirmation_for_target(
+                            "test.replace",
+                            "Replace?",
+                            "Replace",
+                            "loss",
+                            "unica.run",
+                            args,
+                            key,
+                        )),
+                    });
+                }
+            } else if HumanChoice::has_target_confirmation(args) {
+                return direct_outcome(DomainResult::canonical_rejection(
+                    None,
+                    RefusalCode::ConcurrentChange,
+                    "target changed",
+                ));
+            }
+            counter.fetch_add(1, Ordering::Relaxed);
+            loaded()
+        });
+        let (mut client, _) = spawn_unica_server(server);
+        let mut params =
+            json!({"name":"unica.run","arguments":arguments,"_meta":modern_elicitation_meta()});
+        client
+            .send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params}))
+            .await;
+        let question = client.receive().await;
+        assert_eq!(question["result"]["resultType"], "input_required");
+        params["requestState"] = question["result"]["requestState"].clone();
+        params["inputResponses"] = json!({human_choice::CHOICE_INPUT_KEY:{"action":"accept","content":{"choice":"confirm"}}});
+
+        *current.lock().unwrap() = None;
+        client
+            .send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":params}))
+            .await;
+        let stopped = client.receive().await;
+        assert_eq!(writes.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            stopped["result"]["structuredContent"]["diagnostics"][0]["code"],
+            "concurrent_change"
+        );
+        *current.lock().unwrap() = Some("second");
+        client
+            .send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":params}))
+            .await;
+        let changed = client.receive().await;
+        assert_eq!(changed["result"]["resultType"], "input_required");
+        assert_ne!(changed["result"]["requestState"], params["requestState"]);
+        assert_eq!(writes.load(Ordering::Relaxed), 0);
+        *current.lock().unwrap() = Some("first");
+        client
+            .send(json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":params}))
+            .await;
+        let confirmed = client.receive().await;
+        assert_ne!(confirmed["result"]["isError"], true);
+        assert_eq!(writes.load(Ordering::Relaxed), 1);
+        client.shutdown().await;
+    }
+}
+
+/// A retry hint is a restriction, never permission. The normal first call,
+/// previews, explicit creation modes and tools other than run remain intact.
+#[test]
+fn confirmation_target_retry_requires_a_direct_interactive_replay() {
+    use human_choice::{
+        guard_target_retry,
+        ChoiceChannel::{InputRequired, None as NoForms, Request},
+    };
+    let empty = serde_json::from_value(json!({})).unwrap();
+    let decline =
+        serde_json::from_value(json!({human_choice::CHOICE_INPUT_KEY:{"action":"decline"}}))
+            .unwrap();
+    for (channel, name, args, state, responses) in [
+        (
+            NoForms,
+            "unica.run",
+            pull_call(),
+            Some("stale"),
+            Some(&decline),
+        ),
+        (
+            Request,
+            "unica.run",
+            pull_call(),
+            Some("stale"),
+            Some(&decline),
+        ),
+        (InputRequired, "unica.run", pull_call(), None, Some(&empty)),
+        (
+            InputRequired,
+            "unica.task.result",
+            pull_call(),
+            Some("stale"),
+            Some(&decline),
+        ),
+        (
+            InputRequired,
+            "unica.run",
+            push_call(true),
+            Some("stale"),
+            None,
+        ),
+    ] {
+        let mut actual = args.clone();
+        guard_target_retry(channel, name, &mut actual, state, responses);
+        assert_eq!(actual, args);
+    }
+    for call in [
+        json!({"op":"pull","args":{"force":true},"dryRun":true}),
+        json!({"op":"pull","args":{},"dryRun":false}),
+        json!({"op":"infobase.create","args":{"empty":true},"dryRun":false}),
+        json!({"op":"infobase.create","args":{"input":"copy.dt"},"dryRun":false}),
+    ] {
+        let mut actual = call.as_object().unwrap().clone();
+        guard_target_retry(
+            InputRequired,
+            "unica.run",
+            &mut actual,
+            Some("stale"),
+            Some(&decline),
+        );
+        assert_eq!(Value::Object(actual), call);
+    }
+    for (state, responses) in [(Some("foreign"), None), (None, Some(&decline))] {
+        let mut actual = pull_call();
+        guard_target_retry(InputRequired, "unica.run", &mut actual, state, responses);
+        assert!(HumanChoice::has_target_confirmation(&actual));
+        assert!(!HumanChoice::is_confirmed_for_target(
+            "Replace?",
+            "unica.run",
+            &actual,
+            Some(b"first")
+        ));
+    }
+}
