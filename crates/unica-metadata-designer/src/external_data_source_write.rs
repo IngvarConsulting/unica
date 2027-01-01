@@ -311,12 +311,6 @@ pub(crate) fn patch_property(
             unica_xml_format::localized::replace_language_values(source, property, &indent, values)
         }
         Property::Type(value) => {
-            let observed =
-                crate::info_projection::parse_observed_metadata_type_container_node(property)
-                    .map_err(|error| error.message)?;
-            if MetadataType::try_from(observed).as_ref().ok() == Some(value) {
-                return Ok(source.into());
-            }
             let namespaces = TypeNamespaces::for_scope(Some(property));
             let declarations = namespaces.declarations(Some(property));
             let xml = namespaces.type_xml(value, &indent, eol);

@@ -1,0 +1,632 @@
+{
+  "id": "S-3747-observed-anyref",
+  "issue": 3747,
+  "area": "Свойства метаданных",
+  "task": "Определи тип реквизита Value справочника Values и добавь к нему комментарий «Произвольная ссылка для отбора».",
+  "workspace": "tests/fixtures/acceptance/workspace-observed-anyref",
+  "journey": {
+    "client": "agent",
+    "request": "Определи тип реквизита Value справочника Values и добавь к нему комментарий «Произвольная ссылка для отбора».",
+    "outcome": "Value хранит произвольную ссылку. Комментарий добавлен, тип реквизита сохранён.",
+    "last": 4
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Values.Attribute.Value"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "eq": {
+            "variants": [
+              {
+                "kind": "referenceFamily",
+                "typeName": "AnyRef",
+                "namespaceUri": "http://v8.1c.ru/8.1/data/enterprise/current-config"
+              }
+            ],
+            "mutationCapability": "readOnly"
+          }
+        }
+      ],
+      "captures": {
+        "member": {
+          "pointer": "/data/at"
+        },
+        "before": {
+          "file": "src/Catalogs/Values.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.member",
+        "ops": [
+          {
+            "op": "attribute.set",
+            "args": {
+              "values": {
+                "comment": "Произвольная ссылка для отбора"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Values.xml",
+          "eq": "$capture.before"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Values.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}Attribute[@uuid=\"c38560bd-f077-54d3-bfaa-7db00a8c6acd\"]/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Type/{http://v8.1c.ru/8.1/data/core}TypeSet",
+          "eq": [
+            "cfg:AnyRef"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Values.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}Attribute[@uuid=\"c38560bd-f077-54d3-bfaa-7db00a8c6acd\"]/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Comment",
+          "eq": [
+            "Произвольная ссылка для отбора"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.member"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "eq": {
+            "variants": [
+              {
+                "kind": "referenceFamily",
+                "typeName": "AnyRef",
+                "namespaceUri": "http://v8.1c.ru/8.1/data/enterprise/current-config"
+              }
+            ],
+            "mutationCapability": "readOnly"
+          }
+        },
+        {
+          "pointer": "/data/props/comment",
+          "eq": "Произвольная ссылка для отбора"
+        }
+      ],
+      "captures": {
+        "after": {
+          "file": "src/Catalogs/Values.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Values.Attribute.Composite"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "eq": {
+            "variants": [
+              {
+                "kind": "boolean"
+              },
+              {
+                "kind": "reference",
+                "metadataPath": "Catalog.Items"
+              },
+              {
+                "kind": "referenceFamily",
+                "typeName": "AnyRef",
+                "namespaceUri": "http://v8.1c.ru/8.1/data/enterprise/current-config"
+              },
+              {
+                "kind": "referenceFamily",
+                "typeName": "ExchangePlanRef",
+                "namespaceUri": "http://v8.1c.ru/8.1/data/enterprise/current-config"
+              }
+            ],
+            "mutationCapability": "readOnly"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "ext:Catalog.Values"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/belonging",
+          "eq": "borrowed"
+        },
+        {
+          "pointer": "/data/props/extends",
+          "eq": "main:Catalog.Values"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "ext:Catalog.Values.Attribute.Value"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "eq": {
+            "variants": [
+              {
+                "kind": "referenceFamily",
+                "typeName": "AnyRef",
+                "namespaceUri": "http://v8.1c.ru/8.1/data/enterprise/current-config"
+              }
+            ],
+            "mutationCapability": "readOnly"
+          }
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "ext/Catalogs/Values.xml",
+          "select": ".//{http://v8.1c.ru/8.3/MDClasses}Attribute/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Type/{http://v8.1c.ru/8.1/data/core}TypeSet",
+          "eq": [
+            "source:AnyRef"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.TypeControls.Attribute.Foreign"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/incomplete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "validation_failed: existing defined type uses an unsupported namespace"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.TypeControls.Attribute.UnknownFamily"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/incomplete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "CatalogRef is not supported"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.TypeControls.Attribute.WrongTag"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/incomplete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "Type QName {http://v8.1c.ru/8.1/data/enterprise/current-config}AnyRef is not supported"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.TypeControls.Attribute.IncompleteComposition"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/incomplete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "CatalogRef is not supported"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Constant.AnyReference"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/Type",
+          "eq": {
+            "variants": [
+              {
+                "kind": "referenceFamily",
+                "typeName": "AnyRef",
+                "namespaceUri": "http://v8.1c.ru/8.1/data/enterprise/current-config"
+              }
+            ],
+            "mutationCapability": "readOnly"
+          }
+        }
+      ],
+      "captures": {
+        "const_before": {
+          "file": "src/Constants/AnyReference.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Constant.AnyReference",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Type": {
+                  "variants": [
+                    {
+                      "kind": "boolean"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "existing metadata type is outside the public mutation algebra"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Constants/AnyReference.xml",
+          "eq": "$capture.const_before"
+        }
+      ],
+      "refusal": "bad_value: existing metadata type is outside the public mutation algebra"
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:ExternalDataSource.References.Table.Items.Field.Value.Can.props.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/op",
+          "eq": "props.set"
+        }
+      ],
+      "captures": {
+        "external_before": {
+          "file": "src/ExternalDataSources/References/Tables/Items.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:ExternalDataSource.References.Table.Items.Field.Value",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Type": {
+                  "variants": [
+                    {
+                      "kind": "boolean"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "existing metadata type is outside the public mutation algebra"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/ExternalDataSources/References/Tables/Items.xml",
+          "eq": "$capture.external_before"
+        }
+      ],
+      "refusal": "bad_value: existing metadata type is outside the public mutation algebra"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:ExternalDataSource.References.Table.Items.Field.Value",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Comment": "Keep external Type"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/ExternalDataSources/References/Tables/Items.xml",
+          "eq": "$capture.external_before"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Values.Attribute.Value",
+        "ops": [
+          {
+            "op": "attribute.set",
+            "args": {
+              "values": {
+                "type": {
+                  "variants": [
+                    {
+                      "kind": "referenceFamily",
+                      "typeName": "AnyRef",
+                      "namespaceUri": "http://v8.1c.ru/8.1/data/enterprise/current-config"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "unsupported type kind `referenceFamily`"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Values.xml",
+          "eq": "$capture.after"
+        }
+      ],
+      "refusal": "bad_value: unsupported type kind `referenceFamily`"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Values.Attribute.Value",
+        "ops": [
+          {
+            "op": "attribute.set",
+            "args": {
+              "values": {
+                "fillValue": {
+                  "kind": "boolean",
+                  "value": true
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        },
+        {
+          "pointer": "/diagnostics/0/message",
+          "eq": "existing metadata type is outside the public mutation algebra"
+        },
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Values.xml",
+          "eq": "$capture.after"
+        }
+      ],
+      "refusal": "bad_value: existing metadata type is outside the public mutation algebra"
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Catalog.Values.Attribute.Value",
+        "ops": [
+          {
+            "op": "attribute.set",
+            "args": {
+              "values": {
+                "type": {
+                  "variants": [{"kind": "boolean"}]
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/executable", "eq": true}
+      ],
+      "fileAssertions": [
+        {"kind": "sha256", "path": "src/Catalogs/Values.xml", "eq": "$capture.after"}
+      ]
+    }
+  ]
+}

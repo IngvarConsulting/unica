@@ -2222,6 +2222,42 @@ fn exchange_plan_reference_family_admission_is_qname_exact_and_preserves_concret
 }
 
 #[test]
+fn any_ref_is_a_readonly_reference_family_with_exact_qname() {
+    let (observed, unmodelled) = parse_reference_family_control(
+        "<v8:Type>xs:boolean</v8:Type><v8:TypeSet>alias:AnyRef</v8:TypeSet>",
+    );
+    assert!(!unmodelled);
+    assert_eq!(
+        serde_json::to_value(observed.unwrap()).unwrap(),
+        serde_json::json!({
+            "variants": [
+                {"kind": "boolean"},
+                {"kind": "referenceFamily", "typeName": "AnyRef",
+                 "namespaceUri": "http://v8.1c.ru/8.1/data/enterprise/current-config"}
+            ],
+            "mutationCapability": "readOnly"
+        })
+    );
+
+    for invalid in [
+        "<v8:Type>cfg:AnyRef</v8:Type>",
+        "<v8:TypeSet>bad:AnyRef</v8:TypeSet>",
+        "<v8:TypeSet>cfg:AnyRef</v8:TypeSet><v8:TypeSet>alias:AnyRef</v8:TypeSet>",
+    ] {
+        assert!(
+            parse_reference_family_control(invalid).0.is_err(),
+            "{invalid}"
+        );
+    }
+
+    let (observed, unmodelled) = parse_reference_family_control(
+        "<v8:TypeSet>cfg:AnyRef</v8:TypeSet><v8:TypeSet>cfg:AnyIBRef</v8:TypeSet>",
+    );
+    assert!(observed.is_err());
+    assert!(unmodelled);
+}
+
+#[test]
 fn defined_type_observes_record_set_and_nested_type_without_losing_scalar_members() {
     let xml = r#"<Properties xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xs="http://www.w3.org/2001/XMLSchema"><Type><v8:Type>cfg:InformationRegisterRecordSet.Facts</v8:Type><v8:Type>xs:boolean</v8:Type><v8:TypeSet>cfg:DefinedType.Other</v8:TypeSet></Type></Properties>"#;
     let document = roxmltree::Document::parse(xml).unwrap();

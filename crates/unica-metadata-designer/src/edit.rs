@@ -1761,16 +1761,16 @@ pub fn apply_typed_properties(
         .any(|(key, _)| *key == MetaPropertyKey::Type)
     {
         let observed = super::info_projection::parse_observed_metadata_type_node(properties)?;
-        // Recognition of object/record-set types must not introduce a new write
-        // capability. Legacy Characteristic/TypeId can still be explicitly
-        // replaced by a complete supported type without narrowing the old one.
-        if observed.variants.iter().any(|variant| {
-            matches!(
-                variant,
-                ObservedMetadataTypeVariant::Object { .. }
-                    | ObservedMetadataTypeVariant::RecordSet { .. }
-            )
-        }) {
+        // Preserve the replacement policy for types that were already readable.
+        if super::info_projection::observed_type_contains_any_ref(&observed)
+            || observed.variants.iter().any(|variant| {
+                matches!(
+                    variant,
+                    ObservedMetadataTypeVariant::Object { .. }
+                        | ObservedMetadataTypeVariant::RecordSet { .. }
+                )
+            })
+        {
             return Err(typed_diagnostic(
                 MetaDiagnosticCode::InvalidArguments,
                 "existing metadata type is outside the public mutation algebra",
@@ -4652,14 +4652,16 @@ mod observed_type_property_tests {
         "<v8:TypeSet>cfg:Characteristic.Properties</v8:TypeSet>",
         "<v8:Type>cfg:CatalogObject.Items</v8:Type>",
         "<v8:Type>cfg:InformationRegisterRecordSet.Facts</v8:Type>",
+        "<v8:TypeSet>cfg:AnyRef</v8:TypeSet>",
     ];
 
     #[test]
-    fn object_and_record_set_replacement_refuses_before_any_property_is_written() {
+    fn readonly_type_replacement_refuses_before_any_property_is_written() {
         for body in &READONLY_TYPES[2..] {
             let before = descriptor(body);
             let mut after = before.clone();
             let error = apply_typed_properties(&mut after, &changes(true), "ru").unwrap_err();
+            assert_eq!(error.code, MetaDiagnosticCode::InvalidArguments);
             assert_eq!(error.field.as_deref(), Some("values.Type"));
             assert_eq!(before, after);
         }
@@ -4680,7 +4682,11 @@ mod observed_type_property_tests {
 
     #[test]
     fn legacy_readonly_types_can_be_explicitly_replaced() {
-        for body in &READONLY_TYPES[..2] {
+        for body in READONLY_TYPES[..2]
+            .iter()
+            .copied()
+            .chain(["<v8:TypeSet>cfg:ExchangePlanRef</v8:TypeSet>"])
+        {
             let mut after = descriptor(body);
             apply_typed_properties(&mut after, &changes(true), "ru").unwrap();
             assert!(after.contains("xs:boolean"));

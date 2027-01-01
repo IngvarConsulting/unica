@@ -17,6 +17,7 @@ use unica_xml_format::names::xml_ncname_is_valid;
 
 const DATA_CORE_NAMESPACE: &str = "http://v8.1c.ru/8.1/data/core";
 const CURRENT_CONFIG_NAMESPACE: &str = "http://v8.1c.ru/8.1/data/enterprise/current-config";
+const ANY_REF_TYPE_SET: &str = "AnyRef";
 pub const MD_CLASSES_NAMESPACE: &str = "http://v8.1c.ru/8.3/MDClasses";
 pub const READABLE_NAMESPACE: &str = "http://v8.1c.ru/8.3/xcf/readable";
 const XML_SCHEMA_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema";
@@ -297,7 +298,7 @@ pub fn parse_observed_metadata_type_contents_node(
                     "existing defined type uses an unsupported namespace",
                 ));
             }
-            if local_name == "ExchangePlanRef" {
+            if observed_reference_family(&local_name) {
                 variants.push(ObservedMetadataTypeVariant::ReferenceFamily {
                     type_name: local_name,
                     namespace_uri: namespace,
@@ -599,7 +600,7 @@ pub fn observed_type_container_is_strict_but_unmodelled(
             if namespace != CURRENT_CONFIG_NAMESPACE {
                 return false;
             }
-            if local == "ExchangePlanRef" {
+            if observed_reference_family(&local) {
                 continue;
             }
             // Набор типов платформы (`AnyIBRef`, `CatalogRef`, `DocumentObject`,
@@ -696,6 +697,17 @@ const PLATFORM_TYPE_SETS: &[&str] = &[
 
 fn platform_type_set(local: &str) -> bool {
     PLATFORM_TYPE_SETS.contains(&local)
+}
+
+fn observed_reference_family(local: &str) -> bool {
+    matches!(local, ANY_REF_TYPE_SET | "ExchangePlanRef")
+}
+
+pub(crate) fn observed_type_contains_any_ref(observed: &ObservedMetadataType) -> bool {
+    observed.variants.iter().any(|variant| {
+        matches!(variant, ObservedMetadataTypeVariant::ReferenceFamily { type_name, namespace_uri }
+            if type_name == ANY_REF_TYPE_SET && namespace_uri == CURRENT_CONFIG_NAMESPACE)
+    })
 }
 
 pub fn expand_observed_type_qname(
