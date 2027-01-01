@@ -144,6 +144,7 @@ static MUTATOR_REGISTRY: &[MutatorRegistryEntry] = &[
             "dimension.add",
             "resource.add",
             "props.set",
+            "relation.add",
         ],
         impact: XmlImpactClass::CreateOrModify,
         case_ids: &[
