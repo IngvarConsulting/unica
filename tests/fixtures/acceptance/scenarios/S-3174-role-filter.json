@@ -1,0 +1,337 @@
+{
+  "id": "S-3174-role-filter",
+  "name": "role-filter",
+  "issue": 3174,
+  "area": "Командный интерфейс",
+  "task": "Определить доступные разделы при отборе по роли First",
+  "workspace": "tests/fixtures/acceptance/workspace-role-filter",
+  "journey": {
+    "client": "agent",
+    "request": "Какие разделы останутся в редакторе командного интерфейса при отборе по роли First и в каком порядке?",
+    "outcome": "Сначала Alpha, затем Extra. Подсистема Hidden отключена в командном интерфейсе.",
+    "last": 12
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sourceSets/0/name",
+          "eq": "main"
+        }
+      ],
+      "captures": {
+        "config": {
+          "pointer": "/next/0/args/at"
+        },
+        "interface": {
+          "kind": "sha256",
+          "file": "src/Ext/CommandInterface.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.config"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/interface/subsystemOrder",
+          "eq": [
+            "main:Subsystem.Delta",
+            "main:Subsystem.Beta",
+            "main:Subsystem.Alpha",
+            "main:Subsystem.NoneRight"
+          ]
+        }
+      ],
+      "captures": {
+        "sections": {
+          "pointer": "/data/branches/0/at"
+        },
+        "roles": {
+          "pointer": "/data/branches/3/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.sections"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 6
+        },
+        {
+          "pointer": "/data/items/0/title",
+          "eq": "Alpha"
+        },
+        {
+          "pointer": "/data/items/1/title",
+          "eq": "Beta"
+        },
+        {
+          "pointer": "/data/items/2/title",
+          "eq": "Delta"
+        },
+        {
+          "pointer": "/data/items/3/title",
+          "eq": "Hidden"
+        },
+        {
+          "pointer": "/data/items/4/title",
+          "eq": "NoneRight"
+        },
+        {
+          "pointer": "/data/items/5/title",
+          "eq": "Extra"
+        }
+      ],
+      "captures": {
+        "alpha": {
+          "pointer": "/data/items/0/at"
+        },
+        "beta": {
+          "pointer": "/data/items/1/at"
+        },
+        "delta": {
+          "pointer": "/data/items/2/at"
+        },
+        "hidden": {
+          "pointer": "/data/items/3/at"
+        },
+        "noneright": {
+          "pointer": "/data/items/4/at"
+        },
+        "extra": {
+          "pointer": "/data/items/5/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.alpha"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/title",
+          "eq": "Alpha"
+        },
+        {
+          "pointer": "/data/props/IncludeInCommandInterface",
+          "eq": "true"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.beta"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/title",
+          "eq": "Beta"
+        },
+        {
+          "pointer": "/data/props/IncludeInCommandInterface",
+          "eq": "true"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.delta"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/title",
+          "eq": "Delta"
+        },
+        {
+          "pointer": "/data/props/IncludeInCommandInterface",
+          "eq": "true"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.hidden"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/title",
+          "eq": "Hidden"
+        },
+        {
+          "pointer": "/data/props/IncludeInCommandInterface",
+          "eq": "false"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.noneright"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/title",
+          "eq": "NoneRight"
+        },
+        {
+          "pointer": "/data/props/IncludeInCommandInterface",
+          "eq": "true"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.extra"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/title",
+          "eq": "Extra"
+        },
+        {
+          "pointer": "/data/props/IncludeInCommandInterface",
+          "eq": "true"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.roles"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/title",
+          "eq": "First"
+        }
+      ],
+      "captures": {
+        "first": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.first"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/title",
+          "eq": "First"
+        }
+      ],
+      "captures": {
+        "rights": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.rights"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items/0/title",
+          "eq": "Alpha"
+        },
+        {
+          "pointer": "/data/items/0/props/objectKind",
+          "eq": "Subsystem"
+        },
+        {
+          "pointer": "/data/items/0/props/allowedCount",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/1/title",
+          "eq": "Extra"
+        },
+        {
+          "pointer": "/data/items/1/props/objectKind",
+          "eq": "Subsystem"
+        },
+        {
+          "pointer": "/data/items/1/props/allowedCount",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/2/title",
+          "eq": "Hidden"
+        },
+        {
+          "pointer": "/data/items/2/props/objectKind",
+          "eq": "Subsystem"
+        },
+        {
+          "pointer": "/data/items/2/props/allowedCount",
+          "eq": 1
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Ext/CommandInterface.xml",
+          "eq": "$capture.interface"
+        }
+      ]
+    }
+  ]
+}
