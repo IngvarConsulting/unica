@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import queue
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -16,6 +17,10 @@ from pathlib import Path
 CONFIG_NAMES = ("bsl-analyzer.toml", ".bsl-analyzer.json", ".bsl-language-server.json")
 AUTHOR = "vendor@example.invalid"
 MODULE = "CommonModules/Пример/Ext/Module.bsl"
+NATIVE_EXTERNAL_PROCESSOR = (
+    Path(__file__).resolve().parents[2]
+    / "tests/fixtures/formats/platform_xml/2.20/external_artifacts/epf"
+)
 
 
 def initialize_vendor_source(source: Path) -> None:
@@ -57,12 +62,40 @@ def prepare_diagnostic_case(server, scenario, *, plugin=None, fixtures=None):
     if scenario.get("driver") == "bsl-analyzer-form-diagnostics":
         from tests.ci.form_runtime_diagnostics import prepare_case
         return prepare_case(server, scenario)
+    if scenario.get("driver") == "bsl-analyzer-external-object-exports":
+        prepare_external_object_exports(server.workspace)
+        return None
     if scenario.get("driver") != "bsl-analyzer-diagnostics":
         return None
     source = server.workspace / "src"
     initialize_vendor_source(source)
     configure_case(source, scenario["evaluation"])
     return None
+
+
+def prepare_external_object_exports(workspace):
+    source = workspace / "epf"
+    shutil.copytree(NATIVE_EXTERNAL_PROCESSOR, source)
+    owner = source / "SyntheticProcessor"
+
+    object_module = owner / "Ext/ObjectModule.bsl"
+    with object_module.open("ab") as out:
+        out.write((
+            "\r\nФункция ProbeExport() Экспорт\r\n"
+            "\tВозврат 1;\r\n"
+            "КонецФункции\r\n"
+        ).encode())
+
+    form_module = owner / "Forms/Main/Ext/Form/Module.bsl"
+    original = form_module.read_bytes()
+    before = b"\tCounter = 0;"
+    assert original.count(before) == 1
+    form_module.write_bytes(original.replace(before, (
+        '\tОбработка = РеквизитФормыВЗначение("Object");\r\n'
+        "\tРезультат = Обработка.ProbeExport();\r\n"
+        "\tРезультат = Результат + Обработка.ProbeMissing();\r\n"
+        "\tCounter = Результат + Обработка.ProbeExport(1);"
+    ).encode()))
 
 
 class ResidentSession:

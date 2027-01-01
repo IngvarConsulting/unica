@@ -34,6 +34,7 @@ pub fn read_inventory_with_limit(
         descriptor_byte_limit,
         checkpoint,
         &mut |_, _| {},
+        &mut |_| {},
     )
 }
 
@@ -72,16 +73,18 @@ pub(crate) fn read_inventory_for_write(
                 None => false,
             };
         },
+        &mut |_| {},
     )?;
     Ok((inventory, comparator.filter(|_| writable_inputs)))
 }
 
-fn read_observed_inventory(
+pub(super) fn read_observed_inventory(
     root: &SourceDirectory,
     source_kind: SourceSetKind,
     descriptor_byte_limit: Option<usize>,
     checkpoint: &mut dyn FnMut() -> Result<(), ViewError>,
     observe_entry: &mut dyn FnMut(&Path, bool),
+    observe_descriptor: &mut dyn FnMut(&[u8]),
 ) -> Result<ExternalArtifactInventory, ViewError> {
     checkpoint()?;
     let names = root
@@ -140,6 +143,7 @@ fn read_observed_inventory(
         checkpoint()?;
         add_descriptor(&mut inventory, source_kind, &relative, &bytes)
             .map_err(|message| ViewError::detailed(RefusalDetail::SourceUnreadable, message))?;
+        observe_descriptor(&bytes);
     }
     checkpoint()?;
     Ok(inventory)

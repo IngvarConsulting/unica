@@ -19,8 +19,10 @@ pub trait ServiceEnvironment: Send + Sync {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BslDiagnosticModel {
-    pub configuration: std::path::PathBuf,
-    pub configuration_identity: unica_source_contract::read::FileIdentity,
+    pub configuration: Option<(
+        std::path::PathBuf,
+        unica_source_contract::read::FileIdentity,
+    )>,
     pub extensions: Vec<BslDiagnosticExtension>,
     pub external: Option<BslDiagnosticExternal>,
 }

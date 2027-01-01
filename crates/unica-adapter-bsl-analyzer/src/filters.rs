@@ -3,7 +3,7 @@
 //! scope precedence below mirror bsl-analyzer 0.2.86; a module diff-filter
 //! overrides configured diff_base, but never overrides ignored_authors.
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use unica_diagnostics::model::DiagnosticError;
 use unica_diagnostics::model::DiagnosticObservation;
 use unica_diagnostics::model::DiagnosticObservationLocation;
@@ -16,6 +16,7 @@ struct TomlConfig {
     #[serde(default)]
     analysis: TomlAnalysis,
     extends: Option<toml::Value>,
+    source: Option<toml::Value>,
 }
 #[derive(Default, Deserialize)]
 struct TomlAnalysis {
@@ -24,9 +25,14 @@ struct TomlAnalysis {
     ignored_authors: Vec<String>,
 }
 #[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct JsonConfig {
     #[serde(default)]
     analysis: JsonAnalysis,
+    configuration_root: Option<serde_json::Value>,
+    configuration: Option<serde_json::Value>,
+    extensions: Option<serde_json::Value>,
+    externals: Option<serde_json::Value>,
 }
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +40,89 @@ struct JsonAnalysis {
     diff_base: Option<String>,
     #[serde(default)]
     ignored_authors: Vec<String>,
+}
+
+#[derive(Default)]
+struct CliConfigFacts {
+    diff_base: bool,
+    ignored_authors: bool,
+    source_topology_declared: bool,
+    config_directory: Option<PathBuf>,
+}
+
+pub(crate) fn implicit_cli_project_root(
+    source: &Path,
+    explicit_config: Option<&Path>,
+) -> Option<PathBuf> {
+    read_cli_config(source, explicit_config, true)
+        .ok()
+        .filter(|config| !config.source_topology_declared)
+        .map(|config| {
+            config
+                .config_directory
+                .unwrap_or_else(|| source.to_path_buf())
+        })
+}
+
+fn read_cli_config(
+    source: &Path,
+    explicit_config: Option<&Path>,
+    composed: bool,
+) -> Result<CliConfigFacts, ()> {
+    let config_at = |directory: &Path| {
+        [
+            "bsl-analyzer.toml",
+            ".bsl-analyzer.json",
+            ".bsl-language-server.json",
+        ]
+        .into_iter()
+        .map(|name| directory.join(name))
+        .find(|path| path.exists())
+    };
+    let path = explicit_config.map(Path::to_path_buf).or_else(|| {
+        if composed {
+            // CLI 0.4.7 discovers its nearest settings file upwards from
+            // the selected source directory. It also resolves TOML extends.
+            source.ancestors().find_map(config_at)
+        } else {
+            config_at(source)
+        }
+    });
+    let Some(path) = path else {
+        return Ok(CliConfigFacts::default());
+    };
+    let config_directory = if explicit_config.is_none() {
+        path.parent().map(Path::to_path_buf)
+    } else {
+        None
+    };
+    let text = std::fs::read_to_string(&path).map_err(|_| ())?;
+    if path
+        .extension()
+        .is_some_and(|extension| extension == "toml")
+    {
+        let config: TomlConfig = toml::from_str(&text).map_err(|_| ())?;
+        if composed && config.extends.is_some() {
+            return Err(());
+        }
+        Ok(CliConfigFacts {
+            diff_base: config.analysis.diff_base.is_some(),
+            ignored_authors: !config.analysis.ignored_authors.is_empty(),
+            source_topology_declared: config.source.is_some(),
+            config_directory,
+        })
+    } else {
+        let config: JsonConfig = serde_json::from_str(&text).map_err(|_| ())?;
+        Ok(CliConfigFacts {
+            diff_base: config.analysis.diff_base.is_some(),
+            ignored_authors: !config.analysis.ignored_authors.is_empty(),
+            source_topology_declared: config.configuration_root.is_some()
+                || config.configuration.is_some()
+                || config.extensions.is_some()
+                || config.externals.is_some(),
+            config_directory,
+        })
+    }
 }
 
 /// Only safe named causes leave this module; config paths, refs and author
@@ -52,66 +141,22 @@ pub(crate) fn cli_filter_errors_with_scope(
     whole_module_scope: bool,
     composed: bool,
 ) -> Vec<DiagnosticError> {
-    let config_at = |directory: &Path| {
-        [
-            "bsl-analyzer.toml",
-            ".bsl-analyzer.json",
-            ".bsl-language-server.json",
-        ]
-        .into_iter()
-        .map(|name| directory.join(name))
-        .find(|path| path.exists())
-    };
-    let read = || -> Result<(bool, bool), ()> {
-        let path = explicit_config.map(Path::to_path_buf).or_else(|| {
-            if composed {
-                // CLI 0.4.7 discovers its nearest settings file upwards from
-                // the selected source directory. It also resolves TOML extends.
-                source.ancestors().find_map(config_at)
-            } else {
-                config_at(source)
-            }
-        });
-        let Some(path) = path else {
-            return Ok((false, false));
-        };
-        let text = std::fs::read_to_string(&path).map_err(|_| ())?;
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "toml")
-        {
-            let config: TomlConfig = toml::from_str(&text).map_err(|_| ())?;
-            if composed && config.extends.is_some() {
-                return Err(());
-            }
-            Ok((
-                config.analysis.diff_base.is_some(),
-                !config.analysis.ignored_authors.is_empty(),
-            ))
-        } else {
-            let config: JsonConfig = serde_json::from_str(&text).map_err(|_| ())?;
-            Ok((
-                config.analysis.diff_base.is_some(),
-                !config.analysis.ignored_authors.is_empty(),
-            ))
-        }
-    };
     let error = |code: &str, message: &str| DiagnosticError {
         code: code.to_string(),
         message: message.to_string(),
         retryable: false,
     };
-    match read() {
+    match read_cli_config(source, explicit_config, composed) {
         Err(()) => vec![error(
             "analysis_config_unproven",
             "the analyzer's effective filtering configuration could not be established",
         )],
-        Ok((diff, authors)) => {
+        Ok(config) => {
             let mut errors = Vec::new();
-            if diff && !whole_module_scope {
+            if config.diff_base && !whole_module_scope {
                 errors.push(error("analysis_scope_unproven", "CLI diff filtering is configured; this analyzer does not prove coverage of the selected resources"));
             }
-            if authors {
+            if config.ignored_authors {
                 errors.push(error("analysis_filter_unproven", "CLI author filtering is configured; this analyzer does not report which findings it hid"));
             }
             errors
@@ -233,6 +278,46 @@ mod tests {
         .unwrap();
         assert_eq!(errors(false)[0].code, "analysis_config_unproven");
         assert_eq!(errors(true)[0].code, "analysis_config_unproven");
+    }
+
+    #[test]
+    fn standalone_scope_respects_the_effective_cli_source_topology() {
+        let project = tempfile::tempdir().unwrap();
+        let epf = project.path().join("epf");
+        std::fs::create_dir(&epf).unwrap();
+        let toml = project.path().join("bsl-analyzer.toml");
+        let json = epf.join(".bsl-analyzer.json");
+
+        assert_eq!(implicit_cli_project_root(&epf, None), Some(epf.clone()));
+        std::fs::write(&toml, "[analysis]\ndiff_base='HEAD'\n").unwrap();
+        assert_eq!(
+            implicit_cli_project_root(&epf, None).as_deref(),
+            Some(project.path())
+        );
+        assert_eq!(
+            implicit_cli_project_root(&epf, Some(&toml)),
+            Some(epf.clone())
+        );
+        std::fs::write(&toml, "[source]\nroot='main'\n").unwrap();
+        assert!(implicit_cli_project_root(&epf, None).is_none());
+        std::fs::write(&toml, "extends=['../bsl-analyzer.toml']\n").unwrap();
+        assert!(implicit_cli_project_root(&epf, None).is_none());
+
+        std::fs::write(&json, "{}").unwrap();
+        assert_eq!(implicit_cli_project_root(&epf, None), Some(epf.clone()));
+        assert!(implicit_cli_project_root(&epf, Some(&toml)).is_none());
+        for topology in [
+            r#"{"configurationRoot": "main"}"#,
+            r#"{"configuration": {"id": "main"}}"#,
+            r#"{"extensions": []}"#,
+            r#"{"externals": []}"#,
+        ] {
+            std::fs::write(&json, topology).unwrap();
+            assert!(
+                implicit_cli_project_root(&epf, None).is_none(),
+                "{topology}"
+            );
+        }
     }
 
     /// rule: INV.APP.DIAGNOSTIC-SUPPRESSION-EVIDENCE

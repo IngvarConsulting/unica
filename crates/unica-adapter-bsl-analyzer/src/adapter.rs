@@ -452,12 +452,23 @@ impl<'a> BslAnalyzerMcpAdapter<'a> {
                 Ok(())
             }
         };
-        let resolved_model = if dry_run {
-            None
-        } else {
+        let mut resolve_model = || {
             self.environment
-                .diagnostic_model(context, &source_dir, &mut check_cancelled)?
+                .diagnostic_model(context, &source_dir, module.is_some(), &mut check_cancelled)
+                .map(|model| {
+                    model.filter(|model| {
+                        // In standalone mode the analyzer must not gain a related
+                        // configuration or replace previously discovered sets.
+                        model.configuration.is_some()
+                            || standalone_cli_topology_is_available(
+                                &source_dir,
+                                &context.workspace_root,
+                                explicit_config.as_deref(),
+                            )
+                    })
+                })
         };
+        let resolved_model = if dry_run { None } else { resolve_model()? };
         let filter_limits = || {
             crate::filters::cli_filter_errors_with_scope(
                 &source_dir,
@@ -497,7 +508,10 @@ impl<'a> BslAnalyzerMcpAdapter<'a> {
                 |root: &Path| path_starts_with_host_root(&scratch_root, root);
             if indexed_root_contains(&normalize_path_identity(&source_dir)?)
                 || model.is_some_and(|model| {
-                    indexed_root_contains(&model.configuration)
+                    model
+                        .configuration
+                        .as_ref()
+                        .is_some_and(|(path, _)| indexed_root_contains(path))
                         || model
                             .extensions
                             .iter()
@@ -616,13 +630,7 @@ impl<'a> BslAnalyzerMcpAdapter<'a> {
                     error,
                 ),
             })?;
-        if !output.cancelled
-            && !output.timed_out
-            && self
-                .environment
-                .diagnostic_model(context, &source_dir, &mut check_cancelled)?
-                != resolved_model
-        {
+        if !output.cancelled && !output.timed_out && resolve_model()? != resolved_model {
             return Err("diagnostic source graph changed during analysis"
                 .to_string()
                 .into());
@@ -878,6 +886,54 @@ fn diagnostics_analyze_args(args: &Map<String, Value>) -> Map<String, Value> {
     }
     filtered.insert("format".to_string(), json!("jsonl"));
     filtered
+}
+
+fn standalone_cli_topology_is_available(
+    source: &Path,
+    workspace: &Path,
+    explicit_config: Option<&Path>,
+) -> bool {
+    let Some(project_root) = crate::filters::implicit_cli_project_root(source, explicit_config)
+    else {
+        return false;
+    };
+    if !unica_workspace::paths::path_starts_with_host_root(&project_root, workspace) {
+        return false;
+    }
+    let Ok(root) = unica_workspace::read::open_source_directory(&project_root) else {
+        return false;
+    };
+    conventional_source_containers_absent(&root)
+}
+
+fn conventional_source_containers_absent(
+    root: &unica_source_contract::read::SourceDirectory,
+) -> bool {
+    use std::{ffi::OsStr, io::ErrorKind};
+    use unica_source_contract::read::{SourceDirectory, SourceEntry};
+
+    let container_absent = |directory: &SourceDirectory, name: &str| match directory
+        .retain_immediate_child_nofollow(OsStr::new(name))
+    {
+        Ok(SourceEntry::RegularFile(_)) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => true,
+        _ => false,
+    };
+    if ["epf", "erf", "cfe", "Расширения"]
+        .iter()
+        .any(|name| !container_absent(root, name))
+    {
+        return false;
+    }
+    // These are the only additional zero-config discovery paths in the pin.
+    match root.retain_immediate_child_nofollow(OsStr::new("src")) {
+        Ok(SourceEntry::Directory(src)) => ["epf", "erf", "cfe"]
+            .iter()
+            .all(|name| container_absent(&src, name)),
+        Ok(SourceEntry::RegularFile(_)) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => true,
+        _ => false,
+    }
 }
 
 /// `None` — срок анализа никто не задал, и процесс идёт до конечного исхода.
