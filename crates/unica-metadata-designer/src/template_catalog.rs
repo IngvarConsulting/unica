@@ -141,20 +141,12 @@ impl<G> MinimalTemplateContext<G> {
     fn from_source(
         source: &MetadataTemplateSource<'_, G>,
         kind: MetadataKind,
-        new_name: &str,
         overrides: MetadataTemplateOperationOverrides,
         source_set: &str,
         language: &str,
     ) -> Result<Self, unica_metadata::request::MetaFailure> {
         let mut context = Self::without_dependencies(language);
         match kind {
-            MetadataKind::AccumulationRegister => {
-                context.dependencies.push(registrar_dependency(
-                    source,
-                    &format!("AccumulationRegister.{new_name}"),
-                    kind,
-                )?);
-            }
             MetadataKind::BusinessProcess => {
                 let task = required_registered_name(source, "Task", kind)?;
                 context.task = Some(format!("Task.{task}"));
@@ -189,11 +181,6 @@ impl<G> MinimalTemplateContext<G> {
                     MetadataTemplateFileMode::Guard,
                     None,
                 )?);
-                context.dependencies.push(registrar_dependency(
-                    source,
-                    &format!("AccountingRegister.{new_name}"),
-                    kind,
-                )?);
             }
             MetadataKind::CalculationRegister => {
                 let chart = required_registered_name(source, "ChartOfCalculationTypes", kind)?;
@@ -205,11 +192,6 @@ impl<G> MinimalTemplateContext<G> {
                     &chart,
                     MetadataTemplateFileMode::Guard,
                     None,
-                )?);
-                context.dependencies.push(registrar_dependency(
-                    source,
-                    &format!("CalculationRegister.{new_name}"),
-                    kind,
                 )?);
             }
             MetadataKind::ScheduledJob if overrides.creation_method.is_some() => {
@@ -431,23 +413,6 @@ pub fn read_dependency<G>(
         guard_handle: None,
         edit,
     })
-}
-
-pub fn registrar_dependency<G>(
-    source: &MetadataTemplateSource<'_, G>,
-    register: &str,
-    requested: MetadataKind,
-) -> Result<MetadataTemplateFile<G>, unica_metadata::request::MetaFailure> {
-    let document = required_registered_name(source, "Document", requested)?;
-    read_dependency(
-        source,
-        "Document",
-        &document,
-        MetadataTemplateFileMode::Replace,
-        Some(MetadataDependencyEdit::AddRegisterRecord(
-            register.to_string(),
-        )),
-    )
 }
 
 pub fn add_document_register_record(bytes: &[u8], register: &str) -> Result<Vec<u8>, String> {
@@ -3253,7 +3218,6 @@ pub fn minimal_object<G>(
         CreatableKind::Typed(typed) => MinimalTemplateContext::from_source(
             source,
             typed,
-            name,
             overrides.clone(),
             source_set,
             language,
