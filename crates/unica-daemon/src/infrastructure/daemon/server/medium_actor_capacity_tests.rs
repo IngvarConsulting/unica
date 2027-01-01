@@ -12330,6 +12330,10 @@ fn object_check_shows_the_metadata_focus_chain_of_a_provider_finding() {
             .with(|slot| *slot.borrow_mut() = None);
         let checked = checked.unwrap();
         assert!(checked.ok, "object check must answer a verdict");
+        assert!(
+            !checked.summary.contains("static BSL diagnostics"),
+            "a metadata provider does not analyze a BSL module"
+        );
         checked.data.unwrap()
     };
 
@@ -12662,6 +12666,10 @@ fn module_check_fails_a_variable_declared_after_methods() {
         // Сообщения проверок — постоянные строки: ответ несёт данные
         // поддержки, и CodeQL считает их вывод утечкой.
         assert!(checked.ok, "module check must answer a verdict");
+        assert!(
+            checked.summary.contains("static BSL diagnostics"),
+            "both verdicts must name the completed static check"
+        );
         checked.data.unwrap()
     };
 

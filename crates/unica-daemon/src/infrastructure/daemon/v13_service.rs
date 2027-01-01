@@ -2134,10 +2134,13 @@ fn run_node_checks(
             }
         }
     }
-    let mut result = DomainResult::success(if passed {
-        "validation passed"
-    } else {
-        "validation reported findings"
+    let module_checked =
+        matches!(kind, "Module" | "Body") && validators.contains(&CheckStep::Bsl.name());
+    let mut result = DomainResult::success(match (module_checked, passed) {
+        (true, true) => "static BSL diagnostics passed",
+        (true, false) => "static BSL diagnostics reported findings",
+        (false, true) => "validation passed",
+        (false, false) => "validation reported findings",
     });
     result.at = Some(at.to_string());
     let mut data = serde_json::json!({
