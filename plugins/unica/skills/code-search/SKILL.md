@@ -92,7 +92,9 @@ description: "Поиск и исследование BSL-кода и точек 
 - Состав и модули объекта метаданных смотри в `unica.view {at}`.
 - **Подписки на событие** ищи в ветви `Relations` модуля, которому
   принадлежит событие. Например, для записи справочника открой
-  `unica.view {"at":"main:Catalog.Goods.Module.Object.Relations"}`.
+  модуль объекта через `unica.view {"at":"main:Catalog.Goods.Module.Object"}`.
+  Добавь к полученному `data.at` суффикс `.Relations` и передай этот адрес
+  в `at` следующего вызова `unica.view`.
   Дочитай страницы по `cursor`. В строках `kind: "subscription"` проверь
   адрес события `parentAt`. Открой подписку по `subscriptionAt`, а метод
   обработчика по `declaration.at`. Так видны и подписки на все справочники.
