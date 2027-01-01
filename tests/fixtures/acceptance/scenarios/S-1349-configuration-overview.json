@@ -1,0 +1,73 @@
+{
+  "id": "S-1349-configuration-overview",
+  "issue": 1349,
+  "area": "Навигация",
+  "task": "Сколько объектов зарегистрировано в конфигурации и сколько методов видно в графе?",
+  "workspace": "tests/fixtures/acceptance/workspace-diagnostics",
+  "profile": "delivery",
+  "driver": "bsl-analyzer-overview",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches",
+          "contains": {
+            "at": "main:Configuration.Overview"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration.Overview"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/metadata/registeredObjects",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:CommonModule"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:Language"
+        },
+        {
+          "pointer": "/data/props/graph/state",
+          "eq": "ready"
+        },
+        {
+          "pointer": "/data/props/graph/sourceSets",
+          "eq": [
+            "main"
+          ]
+        },
+        {
+          "pointer": "/data/props/graph/reload",
+          "eq": "none"
+        },
+        {
+          "pointer": "/data/props/graph/methods",
+          "eq": 1
+        }
+      ]
+    }
+  ]
+}

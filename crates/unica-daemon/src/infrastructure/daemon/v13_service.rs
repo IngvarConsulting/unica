@@ -299,6 +299,7 @@ pub(super) use apply_tool::with_argument_dictionary;
 #[cfg(test)]
 pub(super) use apply_tool::with_unknown_argument_contract;
 mod check_tool;
+mod configuration_overview;
 pub(super) mod module_relations;
 pub(super) mod reference_search;
 mod resolve_tool;

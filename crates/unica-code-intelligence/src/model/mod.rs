@@ -225,6 +225,7 @@ impl ProviderId {
 pub enum ProviderCapability {
     Search,
     Outline,
+    GraphOverview,
     CallGraph,
 }
 
@@ -240,6 +241,7 @@ pub enum CodeIntelligenceReadRequest {
         path: String,
         include_methods: bool,
     },
+    GraphOverview,
     CallGraph {
         /// Личность узла графа, построенная из логического адреса, а не
         /// найденная поиском: квалифицированное имя `Модуль.Метод` анализатор
@@ -254,6 +256,7 @@ impl CodeIntelligenceReadRequest {
     pub const fn capability(&self) -> ProviderCapability {
         match self {
             Self::Outline { .. } => ProviderCapability::Outline,
+            Self::GraphOverview => ProviderCapability::GraphOverview,
             Self::CallGraph { .. } => ProviderCapability::CallGraph,
         }
     }
@@ -261,6 +264,7 @@ impl CodeIntelligenceReadRequest {
     pub const fn operation_name(&self) -> &'static str {
         match self {
             Self::Outline { .. } => "code outline",
+            Self::GraphOverview => "graph overview",
             Self::CallGraph { direction, .. } => match direction {
                 CallGraphDirection::Callers => "call graph callers",
                 CallGraphDirection::Callees => "call graph callees",
@@ -986,6 +990,41 @@ pub struct CodeSearchResult {
 pub enum CodeIntelligenceReadData {
     Outline(CodeOutlineResult),
     CallGraph(CallGraphResult),
+    GraphOverview(GraphOverview),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "state")]
+pub enum GraphOverview {
+    Indexing,
+    Unavailable,
+    Ready {
+        revision: u64,
+        stale: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reload: Option<GraphReload>,
+        #[serde(flatten)]
+        facts: Option<GraphOverviewFacts>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphOverviewFacts {
+    pub modules: u64,
+    pub methods: u64,
+    pub nodes: u64,
+    pub edges: u64,
+    pub client_to_server_edges: u64,
+}
+
+/// Состояние повторного построения уже опубликованного графа.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GraphReload {
+    None,
+    Running,
+    Failed,
 }
 
 /// Направление ребра вызова. Вопросы «кто зовёт» и «кого зовёт» разные, и

@@ -285,6 +285,13 @@ def select_profile(corpus, profile):
                 from tests.ci.form_runtime_diagnostics import valid_scenario
                 if not valid_scenario(scenario):
                     raise ValueError(f"{scenario['id']}: invalid runtime form diagnostic case")
+            elif driver == "bsl-analyzer-overview" and workspace == DIAGNOSTICS_WORKSPACE:
+                calls = [(step["tool"], step["args"]) for step in scenario["wire"]]
+                if "evaluation" in scenario or calls != [
+                    ("unica.view", {"at": "main:Configuration"}),
+                    ("unica.view", {"at": "main:Configuration.Overview"}),
+                ]:
+                    raise ValueError(f"{scenario['id']}: invalid configuration overview wire")
             elif driver == "bsl-analyzer-diagnostics" and workspace == DIAGNOSTICS_WORKSPACE:
                 if scenario.get("evaluation") not in DIAGNOSTIC_CASES or any(
                     step["tool"] != "unica.check" or step["args"] != {"at": "main:CommonModule.Пример"}
@@ -470,7 +477,10 @@ def completed_delivery_call(server, tool, arguments, label, *, retry_pending_ind
             if not retry_pending_index:
                 return response
             sections = (result.get("data") or {}).get("matches") or []
-            if not (result.get("ok") is False and len(sections) == 1
+            graph_pending = (tool == "unica.view" and result.get("ok") is True
+                             and arguments.get("at") == "main:Configuration.Overview"
+                             and ((result.get("data") or {}).get("props") or {}).get("graph", {}).get("state") == "indexing")
+            if not graph_pending and not (result.get("ok") is False and len(sections) == 1
                     and sections[0].get("role") == "symbol"
                     and sections[0].get("provider") == "bsl-analyzer"
                     and (sections[0].get("termination") or {}).get("code") == "dependencyPending"

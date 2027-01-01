@@ -158,6 +158,21 @@ impl CanonicalV13ReadService {
                 )
             }
         };
+        if address.is_configuration_overview() {
+            if property.is_some()
+                || operation.is_some()
+                || arguments
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "at" | "limit" | "offset" | "cursor"))
+            {
+                return error_result(
+                    Some(at.into()),
+                    RefusalCode::BadValue,
+                    "Overview accepts at, limit, offset or cursor",
+                );
+            }
+            return self.configuration_overview(invocation, cancellation, request, &address);
+        }
         if address
             .segments()
             .last()
@@ -639,6 +654,13 @@ impl CanonicalV13ReadService {
             // читается только адресом ветви.
             if let Some(node) = data.as_object_mut() {
                 declare_method_branches(node);
+                if source.source_kind() == SourceSetKind::Configuration
+                    && matches!(address.segments(),[root] if root.kind()==NodeKind::Configuration)
+                {
+                    if let Some(branches) = node.get_mut("branches").and_then(Value::as_array_mut) {
+                        branches.push(json!({"at":format!("{address}.Overview")}));
+                    }
+                }
             }
             // Read failures are not evidence that this Color profile is absent.
             // Resolve the fallible observation before passing a pure lookup to Can.

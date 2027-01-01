@@ -318,15 +318,14 @@ impl QualifiedAddress {
             // словарь: `Can`, за которым идёт не вид, а имя операции, —
             // это вопрос к ветви, а не её имя. Справочник с именем `Can`
             // (`Catalog.Can`, `Catalog.Can.Attribute`) так и остаётся именем.
+            // Overview имеет специальный смысл только у корня Configuration.
+            let is_name =
+                |token: &&str| matches!(NodeKind::parse(token), Err(_) | Ok(NodeKind::Overview));
             let asks_dictionary = parts.get(index) == Some(&NodeKind::Can.as_str())
-                && parts
-                    .get(index + 1)
-                    .is_some_and(|next| NodeKind::parse(next).is_err());
+                && parts.get(index + 1).is_some_and(is_name);
             let names_module_interface = kind == NodeKind::Interface
                 && crate::module_routes::module_route_for_segments(&segments).is_some()
-                && parts
-                    .get(index)
-                    .is_some_and(|name| NodeKind::parse(name).is_err());
+                && parts.get(index).is_some_and(is_name);
             let name = if (kind.takes_name() || names_module_interface) && !asks_dictionary {
                 let taken = parts.get(index).copied();
                 if taken.is_some() {
@@ -395,7 +394,8 @@ impl QualifiedAddress {
                 root.kind == NodeKind::Configuration
                     && root.name.is_none()
                     && (can.kind == NodeKind::Can
-                        || (can.kind == NodeKind::Relation && can.name.is_none()))
+                        || (matches!(can.kind, NodeKind::Relation | NodeKind::Overview)
+                            && can.name.is_none()))
             }
             _ => false,
         };
@@ -410,6 +410,12 @@ impl QualifiedAddress {
             ));
         }
 
+        if segments.iter().any(|s| s.kind == NodeKind::Overview) && !sole_configuration_root {
+            return Err(AddressError::new(
+                AddressErrorCode::ConfigurationRootOnly,
+                "Overview requires Configuration",
+            ));
+        }
         let address = Self {
             line_range: None,
             source_set: source_set.to_string(),
@@ -434,6 +440,9 @@ impl QualifiedAddress {
 
     pub fn is_configuration_relation(&self) -> bool {
         matches!(self.segments.as_slice(), [root, relation] if root.kind == NodeKind::Configuration && relation.kind == NodeKind::Relation && relation.name.is_none())
+    }
+    pub fn is_configuration_overview(&self) -> bool {
+        matches!(self.segments.as_slice(), [root, overview] if root.kind == NodeKind::Configuration && overview.kind == NodeKind::Overview)
     }
 
     /// Владелец самостоятельного XML-описания формы, без содержимого и модуля.
@@ -1499,5 +1508,34 @@ mod prefix_tests {
             "main:Unknown.Alpha",
             "al"
         ));
+    }
+
+    #[test]
+    fn overview_only_follows_the_configuration_root() {
+        assert!(QualifiedAddress::parse("main:Configuration.Overview")
+            .unwrap()
+            .is_configuration_overview());
+        assert!(!QualifiedAddress::parse("main:Catalog.Overview")
+            .unwrap()
+            .is_configuration_overview());
+        let interface =
+            QualifiedAddress::parse("main:CommonModule.Shared.Interface.Overview").unwrap();
+        assert_eq!(
+            interface.segments().last().unwrap().name(),
+            Some("Overview")
+        );
+        assert!(QualifiedAddress::parse("main:Catalog.Can.Overview")
+            .unwrap()
+            .operation_query()
+            .is_some());
+        for at in [
+            "main:Overview",
+            "main:Configuration.Overview.X",
+            "main:Configuration.Overview.Overview",
+            "main:Configuration.Overview.Can.object.create",
+            "main:Catalog.X.Overview",
+        ] {
+            assert!(QualifiedAddress::parse(at).is_err(), "{at}");
+        }
     }
 }

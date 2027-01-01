@@ -249,6 +249,7 @@ impl OperationDescriptor {
 
     pub fn applies_at(self, site: &OperationSite<'_>) -> bool {
         site.at().line_range().is_none()
+            && !site.at().is_configuration_overview()
             && !site.at().is_configuration_relation()
             && self.accepts_source(site.source())
             && self.binding.matches(site)

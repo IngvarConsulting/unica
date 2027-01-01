@@ -252,7 +252,9 @@ impl CanonicalV13ReadService {
             let Ok(address) = QualifiedAddress::parse(side) else {
                 continue;
             };
-            let reason = if address.is_configuration_relation() {
+            let reason = if address.is_configuration_overview() {
+                "read the configuration overview with view"
+            } else if address.is_configuration_relation() {
                 "diff compares source-backed nodes; read configuration references with view"
             } else if address.operation_query().is_some() {
                 "diff compares source-backed nodes; an operation contract at `.Can.<op>` is computed from the registry, read it with view"

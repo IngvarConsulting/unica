@@ -279,7 +279,9 @@ fn operation_address_outside_view(request: &InvocationRequest) -> Option<DomainR
     let address = candidates.into_iter().find_map(|(location, raw)| {
         let raw = raw?;
         let parsed = unica_address::address::QualifiedAddress::parse(&raw).ok()?;
-        let what = if parsed.is_configuration_relation() {
+        let what = if parsed.is_configuration_overview() {
+            "a configuration-overview"
+        } else if parsed.is_configuration_relation() {
             "a configuration-relation"
         } else if parsed.operation_query().is_some() {
             "an operation-dictionary"
@@ -301,7 +303,7 @@ fn operation_address_outside_view(request: &InvocationRequest) -> Option<DomainR
     result.next.push(serde_json::json!({
         "tool": "unica.view",
         "args": {"at": address},
-        "reason": if what == "a configuration-relation" {
+        "reason": if what == "a configuration-overview" { "обзор конфигурации читает view" } else if what == "a configuration-relation" {
             "ссылки конфигурации читает view"
         } else if what == "a node-property" {
             "свойство узла читает view"

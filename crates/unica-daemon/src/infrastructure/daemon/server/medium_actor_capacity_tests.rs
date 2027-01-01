@@ -17514,3 +17514,199 @@ fn a_read_with_an_unknown_argument_is_refused_not_ignored() {
         }
     }
 }
+
+/// rule: INV.APP.DEFERRED-READ
+/// rule: INV.SOURCE.CONFIGURATION-OVERVIEW
+#[test]
+fn configuration_overview_freezes_counts_and_never_reloads_for_a_cursor() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use unica_code_intelligence::model::CodeIntelligenceContext;
+    use unica_code_intelligence::model::CodeIntelligenceProvider;
+    use unica_code_intelligence::model::CodeIntelligenceReadData;
+    use unica_code_intelligence::model::CodeIntelligenceReadRequest;
+    use unica_code_intelligence::model::ProviderCapability;
+    use unica_code_intelligence::model::ProviderIdentity;
+    use unica_code_intelligence::model::ProviderReadOutcome;
+    use unica_code_intelligence::model::ProviderRole;
+    use unica_code_intelligence::model::ProviderSearchSection;
+    use unica_code_intelligence::model::SearchRequest;
+    use unica_code_intelligence::model::{GraphOverview, GraphOverviewFacts};
+
+    struct CountingOverview(AtomicUsize);
+    impl CodeIntelligenceProvider for CountingOverview {
+        fn identity(&self) -> ProviderIdentity {
+            ProviderIdentity::new(ProviderRole::Symbol, "counting-call-graph")
+        }
+        fn capabilities(&self) -> &[ProviderCapability] {
+            &[ProviderCapability::GraphOverview]
+        }
+        fn search(
+            &self,
+            _request: &SearchRequest,
+            _context: &CodeIntelligenceContext,
+            _deadline: ProviderDeadline,
+            _cancellation: &CancellationToken,
+        ) -> ProviderSearchSection {
+            unreachable!("the call graph test never searches")
+        }
+        fn read(
+            &self,
+            request: &CodeIntelligenceReadRequest,
+            _context: &CodeIntelligenceContext,
+            _deadline: ProviderDeadline,
+            _cancellation: &CancellationToken,
+        ) -> Result<ProviderReadOutcome, String> {
+            assert_eq!(request, &CodeIntelligenceReadRequest::GraphOverview);
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            if n == 4 {
+                return Err("graph transport failed".into());
+            }
+            if n == 3 {
+                let path = _context.source_root.path.join("Configuration.xml");
+                let xml = std::fs::read_to_string(&path).unwrap();
+                std::fs::write(path, xml.replace("<Role>Missing</Role>", "")).unwrap();
+            }
+            let graph = if n == 0 {
+                GraphOverview::Indexing
+            } else if n >= 6 {
+                use unica_code_intelligence::model::GraphReload;
+                GraphOverview::Ready {
+                    revision: 7,
+                    stale: true,
+                    reload: Some(if n == 6 {
+                        GraphReload::Running
+                    } else {
+                        GraphReload::Failed
+                    }),
+                    facts: None,
+                }
+            } else {
+                GraphOverview::Ready {
+                    revision: 7,
+                    stale: false,
+                    reload: Some(unica_code_intelligence::model::GraphReload::None),
+                    facts: Some(GraphOverviewFacts {
+                        modules: 1,
+                        methods: 1,
+                        nodes: 1,
+                        edges: 0,
+                        client_to_server_edges: 0,
+                    }),
+                }
+            };
+            Ok(ProviderReadOutcome {
+                provider: self.identity(),
+                ok: n != 5,
+                summary: String::new(),
+                warnings: vec![],
+                errors: vec![],
+                artifacts: vec![],
+                stdout: None,
+                stderr: None,
+                data: (n != 5).then_some(CodeIntelligenceReadData::GraphOverview(graph)),
+            })
+        }
+    }
+    let workspace =
+        scheduled_handler_workspace("CONFIGURATION", "Procedure Run() Export\nEndProcedure\n");
+    let runtime = bootstrap_runtime();
+    let service = crate::infrastructure::daemon::v13_service::CanonicalV13ReadService::default();
+    let cancellation = CancellationToken::new();
+    let provider = Arc::new(CountingOverview(AtomicUsize::new(0)));
+    // Сбрасывает подмену на любом выходе из теста, в том числе при панике.
+    struct ResetOverride;
+    impl Drop for ResetOverride {
+        fn drop(&mut self) {
+            crate::infrastructure::application_ports::CODE_INTELLIGENCE_PROVIDER_OVERRIDE
+                .with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    let _reset_override = ResetOverride;
+    crate::infrastructure::application_ports::CODE_INTELLIGENCE_PROVIDER_OVERRIDE
+        .with(|slot| *slot.borrow_mut() = Some(vec![provider.clone()]));
+    let view = |arguments: serde_json::Value| {
+        let request = InvocationRequest::new(
+            ToolIdentity::View,
+            arguments,
+            std::fs::canonicalize(workspace.path())
+                .unwrap()
+                .to_string_lossy(),
+            7_000,
+        )
+        .unwrap();
+        let execution = bind_workspace_invocation(
+            &request,
+            &runtime.workspace_actors,
+            Arc::clone(&runtime.deliveries),
+            Arc::clone(&runtime.provider_hosts),
+            Arc::clone(&runtime.runtime_resources),
+            None,
+            runtime.capture_response_deadline_for_test(),
+        )
+        .unwrap()
+        .begin_execution(&cancellation)
+        .unwrap();
+        let result = service.execute(&execution, cancellation.clone()).unwrap();
+        execution
+            .publish(Ok(result), &cancellation)
+            .unwrap()
+            .unwrap()
+    };
+
+    let root = view(serde_json::json!({"at":"main:Configuration"}));
+    let at = "main:Configuration.Overview";
+    assert!(root.data.unwrap()["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["at"] == at));
+    assert!(!view(serde_json::json!({"at":at,"from":"Cat"})).ok);
+    assert_eq!(provider.0.load(Ordering::SeqCst), 0);
+    let first = view(serde_json::json!({"at":at,"limit":1}));
+    assert!(first.ok, "{first:?}");
+    let first_data = first.data.unwrap();
+    assert_eq!(first_data["props"]["metadata"]["registeredObjects"], 3);
+    assert_eq!(first_data["props"]["graph"]["state"], "indexing");
+    assert!(first_data["props"]["graph"].get("methods").is_none());
+    assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+    let cursor = first.cursor.unwrap();
+    let next = serde_json::json!({"at":at,"cursor":cursor,"limit":1});
+    let page = view(next.clone());
+    assert_eq!(page.data.as_ref().unwrap()["offset"], 1);
+    assert_eq!(page.data.as_ref().unwrap()["props"], first_data["props"]);
+    let ready = view(serde_json::json!({"at":at,"offset":1}));
+    assert_eq!(ready.data.unwrap()["props"]["graph"]["methods"], 1);
+    let path = workspace.path().join("src/Configuration.xml");
+    let xml = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        xml.replace("</ChildObjects>", "<Role>Missing</Role></ChildObjects>"),
+    )
+    .unwrap();
+    let replay = view(next);
+    assert_eq!(replay.data, page.data);
+    assert_eq!(replay.cursor, page.cursor);
+    assert!(!view(serde_json::json!({"at":at,"limit":2,"cursor":cursor})).ok);
+    assert_eq!(provider.0.load(Ordering::SeqCst), 2);
+    let changed = view(serde_json::json!({"at":at}));
+    assert_eq!(
+        changed.data.unwrap()["props"]["metadata"]["registeredObjects"],
+        4
+    );
+    let concurrent = view(serde_json::json!({"at":at}));
+    assert_eq!(concurrent.diagnostics[0]["code"], "concurrent_change");
+    let degraded = view(serde_json::json!({"at":at})).data.unwrap();
+    assert_eq!(degraded["props"]["metadata"]["registeredObjects"], 3);
+    assert_eq!(
+        degraded["props"]["graph"],
+        serde_json::json!({"state":"unavailable","reason":"graphUnavailable","sourceSets":["main"]})
+    );
+    let malformed = view(serde_json::json!({"at":at}));
+    assert_eq!(malformed.diagnostics[0]["code"], "invalid_result");
+    let pending = view(serde_json::json!({"at":at,"limit":1}));
+    let failed = view(serde_json::json!({"at":at,"limit":1}));
+    assert_eq!(failed.data.unwrap()["props"]["graph"]["reload"], "failed");
+    let frozen = view(serde_json::json!({"at":at,"limit":1,"cursor":pending.cursor.unwrap()}));
+    assert_eq!(frozen.data.unwrap()["props"]["graph"]["reload"], "running");
+    assert_eq!(provider.0.load(Ordering::SeqCst), 8);
+}
