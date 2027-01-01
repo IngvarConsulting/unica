@@ -24,6 +24,12 @@ class NightlyDecideTests(unittest.TestCase):
         self.assertFalse(run)
         self.assertIn("вчера", reason)
 
+    def test_a_red_tip_runs_again_instead_of_a_green_skip(self) -> None:
+        run, reason = nightly.decide("a" * 40, {"sha": "a" * 40, "failed_jobs": ["Rust (macos-15)", "Unica CI"]})
+        self.assertTrue(run)
+        self.assertIn("Rust (macos-15), Unica CI", reason)
+        self.assertFalse(nightly.decide("a" * 40, {"sha": "a" * 40, "failed_jobs": []})[0])
+
     def test_no_memory_runs_a_missing_night_costs_more_than_an_extra_one(self) -> None:
         self.assertTrue(nightly.decide("a" * 40, None)[0])
         self.assertTrue(nightly.decide("a" * 40, {})[0])

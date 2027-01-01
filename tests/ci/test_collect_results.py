@@ -236,6 +236,22 @@ class CollectResultsTests(unittest.TestCase):
             self.assertEqual(gap["fullName"], f"unica-coder::{line}::missing")
             self.assertEqual(gap["status"], "skipped")
 
+    def test_the_signature_names_the_red_jobs_of_the_run(self) -> None:
+        """Память ночи читает их: зелёный тест одного раннера не делает зелёным весь прогон."""
+        self.signed("results-ubuntu-latest", "ubuntu-latest", "rust", [self.rust("tests::a", "ubuntu-latest")])
+        jobs = self.jobs_file({
+            "Полный прогон / Unica CI": "failure", "Полный прогон / Rust (macos-15)": "cancelled",
+            "Полный прогон / Rust (windows-latest)": "success", "Полный прогон / Alpha — служебный коммит и тег": "skipped",
+        })
+        listed = json.loads(jobs.read_text(encoding="utf-8"))
+        # Сборка сайта идёт в этом же прогоне и своего исхода ещё не имеет.
+        listed["jobs"].append({"name": "Полный прогон / Собрать сайт", "status": "in_progress", "conclusion": None})
+        jobs.write_text(json.dumps(listed), encoding="utf-8")
+        out = self.root / "fresh"
+        self.collect.collect(self.artifacts, out, jobs, "", "")
+        run = json.loads((out / "release-v0.12" / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["failed_jobs"], ["Rust (macos-15)", "Unica CI"])
+
     def test_a_truncated_job_list_is_a_refusal_not_an_unknown_outcome(self) -> None:
         """Обрезанная страница джоб сделала бы исходы недошедших «unknown» молча."""
         jobs = self.root / "jobs.json"
