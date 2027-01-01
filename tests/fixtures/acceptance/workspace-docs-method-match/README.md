@@ -1,0 +1,1 @@
+Synthetic method names for #3766. The layout follows ../workspace-docs-locator. The FileStorage ZIP contains only the UTF-8 pages in pages.json in declaration order, stored without compression with timestamps fixed at 2026-01-01. No vendor materials are included.

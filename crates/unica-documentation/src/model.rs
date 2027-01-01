@@ -103,6 +103,23 @@ pub struct DocumentationCorpus {
     pub authority: Authority,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameMatch {
+    Exact,
+    Prefix,
+    Other,
+}
+
+impl NameMatch {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Prefix => "prefix",
+            Self::Other => "other",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DocumentationHit {
     pub rank: u32,
@@ -117,6 +134,8 @@ pub struct DocumentationHit {
     /// Вид статьи, если источник его различает: `method`, `property`,
     /// `type`, `event`, `constructor`, `concept`.
     pub kind: Option<String>,
+    /// Соответствие имени метода запросу по одному имени.
+    pub name_match: Option<NameMatch>,
     /// Владелец члена, как его называет источник: тип, которому
     /// принадлежит метод или свойство.
     pub owner: Option<String>,
@@ -140,6 +159,9 @@ pub struct DocumentationSection {
     /// такой секции остаётся `Ok` — найденное найдено, — но молчание о
     /// пропущенном выдавало бы частичный корпус за целый.
     pub warnings: Vec<String>,
+    /// Есть ли точное имя метода во всём корпусе. При неполных
+    /// сведениях можно подтвердить совпадение, но нельзя отрицать его.
+    pub has_exact_name: Option<bool>,
     pub hits: Vec<DocumentationHit>,
 }
 
@@ -159,6 +181,7 @@ impl DocumentationSection {
             language: language.to_string(),
             status: DocumentationSectionStatus::Empty,
             warnings: Vec::new(),
+            has_exact_name: None,
             hits: Vec::new(),
         }
     }

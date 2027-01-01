@@ -1112,6 +1112,7 @@ mod tests {
                 ]
                 .into_iter()
                 .map(|(corpus, source_kind, authority)| DocumentationSection {
+                    has_exact_name: None,
                     provider: self.id(),
                     corpus: corpus.into(),
                     source_kind,
@@ -1122,6 +1123,7 @@ mod tests {
                     hits: (1..=205)
                         .take(request.limit)
                         .map(|rank| DocumentationHit {
+                            name_match: None,
                             rank,
                             provider_score: 1.0,
                             document_id: format!("pages:{corpus}:{rank}"),

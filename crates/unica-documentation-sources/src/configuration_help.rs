@@ -263,6 +263,7 @@ impl DocumentationProvider for ConfigurationHelpProvider {
             .map(|(index, scored)| {
                 let page = locale_pages[scored.document];
                 DocumentationHit {
+                    name_match: None,
                     rank: index as u32 + 1,
                     provider_score: scored.score,
                     document_id: format!(
@@ -293,6 +294,7 @@ impl DocumentationProvider for ConfigurationHelpProvider {
             DocumentationSectionStatus::Ok
         };
         vec![DocumentationSection {
+            has_exact_name: None,
             provider: self.id(),
             corpus: "configuration-help".to_string(),
             source_kind: SourceKind::ConfigurationDocumentation,

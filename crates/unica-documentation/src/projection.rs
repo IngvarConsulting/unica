@@ -142,6 +142,9 @@ pub fn search(
                         "applicableVersion": hit.applicable_version,
                     });
                     if let Some(object) = value.as_object_mut() {
+                        if let Some(name_match) = hit.name_match {
+                            object.insert("nameMatch".to_string(), json!(name_match.as_str()));
+                        }
                         for (key, named) in [
                             ("signature", hit.signature.as_ref()),
                             ("kind", hit.kind.as_ref()),
@@ -162,7 +165,7 @@ pub fn search(
                 DocumentationSectionStatus::Ok | DocumentationSectionStatus::Empty
             ) && section.warnings.is_empty()
                 && hits.len() < window_limit;
-            sections.push(json!({
+            let mut value = json!({
                 "provider": section.provider.to_string(),
                 "corpus": section.corpus,
                 "sourceKind": section.source_kind.as_str(),
@@ -183,7 +186,11 @@ pub fn search(
                     "relation": if search_complete { "exact" } else { "lowerBound" },
                 },
                 "hits": hits,
-            }));
+            });
+            if let Some(found) = section.has_exact_name {
+                value["hasExactName"] = json!(found);
+            }
+            sections.push(value);
         }
     }
     if !any_usable {
@@ -284,6 +291,7 @@ mod tests {
 
     fn ok_section(id: &str) -> DocumentationSection {
         DocumentationSection {
+            has_exact_name: None,
             provider: DocumentationProviderId::new(id),
             corpus: "syntax-context".to_string(),
             source_kind: SourceKind::PlatformHelp,
@@ -295,6 +303,7 @@ mod tests {
             status: DocumentationSectionStatus::Ok,
             warnings: Vec::new(),
             hits: vec![DocumentationHit {
+                name_match: None,
                 rank: 1,
                 provider_score: 1.0,
                 document_id: format!("{id}:syntax-context:page.html"),
