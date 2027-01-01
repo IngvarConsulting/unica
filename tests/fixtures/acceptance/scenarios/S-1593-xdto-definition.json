@@ -1,0 +1,623 @@
+{
+  "id": "S-1593-xdto-definition",
+  "issue": 1593,
+  "area": "Метаданные",
+  "task": "Прочитать определения XDTO по возвращённым адресам и курсорам, сравнить повтор страницы и хеши исходников.",
+  "workspace": "tests/fixtures/acceptance/workspace-xdto-definition",
+  "journey": {
+    "client": "agent",
+    "request": "Какие значения объявлены в ContentType и какие типы входят в languageType пакета Contracts? Найди шаблоны для Is.Valid и Global.Code.",
+    "outcome": "ContentType содержит три значения. В languageType входят xs:language и p:unknownType. Шаблоны свойств равны 0|1 и [ab].",
+    "last": 21
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/19/at",
+          "eq": "main:XDTOPackage"
+        }
+      ],
+      "captures": {
+        "packages": {
+          "pointer": "/data/branches/19/at"
+        },
+        "file1": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "file5": {
+          "file": "src/XDTOPackages/Contracts/Ext/Package.bin",
+          "kind": "sha256"
+        },
+        "file6": {
+          "file": "src/XDTOPackages/Contracts.xml",
+          "kind": "sha256"
+        },
+        "file7": {
+          "file": "v8project.yaml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.packages"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/title",
+          "eq": "Contracts"
+        }
+      ],
+      "captures": {
+        "package": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.package"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/1/count",
+          "eq": 5
+        },
+        {
+          "pointer": "/data/branches/2/count",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "types": {
+          "pointer": "/data/branches/1/at"
+        },
+        "globals": {
+          "pointer": "/data/branches/2/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.types"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/title",
+          "eq": "ContentType"
+        },
+        {
+          "pointer": "/data/items/1/title",
+          "eq": "languageType"
+        },
+        {
+          "pointer": "/data/items/4/title",
+          "eq": "Envelope"
+        }
+      ],
+      "captures": {
+        "content": {
+          "pointer": "/data/items/0/at"
+        },
+        "language": {
+          "pointer": "/data/items/1/at"
+        },
+        "envelope": {
+          "pointer": "/data/items/4/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.content"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 4
+        },
+        {
+          "pointer": "/data/props/definition",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "contentDef": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.contentDef",
+        "limit": 2
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Definition"
+        },
+        {
+          "pointer": "/data/items/0/name",
+          "eq": "ContentType"
+        },
+        {
+          "pointer": "/data/items/0/base/raw",
+          "eq": "xs:string"
+        },
+        {
+          "pointer": "/data/items/1/value",
+          "eq": ""
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "absent": true
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "limit"
+        }
+      ],
+      "captures": {
+        "contentCursor": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.contentDef",
+        "limit": 2,
+        "cursor": "$capture.contentCursor"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/value",
+          "eq": "text/html"
+        },
+        {
+          "pointer": "/data/items/1",
+          "eq": {
+            "kind": "enumeration",
+            "sourceOrder": 4,
+            "parentOrder": 1,
+            "value": " application/xml "
+          }
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "tail": {
+          "pointer": "/data/items"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.contentDef",
+        "limit": 2,
+        "cursor": "$capture.contentCursor"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": "$capture.tail"
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.language"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/props/definition",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "languageDef": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.languageDef",
+        "limit": 2
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Definition"
+        },
+        {
+          "pointer": "/data/items/0/variety",
+          "eq": "Union"
+        },
+        {
+          "pointer": "/data/items/1/qname/raw",
+          "eq": "xs:language"
+        },
+        {
+          "pointer": "/data/items/1/qname/namespace",
+          "eq": "http://www.w3.org/2001/XMLSchema"
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "limit"
+        }
+      ],
+      "captures": {
+        "languageCursor": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.languageDef",
+        "limit": 2,
+        "cursor": "$capture.languageCursor"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/kind",
+          "eq": "memberType"
+        },
+        {
+          "pointer": "/data/items/0/qname/raw",
+          "eq": "p:unknownType"
+        },
+        {
+          "pointer": "/data/items/0/qname/namespace",
+          "eq": "http://www.dlese.org/Metadata/opml"
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.envelope"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "fields": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.fields"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/title",
+          "eq": "Payload"
+        }
+      ],
+      "captures": {
+        "payload": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.payload"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 3
+        }
+      ],
+      "captures": {
+        "nested": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.nested"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/title",
+          "eq": "Is.Valid"
+        }
+      ],
+      "captures": {
+        "flag": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.flag"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/props/definition",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "flagDef": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.flagDef"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/base/raw",
+          "eq": "xs:boolean"
+        },
+        {
+          "pointer": "/data/items/1/kind",
+          "eq": "pattern"
+        },
+        {
+          "pointer": "/data/items/1/value",
+          "eq": "0|1"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.globals"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/title",
+          "eq": "Global.Code"
+        }
+      ],
+      "captures": {
+        "code": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.code"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 5
+        },
+        {
+          "pointer": "/data/props/definition",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "codeDef": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.codeDef",
+        "limit": 3
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Definition"
+        },
+        {
+          "pointer": "/data/items/0/kind",
+          "eq": "typeDef"
+        },
+        {
+          "pointer": "/data/items/1/kind",
+          "eq": "length"
+        },
+        {
+          "pointer": "/data/items/1/value",
+          "eq": "0"
+        },
+        {
+          "pointer": "/data/items/2/value",
+          "eq": "a"
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "limit"
+        }
+      ],
+      "captures": {
+        "codeCursor": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.codeDef",
+        "limit": 3,
+        "cursor": "$capture.codeCursor"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/value",
+          "eq": "b"
+        },
+        {
+          "pointer": "/data/items/1",
+          "eq": {
+            "kind": "pattern",
+            "sourceOrder": 5,
+            "parentOrder": 1,
+            "value": "[ab]"
+          }
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.file1"
+        },
+        {
+          "path": "src/XDTOPackages/Contracts/Ext/Package.bin",
+          "kind": "sha256",
+          "eq": "$capture.file5"
+        },
+        {
+          "path": "src/XDTOPackages/Contracts.xml",
+          "kind": "sha256",
+          "eq": "$capture.file6"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.file7"
+        }
+      ]
+    }
+  ]
+}

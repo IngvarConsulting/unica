@@ -59,9 +59,54 @@ pub struct XdtoBoundsInfo {
     pub upper_explicit: bool,
     pub unbounded: bool,
 }
+/// Exact, ordered facts of a value type. The compact writer facets can
+/// normalize numbers and do not determine what is visible here.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XdtoDefinitionRow {
+    pub source_order: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_order: Option<usize>,
+    #[serde(flatten)]
+    pub fact: XdtoDefinitionFact,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum XdtoDefinitionFact {
+    ValueType(XdtoDeclaration),
+    TypeDef(XdtoDeclaration),
+    MemberType { qname: XdtoQNameInfo },
+    Enumeration { value: String },
+    Pattern { value: String },
+    MinLength { value: String },
+    MaxLength { value: String },
+    Length { value: String },
+    MinInclusive { value: String },
+    MaxInclusive { value: String },
+    Unsupported,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XdtoDeclaration {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variety: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<XdtoQNameInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_type: Option<XdtoQNameInfo>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct XdtoAnonymousTypeInfo {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub definition: Vec<XdtoDefinitionRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<XdtoQNameInfo>,
     #[serde(skip_serializing_if = "crate::facets::ValueFacets::is_empty")]
@@ -97,6 +142,8 @@ pub struct XdtoQNameInfo {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct XdtoTypeInfo {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub definition: Vec<XdtoDefinitionRow>,
     #[serde(skip_serializing_if = "crate::facets::ValueFacets::is_empty")]
     pub facets: crate::facets::ValueFacets,
     pub kind: XdtoTypeKind,
