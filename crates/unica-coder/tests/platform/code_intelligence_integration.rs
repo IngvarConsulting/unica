@@ -2061,6 +2061,113 @@ mod medium_tests {
         assert_eq!(graph.state, CallGraphState::Unavailable);
         assert_eq!(graph.total, None);
     }
+
+    /// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+    #[test]
+    fn call_graph_unknown_node_keeps_only_the_requested_snapshot() {
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/bsl_analyzer/graph-0.4.8.json"
+        ))
+        .unwrap();
+        let missing = &fixtures["not_found"];
+        let request = CodeIntelligenceReadRequest::CallGraph {
+            id: missing["result"]["id"].as_str().unwrap().to_owned(),
+            direction: CallGraphDirection::Callees,
+            limit: 50,
+        };
+        let cancellation = CancellationToken::new();
+        let read = |client: &(dyn BslToolClient + Send + Sync)| {
+            BslAnalyzerProvider::new(
+                client,
+                crate::infrastructure::analysis_composition::source_bindings(),
+            )
+            .read(
+                &request,
+                &context(),
+                ProviderDeadline::new(Instant::now() + Duration::from_secs(15)),
+                &cancellation,
+            )
+            .unwrap()
+        };
+        let answer = |body: &Value| {
+            read(&FakeBslClient {
+                calls: Mutex::default(),
+                output: McpToolOutput {
+                    result_text: body.to_string(),
+                    stderr: String::new(),
+                },
+            })
+        };
+
+        for stale in [Some(false), Some(true), None] {
+            let mut body = missing.clone();
+            if let Some(value) = stale {
+                body["stale"] = json!(value);
+            } else {
+                body.as_object_mut().unwrap().remove("stale");
+            }
+
+            let outcome = answer(&body);
+            assert!(!outcome.ok);
+            let Some(CodeIntelligenceReadData::CallGraph(graph)) = outcome.data else {
+                panic!("the named refusal lost its graph snapshot: {outcome:?}");
+            };
+            assert_eq!(graph.state, CallGraphState::Unavailable);
+            assert_eq!(graph.revision, Some(1));
+            assert_eq!(graph.stale, stale);
+            assert!(graph.total.is_none() && graph.edges.is_empty() && !graph.complete);
+            assert_eq!(
+                outcome.errors,
+                ["node not found in the call graph snapshot"]
+            );
+        }
+
+        for (pointer, value) in [
+            ("/result/id", json!("method/common/Other/Node")),
+            ("/result/id", Value::Null),
+            ("/revision", json!("1")),
+            ("/result/error", json!("invalid_id")),
+        ] {
+            let mut malformed = missing.clone();
+            *malformed.pointer_mut(pointer).unwrap() = value;
+            let refused = answer(&malformed);
+            assert!(!refused.ok && refused.data.is_none(), "{refused:?}");
+        }
+
+        let mut loading = missing.clone();
+        loading["status"] = json!("loading");
+        let Some(CodeIntelligenceReadData::CallGraph(waiting)) = answer(&loading).data else {
+            panic!("loading must remain an indexing response");
+        };
+        assert_eq!(waiting.state, CallGraphState::Indexing);
+        assert!(waiting.revision.is_none() && waiting.stale.is_none());
+
+        for error in [
+            "node not found in the call graph snapshot",
+            "not_found: file:Private.bsl",
+            "Private.bsl",
+            "not_found: /private/engine method/common/Other/Node",
+            "graph request timed out",
+        ] {
+            let failure = read(&FailingBslClient {
+                error: error.into(),
+            });
+            let Some(CodeIntelligenceReadData::CallGraph(graph)) = failure.data else {
+                panic!("transport failure must name the unavailable state");
+            };
+            assert_eq!(graph.state, CallGraphState::Unavailable);
+            assert!(graph.revision.is_none() && graph.stale.is_none());
+            assert_eq!(
+                failure.errors,
+                ["bsl-analyzer could not reach the call graph"]
+            );
+        }
+
+        cancellation.cancel();
+        let cancelled = answer(missing);
+        assert!(cancelled.errors[0].starts_with(CANCELLED_PREFIX));
+    }
+
     #[test]
     fn bsl_analyzer_provider_uses_persistent_search_tool_with_resolved_context() {
         let client = FakeBslClient {

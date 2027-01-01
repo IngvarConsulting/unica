@@ -8,6 +8,7 @@ include!(concat!(
 use super::super::runner::VERSION as RUNNER_VERSION;
 use super::*;
 use crate::infrastructure::analysis_composition::provider_host::ProviderHostKey;
+use serde_json::Value;
 use unica_artifact_delivery::shared::{ArtifactReady, DeliveryFormIdentity, DeliveryWorkKey};
 use unica_daemon_protocol::client_v5::V5DaemonProcessOwner;
 use unica_daemon_protocol::identity::DaemonStateDirectory;
@@ -12908,16 +12909,9 @@ fn checked_text_leaks(result: &unica_execution_contract::invocation::DomainResul
     text.contains("private-token") || text.contains("/private/engine")
 }
 
-/// Граф вызовов читается только адресом ветви. Обычное чтение метода
-/// называет ветви `Caller` и `Callee` без счёта и анализатор не спрашивает;
-/// секции `callGraph` нет; чтение ветви спрашивает граф в обоих направлениях.
-/// rule: INV.ANALYSIS.CALL-GRAPH-ON-DEMAND
-/// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
-#[test]
-fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+fn graph_view(root: &std::path::Path) -> (Arc<AtomicUsize>, impl Fn(Value) -> DomainResult + '_) {
     use unica_code_intelligence::model::CallEdgeProvenance;
-    use unica_code_intelligence::model::CallGraphDirection;
+    use unica_code_intelligence::model::CallGraphDirection::{Callees, Callers};
     use unica_code_intelligence::model::CallGraphEdge;
     use unica_code_intelligence::model::CallGraphResult;
     use unica_code_intelligence::model::CallGraphState;
@@ -12932,7 +12926,7 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
     use unica_code_intelligence::model::ProviderSearchSection;
     use unica_code_intelligence::model::SearchRequest;
 
-    struct CountingCallGraph(AtomicUsize);
+    struct CountingCallGraph(Arc<AtomicUsize>);
     impl CodeIntelligenceProvider for CountingCallGraph {
         fn identity(&self) -> ProviderIdentity {
             ProviderIdentity::new(ProviderRole::Symbol, "counting-call-graph")
@@ -12960,41 +12954,70 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
             let CodeIntelligenceReadRequest::CallGraph { id, direction, .. } = request else {
                 return Err("only the call graph is read".to_string());
             };
-            assert_eq!(id, "method/common/Handlers/Run");
-            let edges = match direction {
-                CallGraphDirection::Callers => vec![CallGraphEdge {
-                    id: "method/common/Handlers/Run".to_string(),
-                    provenance: CallEdgeProvenance::Resolved,
-                }],
-                CallGraphDirection::Callees => Vec::new(),
-            };
-            Ok(ProviderReadOutcome {
+            let name = id.strip_prefix("method/common/Handlers/").unwrap();
+            let mut outcome = ProviderReadOutcome {
                 provider: self.identity(),
-                ok: true,
+                ok: false,
                 summary: "call graph".to_string(),
                 warnings: Vec::new(),
                 errors: Vec::new(),
                 artifacts: Vec::new(),
                 stdout: None,
                 stderr: None,
-                data: Some(CodeIntelligenceReadData::CallGraph(CallGraphResult {
-                    state: CallGraphState::Ready,
-                    total: Some(edges.len() as u64),
-                    edges,
-                    revision: Some(7),
-                    stale: Some(false),
-                    complete: true,
-                })),
-            })
+                data: None,
+            };
+            let mut graph = CallGraphResult {
+                state: CallGraphState::Unavailable,
+                total: None,
+                edges: Vec::new(),
+                revision: None,
+                stale: None,
+                complete: false,
+            };
+
+            match (name, direction) {
+                ("Run", _) | ("Ready", Callers) => {
+                    if *direction == Callers {
+                        graph.edges.push(CallGraphEdge {
+                            id: id.clone(),
+                            provenance: CallEdgeProvenance::Resolved,
+                        });
+                    }
+                    graph.state = CallGraphState::Ready;
+                    graph.total = Some(graph.edges.len() as u64);
+                    graph.revision = Some(7);
+                    graph.stale = Some(false);
+                    graph.complete = true;
+                    outcome.ok = true;
+                }
+                ("Waiting", Callers) => {
+                    graph.state = CallGraphState::Indexing;
+                    outcome.ok = true;
+                }
+                ("Failed", Callers) => return Err("graph request interrupted".into()),
+                ("Empty", Callers) => return Ok(outcome),
+                ("Added", Callees) => outcome.errors.push("graph request timed out".into()),
+                ("Added", Callers) | ("Ready" | "Waiting" | "Failed" | "Empty", Callees) => {
+                    graph.revision = Some(8);
+                    graph.stale = Some(true);
+                    outcome
+                        .errors
+                        .push("node not found in the call graph snapshot".into());
+                }
+                _ => panic!("unexpected graph request: {request:?}"),
+            }
+
+            outcome.data = Some(CodeIntelligenceReadData::CallGraph(graph));
+            Ok(outcome)
         }
     }
 
-    let workspace =
-        scheduled_handler_workspace("CONFIGURATION", "Procedure Run() Export\nEndProcedure\n");
     let runtime = bootstrap_runtime();
     let service = crate::infrastructure::daemon::v13_service::CanonicalV13ReadService::default();
     let cancellation = CancellationToken::new();
-    let provider = Arc::new(CountingCallGraph(AtomicUsize::new(0)));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(CountingCallGraph(calls.clone()));
+
     // Сбрасывает подмену на любом выходе из теста, в том числе при панике.
     struct ResetOverride;
     impl Drop for ResetOverride {
@@ -13003,16 +13026,15 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
                 .with(|slot| *slot.borrow_mut() = None);
         }
     }
-    let _reset_override = ResetOverride;
-    crate::infrastructure::application_ports::CODE_INTELLIGENCE_PROVIDER_OVERRIDE
-        .with(|slot| *slot.borrow_mut() = Some(vec![provider.clone()]));
-    let view = |arguments: serde_json::Value| {
+    let view = move |arguments: Value| {
+        let _reset_override = ResetOverride;
+        crate::infrastructure::application_ports::CODE_INTELLIGENCE_PROVIDER_OVERRIDE
+            .with(|slot| *slot.borrow_mut() = Some(vec![provider.clone()]));
+
         let request = InvocationRequest::new(
             ToolIdentity::View,
             arguments,
-            std::fs::canonicalize(workspace.path())
-                .unwrap()
-                .to_string_lossy(),
+            std::fs::canonicalize(root).unwrap().to_string_lossy(),
             7_000,
         )
         .unwrap();
@@ -13034,6 +13056,19 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
             .unwrap()
             .unwrap()
     };
+    (calls, view)
+}
+
+/// Граф вызовов читается только адресом ветви. Обычное чтение метода
+/// называет ветви `Caller` и `Callee` без счёта и анализатор не спрашивает;
+/// секции `callGraph` нет; чтение ветви спрашивает граф в обоих направлениях.
+/// rule: INV.ANALYSIS.CALL-GRAPH-ON-DEMAND
+/// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+#[test]
+fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
+    let workspace =
+        scheduled_handler_workspace("CONFIGURATION", "Procedure Run() Export\nEndProcedure\n");
+    let (calls, view) = graph_view(workspace.path());
     let method = "main:CommonModule.Handlers.Method.Run";
 
     let plain = view(serde_json::json!({"at": method}));
@@ -13054,7 +13089,7 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
         );
     }
     assert_eq!(
-        provider.0.load(Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         0,
         "a plain method view asked the analyzer"
     );
@@ -13077,11 +13112,86 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
         "a ready empty branch proves the absence of calls"
     );
     assert_eq!(
-        provider.0.load(Ordering::SeqCst),
+        calls.load(Ordering::SeqCst),
         4,
         "each branch read asks both directions"
     );
 }
+
+/// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+#[test]
+fn call_graph_unknown_node_keeps_snapshot_reason() {
+    let workspace =
+        scheduled_handler_workspace("CONFIGURATION", "Procedure Run() Export\nEndProcedure\n");
+    let (calls, view) = graph_view(workspace.path());
+    let method = "main:CommonModule.Handlers.Method";
+    let initial = view(serde_json::json!({"at": format!("{method}.Run.Caller")}));
+    assert_eq!(initial.data.unwrap()["props"]["graphRevision"], 7);
+
+    let absent = view(serde_json::json!({"at": format!("{method}.Added.Caller")}));
+    assert!(!absent.ok);
+    assert_eq!(absent.at.unwrap(), format!("{method}.Added"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    let body = ["Run", "Added", "Ready", "Waiting", "Failed", "Empty"]
+        .map(|name| format!("Procedure {name}() Export\nEndProcedure\n"))
+        .join("\n");
+    std::fs::write(
+        workspace
+            .path()
+            .join("src/CommonModules/Handlers/Ext/Module.bsl"),
+        body,
+    )
+    .unwrap();
+
+    for (name, opposite) in [
+        ("Added", "graph request timed out"),
+        ("Ready", "ready"),
+        ("Waiting", "indexing"),
+        ("Failed", "graph request interrupted"),
+        ("Empty", "counting-call-graph answered without a call graph"),
+    ] {
+        let at = format!("{method}.{name}");
+        let owner = view(serde_json::json!({"at": at}));
+        let data = owner.data.unwrap();
+        let branches = data["branches"].as_array().unwrap();
+        let branch = |kind: &str| {
+            let declared = branches
+                .iter()
+                .find(|b| b["at"] == format!("{at}.{kind}"))
+                .unwrap();
+            view(serde_json::json!({"at": declared["at"]}))
+        };
+
+        let (missing, other) = if name == "Added" {
+            (branch("Caller"), branch("Callee"))
+        } else {
+            (branch("Callee"), branch("Caller"))
+        };
+        assert!(missing.ok && missing.page.is_none() && missing.cursor.is_none());
+        let data = missing.data.unwrap();
+        assert_eq!(
+            data["props"],
+            serde_json::json!({"callGraph": "unavailable", "graphRevision": 8, "stale": true})
+        );
+        assert!(data.get("total").is_none() && data.get("items").is_none());
+        assert_eq!(
+            missing.warnings,
+            [serde_json::json!({"callGraph": "node not found in the call graph snapshot"})]
+        );
+
+        assert!(other.ok);
+        let props = &other.data.unwrap()["props"];
+        if matches!(opposite, "ready" | "indexing") {
+            assert_eq!(props["callGraph"], opposite);
+            assert!(other.warnings.is_empty(), "{:?}", other.warnings);
+        } else {
+            assert_eq!(props, &serde_json::json!({"callGraph": "unavailable"}));
+            assert_eq!(other.warnings, [serde_json::json!({"callGraph": opposite})]);
+        }
+    }
+}
+
 /// rule: INV.APP.DEFERRED-READ
 #[test]
 fn saved_call_graph_pages_survive_deleted_owner_without_analyzer_reads() {
