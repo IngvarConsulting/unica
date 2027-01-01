@@ -42,6 +42,9 @@ pub trait MetadataTemplateRead {
 pub struct MetadataTemplateOperationOverrides {
     pub source: bool,
     pub handler: bool,
+    pub creation_method: Option<String>,
+    /// Canonical apply fills the binding in the same proposal before publication.
+    pub explicit_subscription_binding: bool,
     /// The `LanguageCode` of every language of the staged image. A batch
     /// passes it so a new language skips the codes an earlier operation
     /// took; without it the template reads the languages on disk.
@@ -109,6 +112,7 @@ pub struct MinimalTemplateContext<G = ()> {
     pub method_name: Option<String>,
     pub event_source: Option<String>,
     pub event_handler: Option<String>,
+    pub event: Option<&'static str>,
     pub dependencies: Vec<MetadataTemplateFile<G>>,
     /// `LanguageCode` of the source set's default language.
     pub language: String,
@@ -128,6 +132,7 @@ impl<G> MinimalTemplateContext<G> {
             method_name: None,
             event_source: None,
             event_handler: None,
+            event: Some("BeforeWrite"),
             dependencies: Vec::new(),
             new_language_code: None,
         }
@@ -207,6 +212,9 @@ impl<G> MinimalTemplateContext<G> {
                     kind,
                 )?);
             }
+            MetadataKind::ScheduledJob if overrides.creation_method.is_some() => {
+                context.method_name = overrides.creation_method;
+            }
             MetadataKind::ScheduledJob => {
                 let (module, method, module_guard) = required_common_module_method(
                     source,
@@ -223,6 +231,9 @@ impl<G> MinimalTemplateContext<G> {
                     None,
                 )?);
                 context.dependencies.push(module_guard);
+            }
+            MetadataKind::EventSubscription if overrides.explicit_subscription_binding => {
+                context.event = None;
             }
             MetadataKind::EventSubscription => {
                 if !overrides.handler {
@@ -719,6 +730,7 @@ pub struct MetaTemplateDefinition {
     method_name: Option<String>,
     sources: Vec<String>,
     handler: Option<String>,
+    event: Option<&'static str>,
     language: String,
 }
 
@@ -787,6 +799,7 @@ fn minimal_metadata_xml_with_inputs<G>(
         method_name: context.method_name.clone(),
         sources: context.event_source.clone().into_iter().collect(),
         handler: context.event_handler.clone(),
+        event: context.event,
         language: context.language.clone(),
     };
     if kind == CreatableKind::Typed(MetadataKind::Catalog) {
@@ -998,6 +1011,7 @@ pub fn minimal_metadata_xml_for_tests(
             method_name: None,
             event_source: None,
             event_handler: None,
+            event: Some("BeforeWrite"),
             dependencies: Vec::new(),
             language: "ru".to_string(),
             new_language_code: None,
@@ -2354,10 +2368,7 @@ pub fn emit_meta_event_subscription_properties(
         );
         lines.push(format!("{indent}</Source>"));
     }
-    lines.push(format!(
-        "{indent}<Event>{}</Event>",
-        unica_xml_format::text::escape_xml("BeforeWrite")
-    ));
+    emit_meta_optional_text(lines, indent, "Event", defn.event);
     let handler = canonical_common_module_method(defn.handler.as_deref().unwrap_or_default());
     lines.push(format!(
         "{indent}<Handler>{}</Handler>",
@@ -3372,6 +3383,7 @@ mod typed_template_tests {
             method_name: Some("CommonModule.MetaAddHandlers.Run".to_string()),
             event_source: Some("CatalogRef.MetaAddSource".to_string()),
             event_handler: Some("CommonModule.MetaAddHandlers.Handle".to_string()),
+            event: Some("BeforeWrite"),
             dependencies: Vec::new(),
             language: "ru".to_string(),
             new_language_code: Some("ru1".to_string()),

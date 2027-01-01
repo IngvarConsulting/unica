@@ -874,11 +874,24 @@ fn repeated_root_creation_names_the_occupied_object_for_every_native_kind_in_sco
                 "object.create"
             }
         };
+        if kind == "ScheduledJob" {
+            values["method"] = json!("main:CommonModule.EventHandlers.Method.RunJob");
+        }
+        let mut ops = vec![json!({"op":operation,"args":{"values":values}})];
+        if kind == "EventSubscription" {
+            let at = format!("main:{kind}.{name}");
+            ops.push(json!({"op":"props.set","args":{"at":at,"values":{
+                "Event":"BeforeWrite","Handler":"main:CommonModule.EventHandlers.Method.OnBeforeWrite"
+            }}}));
+            ops.push(json!({"op":"relation.add","args":{"at":at,"values":{
+                "relation":"source","targets":[{"kind":"object","metadataPath":"Catalog.Валюты"}]
+            }}}));
+        }
         let refused = call(
             &runtime,
             &fixture,
             ToolIdentity::Apply,
-            json!({"at":"main:Configuration","ops":[{"op":operation,"args":{"values":values}}]}),
+            json!({"at":"main:Configuration","ops":ops}),
         );
         assert!(!refused.ok, "{kind}: {refused:?}");
         assert_eq!(
