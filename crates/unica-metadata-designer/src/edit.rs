@@ -2179,7 +2179,12 @@ where
         collection,
         MetaCollection::Dimensions | MetaCollection::Resources
     ) {
-        inherit_register_field_settings(xml_text, tag, &mut lines);
+        inherit_unspecified_register_settings(
+            xml_text,
+            tag,
+            &mut lines,
+            element.indexing.is_some(),
+        );
     }
     append_format_child_properties(xml_text, tag, &mut lines);
     let lines = lines;
@@ -2244,7 +2249,19 @@ pub fn ensure_typed_name_free(
 /// where the siblings do agree and the new field silently did not join them.
 const INHERITED_REGISTER_FIELD_SETTINGS: &[&str] = &["Indexing", "FullTextSearch", "DataHistory"];
 pub fn inherit_register_field_settings(xml: &str, tag: &str, rendered: &mut [String]) {
+    inherit_unspecified_register_settings(xml, tag, rendered, false);
+}
+
+fn inherit_unspecified_register_settings(
+    xml: &str,
+    tag: &str,
+    rendered: &mut [String],
+    explicit_indexing: bool,
+) {
     for property in INHERITED_REGISTER_FIELD_SETTINGS {
+        if explicit_indexing && *property == "Indexing" {
+            continue;
+        }
         let Some(agreed) = agreed_sibling_setting(xml, tag, property) else {
             continue;
         };
