@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -63,6 +64,21 @@ class ScopeTests(unittest.TestCase):
         others = ["crates/unica-coder/src/lib.rs", "scripts/dev/x.py", "tests/ci/test_x.py", ".config/other.toml",
                   "docs/scripts/ci/x.md"]
         self.assertEqual(probe.touched(probed + others), sorted(probed))
+
+    def test_a_ci_path_outside_ascii_is_probed(self) -> None:
+        path = "scripts/ci/fixtures/Проверка.json"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git = lambda *arguments: subprocess.run(["git", *arguments], cwd=root, check=True, capture_output=True)
+            git("init", "-q")
+            git("config", "core.quotePath", "true")
+            identity = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+            git(*identity, "commit", "-q", "--allow-empty", "-m", "base")
+            (root / path).parent.mkdir(parents=True)
+            (root / path).write_text("{}", encoding="utf-8")
+            git("add", ".")
+            git(*identity, "commit", "-q", "-m", "head")
+            self.assertEqual(probe.touched(probe.changed_paths("HEAD~1", "HEAD", root)), [path])
 
     def test_a_queue_entry_without_ci_changes_builds_nothing(self) -> None:
         with mock.patch.object(probe, "changed_paths", return_value=["crates/a/src/lib.rs"]), \
