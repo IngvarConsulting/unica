@@ -10661,8 +10661,7 @@ fn scheduled_job_create_plan(method: &str) -> serde_json::Value {
     serde_json::json!({
         "at": "main:Configuration",
         "ops": [{"op": "object.create", "args": {"values": {
-            "kind": "ScheduledJob", "name": "Nightly",
-            "method": format!("main:CommonModule.Handlers.Method.{method}")
+            "kind": "ScheduledJob", "name": "Nightly", "method": format!("main:CommonModule.Handlers.Method.{method}")
         }}}]
     })
 }
