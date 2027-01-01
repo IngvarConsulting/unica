@@ -998,7 +998,6 @@ const APPLY_DATA_FIELDS: &[&str] = &[
     "planHash",
     "effects",
     "cache",
-    "borrowing",
     "executionToken",
 ];
 
@@ -2986,6 +2985,7 @@ mod medium_plan_detail_key_tests {
 
     #[test]
     fn registered_plan_detail_sections_are_unique_and_leave_answer_fields_alone() {
+        assert!(PLAN_DETAIL_KEYS.contains(&PlanDetailKey::new("borrowing")));
         assert_eq!(
             plan_detail_key_errors(PLAN_DETAIL_KEYS),
             Vec::<String>::new()

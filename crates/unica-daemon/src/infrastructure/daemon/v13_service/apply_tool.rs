@@ -592,7 +592,6 @@ impl CanonicalV13ReadService {
                 return apply_plan_error_result(&error);
             }
         }
-        let borrowing = effects.borrowing().to_vec();
         let plan_details = effects
             .details()
             .map(|(key, rows)| (key, rows.to_vec()))
@@ -689,10 +688,6 @@ impl CanonicalV13ReadService {
         if !operations.is_empty() {
             result.data.as_mut().expect("apply data exists")["operations"] =
                 serde_json::Value::Array(operations);
-        }
-        if !borrowing.is_empty() {
-            result.data.as_mut().expect("apply data exists")["borrowing"] =
-                serde_json::json!(borrowing);
         }
         if let Some(details) = extension_import {
             result.data.as_mut().expect("apply data exists")["extensionImport"] = json!(details);

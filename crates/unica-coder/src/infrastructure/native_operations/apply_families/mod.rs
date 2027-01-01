@@ -29,6 +29,7 @@ use unica_workspace::apply::ApplyStagedState;
 pub const PLAN_DETAIL_KEYS: &[unica_source_contract::proposal::PlanDetailKey] = &[
     unica_xdto::results::XDTO_OBJECTS,
     unica_metadata::EXCHANGE_CONTENT,
+    unica_metadata::BORROWING,
 ];
 
 /// The writable platform XML profile is single (`DEC.2026-08-21.SINGLE-WRITABLE-PLATFORM-XML-PROFILE`):
@@ -2760,7 +2761,9 @@ fn plan_apply(
     effects
         .set_details(unica_metadata::EXCHANGE_CONTENT, &exchange_content)
         .map_err(detail_error)?;
-    effects.set_borrowing(borrowing);
+    effects
+        .set_details(unica_metadata::BORROWING, &borrowing)
+        .map_err(detail_error)?;
     Ok((staged, effects))
 }
 
