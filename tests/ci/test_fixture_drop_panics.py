@@ -32,13 +32,21 @@ PANICS = re.compile(r"\.unwrap\(\)|\.expect\(|\bassert(?:_eq|_ne)?!|\bpanic!|\bu
 TEST_PATH = re.compile(r"(?:^|/)tests?/|_tests?\.rs$|(?:^|/)tests\.rs$|test_support")
 
 
+COMMENT_OR_STRING = re.compile(r'//|/\*|"')
+
+
 def strip_comments(text: str) -> str:
     """Comments and string contents vanish; offsets stay put."""
     out = []
     index = 0
     length = len(text)
     while index < length:
-        char = text[index]
+        # Всё до следующего комментария или строки переносится как есть.
+        start = COMMENT_OR_STRING.search(text, index)
+        out.append(text[index:start.start() if start else length])
+        if start is None:
+            break
+        index = start.start()
         if text.startswith("//", index):
             end = text.find("\n", index)
             end = length if end == -1 else end
@@ -49,15 +57,12 @@ def strip_comments(text: str) -> str:
             end = length if end == -1 else end + 2
             out.append(re.sub(r"[^\n]", " ", text[index:end]))
             index = end
-        elif char == '"':
+        else:
             end = index + 1
             while end < length and text[end] != '"':
                 end += 2 if text[end] == "\\" else 1
             out.append('"' + re.sub(r"[^\n]", " ", text[index + 1:end]) + '"')
             index = end + 1
-        else:
-            out.append(char)
-            index += 1
     return "".join(out)
 
 
@@ -137,6 +142,20 @@ def panicking_drops(relative: str, source: str, in_test_file: bool = False) -> l
 
 
 class FixtureDropPanicTests(unittest.TestCase):
+    def test_comments_and_strings_vanish_and_offsets_stay(self) -> None:
+        for source, expected in (
+            ('a / b // c "d"\ne', "a / b         \ne"),
+            ('x /* "y"\n // */ z', "x       \n       z"),
+            (r'f("a\"b // c", g)', 'f("         ", g)'),
+            ('"/* no */" // yes', '"        "       '),
+            ("tail /", "tail /"),
+            ("open /* never", "open         "),
+            ("", ""),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(strip_comments(source), expected)
+                self.assertEqual(len(strip_comments(source)), len(source))
+
     def test_the_detector_finds_a_panicking_guard_and_accepts_the_reporting_forms(self) -> None:
         source = """
         struct Plain;

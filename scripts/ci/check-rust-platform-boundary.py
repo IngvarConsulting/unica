@@ -20,6 +20,7 @@ OS_CFG_TERM = re.compile(
     r"\b(?:windows|unix|target_(?:os|arch|family|env|vendor))\b"
 )
 CFG_INVOCATION = re.compile(r"\bcfg(?:_attr)?!?\s*\(")
+OS_MODULE = re.compile(r"\bos\b")
 WINDOWS_SYS_PATH = re.compile(
     r"(?<![\w:])(?:::)?(?P<crate>windows_sys)\s*::"
 )
@@ -39,6 +40,8 @@ HOST_ENVIRONMENT_VARIABLES = (
     "ZCODE_PROJECT_DIR", "ZCODE_PLUGIN_ROOT", "ZCODE_PLUGIN_DATA",
 )
 HOST_MANIFEST_DIRECTORIES = (".codex-plugin", ".claude-plugin", ".zcode-plugin")
+# Every variable and directory above contains one of these names: a source
+# without any of them has no marker to look for.
 HOST_NAMES = ("codex", "claude", "zcode")
 # Host knowledge travels as names: environment variables, manifest directories
 # and the host names themselves. In Rust those names live almost only inside
@@ -431,6 +434,9 @@ def _host_diagnostics(path: PurePosixPath, source: str) -> list[str]:
     """Report host names outside the host facade, literals and comments included."""
     if _is_host_test(path) or _is_host_facade(path):
         return []
+    lowered = source.lower()
+    if not any(name in lowered for name in HOST_NAMES):
+        return []
 
     diagnostics: list[str] = []
     for match in HOST_MARKER.finditer(source):
@@ -580,6 +586,9 @@ def _direct_layer_references(masked: str) -> list[tuple[int, str, str]]:
 
 
 def _std_os_references(masked: str) -> list[int]:
+    # Every form below names the module as a whole word.
+    if OS_MODULE.search(masked) is None:
+        return []
     roots = ("std", *_std_root_aliases(masked))
     root_options = "|".join(_std_root_pattern(root) for root in roots)
     direct_reference = re.compile(rf"(?:{root_options})\s*::\s*os\b")
@@ -684,6 +693,8 @@ def _std_root_aliases(masked: str) -> tuple[str, ...]:
 
 
 def _windows_sys_references(masked: str) -> list[int]:
+    if "windows_sys" not in masked:
+        return []
     references = {
         match.start("crate") for match in WINDOWS_SYS_PATH.finditer(masked)
     }
