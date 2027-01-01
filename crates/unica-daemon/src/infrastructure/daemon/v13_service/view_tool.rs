@@ -481,6 +481,37 @@ impl CanonicalV13ReadService {
             source.source_kind(),
             authority.platform_profile(),
         );
+        if source.source_kind() == unica_source_contract::SourceSetKind::Configuration
+            && address
+                .segments()
+                .last()
+                .is_some_and(|segment| segment.kind() == NodeKind::TabularSection)
+        {
+            let root = source.retained_root();
+            let exact = root
+                .read_relative_regular_bounded(
+                    std::path::Path::new("Configuration.xml"),
+                    usize::MAX,
+                )
+                .ok()
+                .and_then(|bytes| unica_source_designer::owner::configuration_profile(&bytes))
+                .filter(|profile| {
+                    super::metadata_layout_path(&address.prefix(1), source.source_kind())
+                        .and_then(|path| {
+                            unica_workspace::source_profile::exact_platform_xml_descriptor_profile(
+                                &root,
+                                std::path::Path::new(&path),
+                            )
+                        })
+                        .as_ref()
+                        == Some(profile)
+                });
+            can_context = unica_source_contract::context::SourceSetTraits::from_profiles(
+                source.source_kind(),
+                exact,
+                can_context.classification_profile(),
+            );
+        }
         let mut external_root_availability = None;
         let mut template_add_available = None;
         let mut external_form_availability = None;

@@ -368,6 +368,7 @@ fn relation_can_is_contextual_and_a_relationless_owner_has_no_accepted_sample() 
                 let raw = unica_metadata::apply_operations::MetadataOperation::named(op)
                     .unwrap()
                     .contract_at(Some(unica_metadata::contracts::MetadataSite {
+                        tabular_section_properties: false,
                         owner: unica_metadata::MetadataKind::Report,
                         in_section: false,
                     }));

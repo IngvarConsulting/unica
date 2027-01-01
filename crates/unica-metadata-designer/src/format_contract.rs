@@ -124,7 +124,13 @@ pub fn validate_metadata_enum_contract(xml_text: &str, context: &str) -> Result<
             else {
                 continue;
             };
-            if !allowed.contains(&value.as_str()) {
+            let value = if object.has_tag_name("TabularSection") && *property_name == "FillChecking"
+            {
+                value.trim()
+            } else {
+                value.as_str()
+            };
+            if !allowed.contains(&value) {
                 return Err(format!(
                     "{context} property {}.{property_name} value '{value}' is not valid for the fixed {} contract; expected one of: {}",
                     object.tag_name().name(),

@@ -1284,7 +1284,7 @@ pub fn typed_operation_effect_value(
             scope,
             elements,
         } => {
-            let value = typed_collection_effect_value(
+            let value = collection_effect_with_fields(
                 xml,
                 object,
                 *collection,
@@ -1297,7 +1297,20 @@ pub fn typed_operation_effect_value(
                     }
                 }),
                 &target,
-                elements.iter().any(|element| element.tool_tip.is_some()),
+                CollectionEffectFields {
+                    use_names: &elements
+                        .iter()
+                        .filter(|element| element.tabular_section_use.is_some())
+                        .map(|element| {
+                            if after {
+                                element.new_name.as_deref().unwrap_or(&element.name)
+                            } else {
+                                &element.name
+                            }
+                        })
+                        .collect::<Vec<_>>(),
+                    include_tool_tip: elements.iter().any(|element| element.tool_tip.is_some()),
+                },
             )?;
             if elements
                 .iter()
@@ -1389,6 +1402,7 @@ pub fn typed_operation_effect_value(
     };
     Ok(Some(value))
 }
+
 pub fn typed_collection_effect_value<'a>(
     xml: &str,
     object: roxmltree::Node<'a, 'a>,
@@ -1397,6 +1411,34 @@ pub fn typed_collection_effect_value<'a>(
     names: impl Iterator<Item = &'a str>,
     target: &MetadataAddress,
     include_tool_tip: bool,
+) -> Result<Value, MetaDiagnostic> {
+    collection_effect_with_fields(
+        xml,
+        object,
+        collection,
+        scope,
+        names,
+        target,
+        CollectionEffectFields {
+            use_names: &[],
+            include_tool_tip,
+        },
+    )
+}
+
+struct CollectionEffectFields<'a> {
+    use_names: &'a [&'a str],
+    include_tool_tip: bool,
+}
+
+fn collection_effect_with_fields<'a>(
+    xml: &str,
+    object: roxmltree::Node<'a, 'a>,
+    collection: MetaCollection,
+    scope: Option<&unica_metadata::MetaScope>,
+    names: impl Iterator<Item = &'a str>,
+    target: &MetadataAddress,
+    fields: CollectionEffectFields<'_>,
 ) -> Result<Value, MetaDiagnostic> {
     let top = unica_xml_format::read::child_element(object, "ChildObjects");
     let parent = if let Some(scope) = scope {
@@ -1429,7 +1471,7 @@ pub fn typed_collection_effect_value<'a>(
     {
         return Err(diagnostic);
     }
-    let selected = elements
+    let mut selected = elements
         .into_iter()
         .filter(|element| {
             requested
@@ -1444,7 +1486,34 @@ pub fn typed_collection_effect_value<'a>(
             Some("elements"),
         ));
     }
-    let tool_tips = if include_tool_tip {
+    for element in &mut selected {
+        if fields
+            .use_names
+            .iter()
+            .any(|name| metadata_name_eq(name, &element.name))
+        {
+            let section =
+                meta_edit_find_tabular_section(object, &element.name).ok_or_else(|| {
+                    typed_diagnostic(
+                        MetaDiagnosticCode::TargetNotFound,
+                        "tabular section was not found",
+                        Some("Use"),
+                    )
+                })?;
+            let (_, value) = crate::dialect::tabular_section::value(
+                xml,
+                section,
+                "Use",
+                "Use",
+                TABULAR_SECTION_USES,
+            )?;
+            element.properties.push(MetaObservedProperty {
+                name: "Use".into(),
+                value: MetaObservedPropertyValue::Text { value },
+            });
+        }
+    }
+    let tool_tips = if fields.include_tool_tip {
         selected
             .iter()
             .map(|element| {
@@ -2688,9 +2757,9 @@ fn find_typed_member<'a, 'input>(
             )
         })
 }
-// The caller has parsed the whole document and proved a boolean text leaf.
+// The caller has parsed the whole document and validated a scalar text leaf.
 // Keep lexical whitespace (including character references) outside the value.
-fn boolean_text_range(
+fn scalar_text_range(
     xml: &str,
     range: std::ops::Range<usize>,
     decode_references: bool,
@@ -2724,11 +2793,11 @@ fn boolean_text_range(
 
 // roxmltree merges adjacent Text/CDATA nodes without extending their source
 // range. Scan the already validated leaf instead, retaining its markup.
-pub(crate) fn boolean_text_edits(
+pub(crate) fn scalar_text_edits<'a>(
     xml: &str,
     flag: roxmltree::Node<'_, '_>,
-    replacement: &'static str,
-) -> Option<Vec<(std::ops::Range<usize>, &'static str)>> {
+    replacement: &'a str,
+) -> Option<Vec<(std::ops::Range<usize>, &'a str)>> {
     let range = flag.range();
     let end = range.start + xml[range.clone()].rfind("</")?;
     let mut cursor = flag.first_child()?.range().start;
@@ -2756,7 +2825,7 @@ pub(crate) fn boolean_text_edits(
             }
             (start..cursor, true)
         };
-        if let Some(range) = boolean_text_range(xml, text, decode_references) {
+        if let Some(range) = scalar_text_range(xml, text, decode_references) {
             edits.push((range, if edits.is_empty() { replacement } else { "" }));
         }
     }
@@ -2811,7 +2880,7 @@ fn dimension_boolean_edit(
         Vec::new()
     } else {
         let replacement = if value { "true" } else { "false" };
-        boolean_text_edits(xml, *flag, replacement).ok_or_else(refused)?
+        scalar_text_edits(xml, *flag, replacement).ok_or_else(refused)?
     };
     Ok(replacements)
 }
@@ -2852,6 +2921,13 @@ pub fn update_typed_element(
                     .map(|(range, value)| (range, value.to_owned())),
             );
         }
+    }
+    if collection == MetaCollection::TabularSections
+        && (update.tabular_section_use.is_some() || update.required.is_some())
+    {
+        flag_edits.extend(crate::dialect::tabular_section::edits(
+            xml_text, element, update,
+        )?);
     }
     let properties = direct_member_field(element, "Properties")
         .map_err(|message| localized_update_error("name", message))?
@@ -3029,7 +3105,10 @@ pub fn update_typed_element(
             )
         })?;
     }
-    if let Some(required) = update.required {
+    if let Some(required) = update
+        .required
+        .filter(|_| collection != MetaCollection::TabularSections)
+    {
         let replacement = format!(
             "{indent}<FillChecking>{}</FillChecking>",
             if required { "ShowError" } else { "DontCheck" }
@@ -5176,6 +5255,10 @@ mod export_format_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/platform/edit_tabular_properties.rs"]
+mod tabular_properties_tests;
 
 #[cfg(test)]
 mod external_member_identity {

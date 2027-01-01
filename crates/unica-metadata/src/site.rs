@@ -46,6 +46,7 @@ pub fn external_member_site(
     };
     Some(crate::contracts::MetadataSite {
         owner: external_member_profile(root.kind())?,
+        tabular_section_properties: false,
         in_section,
     })
 }

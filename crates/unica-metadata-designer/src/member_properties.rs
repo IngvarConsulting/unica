@@ -57,6 +57,11 @@ pub fn observe(
                         // Information register dimension flags are also read
                         // as element fields; both readers share that reading.
                         let text = if context
+                            == unica_metadata::MetaMemberReadContext::TabularSection
+                            && spec.name == "Use"
+                        {
+                            text.trim()
+                        } else if context
                             == unica_metadata::MetaMemberReadContext::InformationRegisterDimension
                             && matches!(spec.value_kind(), MetaMemberValueKind::Boolean)
                         {

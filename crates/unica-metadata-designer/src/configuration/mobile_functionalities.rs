@@ -199,7 +199,7 @@ pub(crate) fn set_enabled(source: &str, wanted: &[String]) -> Result<String, Str
         match flags.get(name) {
             Some((current, node)) if *current != target => {
                 let replacement = if target { "true" } else { "false" };
-                let changed = crate::edit::boolean_text_edits(source, *node, replacement)
+                let changed = crate::edit::scalar_text_edits(source, *node, replacement)
                     .ok_or("cannot locate the mobile functionality's boolean text")?;
                 edits.extend(
                     changed
