@@ -878,8 +878,7 @@ fn canonical_preview_identifies_missing_handler_inputs_by_module_address() {
             let request = request("main:Configuration", create_ops(kind, "Denied"));
             let error =
                 plan_hidden_v13_apply(&request, &fixture.binding, &fixture.admission(&request))
-                    .err()
-                    .expect("incomplete handler must prevent the plan");
+                    .expect_err("incomplete handler must prevent the plan");
             let message = error.to_string();
             assert!(message.contains("main:CommonModule.Handlers"), "{message}");
             assert!(!message.contains("CommonModules"));
