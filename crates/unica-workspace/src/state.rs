@@ -462,6 +462,130 @@ pub(crate) fn is_retryable_cache_state_conflict(error: &str, paths: &[PathBuf]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compile_transaction::CommitFailureKind;
+    use crate::single_file_publisher::{
+        with_before_commit_hook, with_publication_lock_contention_signal,
+    };
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use unica_source_contract::events::DomainEventKind::{
+        ModuleChanged, MxlChanged, SubsystemChanged,
+    };
+
+    fn report(context: &WorkspaceContext, events: &[DomainEvent]) -> CacheReport {
+        WorkspaceStateRepository::new(context)
+            .report(context, events, false, CacheAccess::default())
+            .expect("cache report must succeed")
+    }
+
+    fn workspace_with_mxl_cache() -> (tempfile::TempDir, WorkspaceContext) {
+        let root = tempfile::tempdir().unwrap();
+        let context = WorkspaceContext {
+            cwd: root.path().to_owned(),
+            workspace_root: root.path().to_owned(),
+            cache_root: root.path().join(".build/unica"),
+            workspace_epoch: 1,
+        };
+
+        report(&context, &[DomainEvent::new(MxlChanged, "sheet")]);
+        let saved = report(&context, &[]);
+        assert_eq!(saved.stale, ["mxl_graph"]);
+        assert_eq!(saved.fresh, ["metadata_graph"]);
+        (root, context)
+    }
+
+    /// rule: INV.CACHE.EVENT-IMPACT-CLOSED
+    #[test]
+    fn report_replans_after_concurrent_cache_publication() {
+        const TIMEOUT: Duration = Duration::from_secs(2);
+        let (_root, context) = workspace_with_mxl_cache();
+        let state = context.cache_root.join("state.json");
+        let (start, ready) = mpsc::channel();
+        let (contended, waiting) = mpsc::channel();
+
+        let second = std::thread::scope(|scope| {
+            let context = &context;
+            let writer = scope.spawn(move || {
+                ready
+                    .recv_timeout(TIMEOUT)
+                    .expect("first publication must reach state.json");
+                with_publication_lock_contention_signal(contended, || {
+                    report(context, &[DomainEvent::new(SubsystemChanged, "sales")])
+                })
+            });
+
+            // Keep the original state readable until the second plan needs the same lock.
+            with_before_commit_hook(
+                move |target| {
+                    assert_eq!(target, state);
+                    start.send(()).unwrap();
+                    waiting
+                        .recv_timeout(TIMEOUT)
+                        .expect("second publication must contend");
+                },
+                || report(context, &[DomainEvent::new(ModuleChanged, "module")]),
+            );
+            writer.join().unwrap()
+        });
+
+        for result in [second, report(&context, &[])] {
+            assert_eq!(
+                result.stale,
+                [
+                    "bsl_diagnostics",
+                    "bsl_index",
+                    "command_interface_graph",
+                    "mxl_graph"
+                ]
+            );
+            assert_eq!(result.fresh, ["metadata_graph", "subsystem_graph"]);
+        }
+    }
+
+    /// rule: INV.CACHE.EVENT-IMPACT-CLOSED
+    #[test]
+    fn staged_cache_conflict_preserves_first_publication() {
+        let (_root, context) = workspace_with_mxl_cache();
+        let repository = WorkspaceStateRepository::new(&context);
+        let state = context.cache_root.join("state.json");
+        let subsystem = context.cache_root.join("caches/subsystem_graph.json");
+        let original = fs::read(&state).unwrap();
+        let stage = |event| {
+            let mut transaction = CompileTransaction::new();
+            repository
+                .stage_report_in_transaction(
+                    &mut transaction,
+                    &context,
+                    &[event],
+                    false,
+                    CacheAccess::default(),
+                )
+                .expect("both plans must stage against the original state");
+            transaction
+        };
+
+        let first = stage(DomainEvent::new(ModuleChanged, "module"));
+        let second = stage(DomainEvent::new(SubsystemChanged, "sales"));
+        assert_eq!(fs::read(&state).unwrap(), original);
+        assert!(!subsystem.try_exists().unwrap());
+
+        first.commit().expect("module update must commit");
+        let committed = fs::read(&state).unwrap();
+        let saved = report(&context, &[]);
+        assert_eq!(saved.stale, ["bsl_diagnostics", "bsl_index", "mxl_graph"]);
+        assert_eq!(saved.fresh, ["metadata_graph"]);
+
+        let conflict = second
+            .commit_with_classified_post_validation(|| Ok(()))
+            .expect_err("stale subsystem transaction must fail");
+        assert_eq!(conflict.kind(), CommitFailureKind::ConcurrentModification);
+        assert_eq!(fs::read(&state).unwrap(), committed);
+        assert!(!subsystem.try_exists().unwrap());
+
+        let reread = report(&context, &[]);
+        assert_eq!(reread.stale, saved.stale);
+        assert_eq!(reread.fresh, saved.fresh);
+    }
 
     #[test]
     fn cache_conflict_classifier_requires_an_exact_planned_cache_path() {
