@@ -10,6 +10,16 @@ use unica_source_designer::owner::{
 };
 use unica_work_control::cancellation::CancellationToken;
 
+// resource-limit: push.registrar-descriptor-bytes
+// class: step
+// unit: bytes
+// scope: request
+// value: 33554432
+// resource: Объём одного описания XML при проверке движений документа.
+// status: unproven
+// origin: #3804
+// problem: Перед загрузкой в память читается описание конфигурации, регистра или документа.
+// on-reach: при превышении проверка останавливает загрузку до вызова раннера
 const MAX_DESCRIPTOR_BYTES: u64 = 32 * 1024 * 1024;
 const READABLE: &str = "http://v8.1c.ru/8.3/xcf/readable";
 
