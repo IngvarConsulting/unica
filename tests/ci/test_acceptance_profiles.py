@@ -476,6 +476,20 @@ class DeliveryTaskTests(unittest.TestCase):
             self.assertEqual(result, refused)
             self.assertEqual(len(calls), 1)
 
+    def test_only_retryable_pending_coverage_repeats_a_partial_search(self):
+        omitted = [{"sourceSet": "ext", "reason": "dependencyPending", "retryable": True}]
+        partial = {"ok": True, "data": {"matches": [{
+            "role": "symbol", "provider": "bsl-analyzer", "status": "partial",
+            "sourceCoverage": {"complete": False, "omitted": omitted, "limited": []},
+            "termination": {"code": "dependencyPending", "retryable": True},
+        }]}}
+        terminal = {"ok": True, "data": {"matches": []}}
+        result, calls = self.execute([partial, terminal])
+        self.assertEqual(result, terminal)
+        self.assertEqual(len(calls), 2)
+        omitted.append({"sourceSet": "main", "reason": "providerFailed", "retryable": False})
+        self.assertEqual(self.execute([partial])[0], partial)
+
     def test_elapsed_deadline_prevents_another_provider_request(self):
         server = Mock()
         server.call.return_value = {"result": {"structuredContent": {

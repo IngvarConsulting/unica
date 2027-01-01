@@ -634,7 +634,12 @@ pub fn parse_bsl_analyzer_search(
         if let Some(raw_hits) = envelope.get("hits").and_then(Value::as_array) {
             let mut locations =
                 SearchLocationProjector::with_resolver(context, cancellation, bindings.resolver);
-            return parse_bsl_analyzer_search_envelope(&envelope, raw_hits, &mut locations);
+            return parse_bsl_analyzer_search_envelope(
+                &envelope,
+                raw_hits,
+                effective_limit,
+                &mut locations,
+            );
         }
         return failed_section(
             ProviderId::BslAnalyzer,
@@ -717,11 +722,25 @@ pub fn parse_bsl_analyzer_search(
             diagnostics.join("; "),
         );
     }
-    let provider_limit_reached = returned_headers >= effective_limit;
-    if discarded_result && (provider_limit_reached || output_budget_truncated) {
+    finish_search_hits(
+        hits,
+        diagnostics,
+        discarded_result,
+        returned_headers >= effective_limit || output_budget_truncated,
+    )
+}
+
+// Квоту расходуют все полученные записи, включая те, которые не удалось разобрать.
+fn finish_search_hits(
+    hits: Vec<ProviderSearchHit>,
+    mut diagnostics: Vec<String>,
+    discarded_result: bool,
+    limit_reached: bool,
+) -> ProviderSearchSection {
+    if discarded_result && limit_reached {
         diagnostics.push("bsl-analyzer result limit was also reached".to_string());
     }
-    let section = if discarded_result {
+    let mut section = if discarded_result {
         ProviderSearchSection::partial(
             ProviderId::BslAnalyzer.identity(),
             SearchRanking::Provider,
@@ -729,7 +748,7 @@ pub fn parse_bsl_analyzer_search(
             hits,
             diagnostics,
         )
-    } else if provider_limit_reached || output_budget_truncated {
+    } else if limit_reached {
         ProviderSearchSection::limit_reached(
             ProviderId::BslAnalyzer.identity(),
             SearchRanking::Provider,
@@ -746,17 +765,19 @@ pub fn parse_bsl_analyzer_search(
             diagnostics,
         )
     };
+    if let Ok(section) = &mut section {
+        section.additional_limit_reached = discarded_result && limit_reached;
+    }
     section.unwrap_or_else(|error| {
         ProviderSearchSection::failed(ProviderId::BslAnalyzer.identity(), error)
     })
 }
 
-/// Ответ анализатора, упёршийся в свой бюджет вывода: вместо текста приходит
-/// JSON с теми же попаданиями, а лишние отбрасываются (`shown` меньше `total`).
-/// Это достигнутый предел поставщика, а не сбой и не потерянное попадание.
+/// В JSON анализатор отдельно сообщает об усечении по бюджету вывода.
 fn parse_bsl_analyzer_search_envelope(
     envelope: &Value,
     raw_hits: &[Value],
+    effective_limit: usize,
     locations: &mut SearchLocationProjector<'_>,
 ) -> ProviderSearchSection {
     let mut diagnostics: Vec<String> = envelope
@@ -797,34 +818,12 @@ fn parse_bsl_analyzer_search_envelope(
         hit.rank = Some(index + 1);
     }
     let budget_exhausted = envelope.get("budget_exhausted").and_then(Value::as_bool) == Some(true);
-    let section = if discarded_result {
-        ProviderSearchSection::partial(
-            ProviderId::BslAnalyzer.identity(),
-            SearchRanking::Provider,
-            SearchOrdering::Provider,
-            hits,
-            diagnostics,
-        )
-    } else if budget_exhausted {
-        ProviderSearchSection::limit_reached(
-            ProviderId::BslAnalyzer.identity(),
-            SearchRanking::Provider,
-            SearchOrdering::Provider,
-            hits,
-            diagnostics,
-        )
-    } else {
-        ProviderSearchSection::complete(
-            ProviderId::BslAnalyzer.identity(),
-            SearchRanking::Provider,
-            SearchOrdering::Provider,
-            hits,
-            diagnostics,
-        )
-    };
-    section.unwrap_or_else(|error| {
-        ProviderSearchSection::failed(ProviderId::BslAnalyzer.identity(), error)
-    })
+    finish_search_hits(
+        hits,
+        diagnostics,
+        discarded_result,
+        raw_hits.len() >= effective_limit || budget_exhausted,
+    )
 }
 
 fn parse_bsl_analyzer_envelope_hit(

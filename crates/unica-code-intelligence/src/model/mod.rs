@@ -570,6 +570,10 @@ impl IndexMaintenanceEvidence {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderSearchSection {
+    /// A discarded hit can coincide with a provider cap. Preserve both
+    /// facts for aggregation without interpreting free-form diagnostics.
+    #[serde(skip)]
+    pub additional_limit_reached: bool,
     #[serde(flatten)]
     pub identity: ProviderIdentity,
     pub status: ProviderSectionStatus,
@@ -690,6 +694,7 @@ impl ProviderSearchSection {
             _ => {}
         }
         Ok(Self {
+            additional_limit_reached: false,
             identity,
             status,
             termination,

@@ -1755,6 +1755,8 @@ mod medium_tests {
         );
         assert_eq!(capped.status, ProviderSectionStatus::Partial);
         assert!(capped.diagnostics.iter().any(|item| item.contains("limit")));
+        assert!(capped.additional_limit_reached);
+        assert!(!section.additional_limit_reached);
     }
 
     /// rule: INV.APP.CODE-SEARCH-RESULT-EVIDENCE
@@ -2277,6 +2279,75 @@ mod medium_tests {
         assert_eq!(section.status, ProviderSectionStatus::Ok);
         assert!(section.search_complete);
         assert_eq!(section.matches.relation, SearchCountRelation::Exact);
+    }
+
+    fn analyzer_outputs(count: usize, broken: Option<usize>) -> [String; 2] {
+        let mut text = String::new();
+        let mut hits = Vec::new();
+        for rank in 1..=count {
+            if Some(rank) == broken {
+                text.push_str("#broken header\n");
+                hits.push(json!({}));
+            } else {
+                text.push_str(&format!(
+                    "#{rank} [L] Module.bsl:{rank} :: Post{rank} (procedure)\n"
+                ));
+                hits.push(
+                    json!({"path":"Module.bsl", "line_start":rank, "symbol":format!("Post{rank}")}),
+                );
+            }
+        }
+        [
+            text,
+            json!({"hits":hits, "budget_exhausted":false}).to_string(),
+        ]
+    }
+
+    /// rule: INV.APP.CODE-SEARCH-RESULT-EVIDENCE
+    #[test]
+    fn bsl_analyzer_cap_depends_on_raw_count_and_requested_limit_in_both_formats() {
+        for (count, requested, limited) in [(49, 200, false), (50, 200, true), (3, 3, true)] {
+            for output in analyzer_outputs(count, None) {
+                let section = super::parse_bsl_analyzer_search(
+                    &output,
+                    &context(),
+                    requested,
+                    &CancellationToken::new(),
+                );
+                assert_eq!(section.hits.len(), count);
+                assert_eq!(section.search_complete, !limited);
+                if limited {
+                    assert_eq!(section.status, ProviderSectionStatus::LimitReached);
+                    assert_eq!(section.matches.relation, SearchCountRelation::LowerBound);
+                } else {
+                    assert_eq!(section.status, ProviderSectionStatus::Ok);
+                    assert_eq!(section.matches.relation, SearchCountRelation::Exact);
+                }
+            }
+        }
+    }
+
+    /// rule: INV.APP.CODE-SEARCH-RESULT-EVIDENCE
+    #[test]
+    fn bsl_analyzer_cap_survives_a_malformed_hit_in_both_formats() {
+        for output in analyzer_outputs(50, Some(25)) {
+            let section = parse_bsl_analyzer_search(&output, &context());
+            assert_eq!(section.status, ProviderSectionStatus::Partial);
+            assert!(!section.search_complete);
+            assert_eq!(section.matches.relation, SearchCountRelation::LowerBound);
+            assert_eq!(
+                section.hits.iter().map(|h| h.line).collect::<Vec<_>>(),
+                (1..=50).filter(|n| *n != 25).collect::<Vec<_>>()
+            );
+            assert!(section.additional_limit_reached);
+            let wire = serde_json::to_value(&section).unwrap();
+            assert_eq!(wire["termination"]["code"], "providerFailed");
+            assert!(wire["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d.as_str().is_some_and(|text| text.contains("limit"))));
+        }
     }
 
     /// rule: INV.APP.CODE-SEARCH-RESULT-EVIDENCE
