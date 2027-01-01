@@ -384,6 +384,16 @@ impl HumanChoice {
         confirmation_marks(arguments).contains(&expected.as_str())
     }
 
+    /// An InputRequired replay must recover the question before the door can
+    /// check the answer. This is deliberately not a valid confirmation token.
+    /// Issuing the question replaces it with the mark for the actual target.
+    pub fn mark_target_retry(arguments: &mut serde_json::Map<String, Value>) {
+        arguments.insert(
+            HUMAN_CONFIRMATION_KEY.into(),
+            Value::String(format!("{TARGET_MARK}retry")),
+        );
+    }
+
     /// A reply must not fall back to a fresh call if the new destination
     /// would not itself prompt for confirmation.
     pub fn has_target_confirmation(arguments: &serde_json::Map<String, Value>) -> bool {
