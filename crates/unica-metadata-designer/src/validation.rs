@@ -3833,6 +3833,14 @@ pub fn meta_validate_check_cross_properties(
     let mut issues = 0usize;
     // HierarchyType is inactive while Hierarchical=false: platform 8.3.27
     // writes it for every catalog, and any value is valid in that state.
+    if md_type == "Catalog"
+        && crate::catalog_code_input::disabled_code_input_field(props_node, obj_name).is_some()
+    {
+        report
+            .error("10. Catalog: InputByString includes StandardAttribute.Code when CodeLength=0");
+        check_ok = false;
+        issues += 1;
+    }
     if md_type == "CommonModule" {
         let any_enabled = [
             "Server",
