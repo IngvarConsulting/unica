@@ -1842,6 +1842,18 @@ fn object_create_ops(kind: &str, name: &str) -> Vec<Value> {
         "AccountingRegister" => {
             ops.push(member("resource.add", "Amount", number_type(15, 2)));
         }
+        "ScheduledJob" => {
+            ops[0]["args"]["values"]["method"] =
+                json!("main:CommonModule.EventHandlers.Method.RunJob");
+        }
+        "EventSubscription" => {
+            ops.push(json!({"op":"props.set","args":{"at":at,"values":{
+                "Event":"BeforeWrite","Handler":"main:CommonModule.EventHandlers.Method.OnBeforeWrite"
+            }}}));
+            ops.push(json!({"op":"relation.add","args":{"at":at,"values":{
+                "relation":"source","targets":[{"kind":"object","metadataPath":"Catalog.CorpusCatalog"}]
+            }}}));
+        }
         "WebService" => ops.push(json!({
             "op": "props.set",
             "args": {"at": at, "values": {"Namespace": "urn:corpus"}}

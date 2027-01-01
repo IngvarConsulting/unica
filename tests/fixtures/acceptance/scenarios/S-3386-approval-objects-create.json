@@ -253,6 +253,10 @@
     },
     {
       "tool": "unica.check",
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
       "args": {
         "at": "main:EventSubscription.ПередЗаписьюЗаявки"
       },

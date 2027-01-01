@@ -676,6 +676,10 @@
     },
     {
       "tool": "unica.check",
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
       "args": {
         "at": "$capture.jobAt"
       },
@@ -731,6 +735,10 @@
     },
     {
       "tool": "unica.check",
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
       "args": {
         "at": "$capture.subscriptionAt"
       },
@@ -853,6 +861,10 @@
     },
     {
       "tool": "unica.check",
+      "status": "passed",
+      "validators": [
+        "meta"
+      ],
       "args": {
         "at": "main:EventSubscription.BindingSourceFirst"
       },
