@@ -5,9 +5,11 @@ from __future__ import annotations
 import importlib.util
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -414,6 +416,42 @@ class MemoryTempTests(unittest.TestCase):
             self.assertIsNotNone(temp)
             self.assertEqual(temp.parent, Path(root))
             self.assertEqual(list(temp.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "каталог в памяти только на Linux")
+    def test_the_next_run_removes_the_directory_of_a_killed_run_and_spares_a_live_one(self) -> None:
+        """Запись снята с очереди: раннер добивает прогон SIGKILL, и `finally` не исполняется."""
+        owner = ("import importlib.util, sys, time; from pathlib import Path; "
+                 f"spec = importlib.util.spec_from_file_location('queue_tests', {queue.__spec__.origin!r}); "
+                 "queue = importlib.util.module_from_spec(spec); sys.modules['queue_tests'] = queue; spec.loader.exec_module(queue); "
+                 "print(queue.memory_temp(Path(sys.argv[1]), 0)[0], flush=True); time.sleep(60)")
+        with tempfile.TemporaryDirectory() as root:
+            runs = [subprocess.Popen([sys.executable, "-c", owner, root], stdout=subprocess.PIPE, text=True) for _ in range(2)]
+            try:
+                killed, live = (Path(run.stdout.readline().strip()) for run in runs)
+                (killed / "state").write_bytes(b"x" * 1024)
+                runs[0].send_signal(signal.SIGKILL)
+                runs[0].wait(timeout=30)
+                foreign = Path(root) / "другое"
+                foreign.mkdir()
+                later = time.time() + queue.MEMORY_TEMP_GRACE_SECONDS + 1
+                # Только что созданный каталог не трогаем: его хозяин мог ещё не запереть его.
+                self.assertEqual(queue.sweep_memory_temp(Path(root)), [])
+                self.assertEqual(queue.sweep_memory_temp(Path(root), later), [killed])
+                self.assertFalse(killed.exists())
+                self.assertTrue(live.is_dir() and foreign.is_dir())
+            finally:
+                for run in runs:
+                    run.kill()
+                    run.wait(timeout=30)
+                    run.stdout.close()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "каталог в памяти только на Linux")
+    def test_a_link_in_the_volume_is_never_followed(self) -> None:
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
+            (Path(outside) / "keep").touch()
+            (Path(root) / f"{queue.MEMORY_TEMP_PREFIX}link").symlink_to(outside)
+            self.assertEqual(queue.sweep_memory_temp(Path(root), time.time() + 3600), [])
+            self.assertTrue((Path(outside) / "keep").exists())
 
 
 if __name__ == "__main__":
