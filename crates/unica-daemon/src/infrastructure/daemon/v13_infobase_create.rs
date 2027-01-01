@@ -190,7 +190,7 @@ fn capture_inputs(prepared: &PreparedInfobaseCreate) -> Result<StableInputs, Dom
 
 fn execute_with_runner(
     prepared: &PreparedInfobaseCreate,
-    runner: &dyn ProcessRunner,
+    runner: &super::runner::PinnedRunner,
     cancellation: CancellationToken,
 ) -> DomainResult {
     let runner_tool = match resolve_bundled_runner(&prepared.context.cwd) {
@@ -198,8 +198,7 @@ fn execute_with_runner(
         Err(message) => return reject_absent_runner(message),
     };
     let tool = runner_tool.tool;
-    let runner_version = runner_tool.version;
-    execute_with_resolved_runner(prepared, runner, cancellation, &tool, &runner_version)
+    execute_with_resolved_runner(prepared, runner, cancellation, &tool, Some(runner))
 }
 
 /// Статус шага раннера — закрытый словарь; всё вне его читается как негодный
@@ -253,7 +252,7 @@ fn execute_with_resolved_runner(
     runner: &dyn ProcessRunner,
     cancellation: CancellationToken,
     tool: &BundledTool,
-    _runner_version: &str,
+    dispatch: Option<&super::runner::PinnedRunner>,
 ) -> DomainResult {
     if cancellation.is_cancelled() {
         return reject(
@@ -273,7 +272,14 @@ fn execute_with_resolved_runner(
         Err(result) => return result,
     };
     // Пересоздание — только по выбору человека и только при исполнении.
-    let recreate = !prepared.dry_run && recreates(&prepared.call);
+    let root = &prepared.context.workspace_root;
+    let target = (!prepared.dry_run && contents.kind == OriginKind::File)
+        .then(|| file::origin_directory(root).ok())
+        .flatten();
+    let approved = target
+        .as_ref()
+        .filter(|path| recreates(&prepared.call, path));
+    let recreate = approved.is_some();
     let preview = match invoke_runner(
         prepared,
         &contents,
@@ -286,8 +292,13 @@ fn execute_with_resolved_runner(
         Err(result) => return result,
     };
     if let Err(mut result) = validate_preview(&preview) {
-        if !prepared.dry_run && refuses_an_existing_file_infobase(&preview, &contents) {
-            result.human_choice = Some(Box::new(recreate_choice(&prepared.call)));
+        if let Some(path) = &target {
+            if refuses_an_existing_file_infobase(&preview, &contents) {
+                if file::origin_directory(root).as_ref().ok() != Some(path) {
+                    return changed_origin();
+                }
+                result.human_choice = Some(Box::new(recreate_choice(&prepared.call, path)));
+            }
         }
         return result;
     }
@@ -295,11 +306,23 @@ fn execute_with_resolved_runner(
         Ok(inputs) => inputs,
         Err(result) => return result,
     };
-    if before != after {
+    if before != after
+        || target
+            .as_ref()
+            .is_some_and(|path| file::origin_directory(root).as_ref().ok() != Some(path))
+    {
         return reject(
             RefusalCode::ConcurrentChange,
             "infobase.create inputs changed during preview; run dryRun: true again",
         );
+    }
+
+    // A reply about an existing base cannot create a different, absent one.
+    if !recreate
+        && (HumanChoice::has_target_confirmation(&prepared.call)
+            || HumanChoice::is_confirmed(&recreate_question(), RUN_TOOL, &prepared.call))
+    {
+        return changed_origin();
     }
 
     if prepared.dry_run {
@@ -347,6 +370,9 @@ fn execute_with_resolved_runner(
             "infobase.create cancelled before provider launch",
         );
     }
+    if let (Some(approved), Some(dispatch)) = (approved, dispatch) {
+        bind_recreation(dispatch, root.clone(), approved.clone());
+    }
     let applied = match invoke_runner(
         prepared,
         &contents,
@@ -356,6 +382,9 @@ fn execute_with_resolved_runner(
         Pass::Apply { recreate },
     ) {
         Ok(envelope) => envelope,
+        Err(_) if dispatch.is_some_and(super::runner::PinnedRunner::dispatch_refused) => {
+            return changed_origin()
+        }
         Err(result) => return result,
     };
     // Между превью и применением базу завёл кто-то другой: наш план
@@ -479,20 +508,34 @@ fn execute_with_resolved_runner(
     result
 }
 
+fn bind_recreation(runner: &super::runner::PinnedRunner, root: PathBuf, approved: PathBuf) {
+    runner.check_before_dispatch(move || {
+        file::origin_directory(&root).is_ok_and(|now| now == approved)
+    });
+}
+
+fn changed_origin() -> DomainResult {
+    reject(
+        RefusalCode::ConcurrentChange,
+        "the selected infobase changed during the operation",
+    )
+}
+
 /// Код вопроса о существующей базе.
 const EXISTS_CODE: &str = "infobase.exists";
 const RUN_TOOL: &str = "unica.run";
 
 /// Вопрос о существующей файловой базе: «Пересоздать базу» — тот же вызов с
 /// отметкой согласия. Клиент без вопросов получает прежний отказ.
-fn recreate_choice(call: &Map<String, Value>) -> HumanChoice {
-    let mut choice = HumanChoice::confirmation(
+fn recreate_choice(call: &Map<String, Value>, target: &Path) -> HumanChoice {
+    let mut choice = HumanChoice::confirmation_for_target(
         EXISTS_CODE,
         recreate_question(),
         "Пересоздать базу",
         "данные и конфигурация базы пропадут",
         RUN_TOOL,
         call,
+        Some(target.as_os_str().as_encoded_bytes()),
     )
     .with_data(json!({"infobase": INFOBASE_NAME}));
     choice.options[0].id = "recreate".to_string();
@@ -505,8 +548,13 @@ fn recreate_question() -> String {
 }
 
 /// Вызов несёт согласие человека пересоздать базу.
-fn recreates(call: &Map<String, Value>) -> bool {
-    HumanChoice::is_confirmed(&recreate_question(), RUN_TOOL, call)
+fn recreates(call: &Map<String, Value>, target: &Path) -> bool {
+    HumanChoice::is_confirmed_for_target(
+        &recreate_question(),
+        RUN_TOOL,
+        call,
+        Some(target.as_os_str().as_encoded_bytes()),
+    )
 }
 
 /// Проход раннера: превью или применение, с пересозданием или без.
@@ -911,7 +959,7 @@ mod tests {
             runner,
             CancellationToken::new(),
             &tool(root),
-            "0.9.0",
+            None,
         )
     }
 
@@ -1061,7 +1109,7 @@ mod tests {
             &runner,
             cancellation.clone(),
             &tool(root.path()),
-            "0.9.0",
+            None,
         );
         assert!(cancellation.is_cancelled());
         assert!(result.ok, "{result:?}");
@@ -1278,11 +1326,12 @@ mod tests {
             choice.options[0].description,
             "данные и конфигурация базы пропадут"
         );
-        assert!(!recreates(&executed.call));
+        let target = file::origin_directory(root.path()).unwrap();
+        assert!(!recreates(&executed.call, &target));
 
         let mut answered = prepared(root.path(), false);
         answered.call = choice.options[0].arguments.clone();
-        assert!(recreates(&answered.call));
+        assert!(recreates(&answered.call, &target));
         let runner = SequenceRunner::new(vec![
             process(recreating(root.path(), "planned", false), true),
             process(recreating(root.path(), "ok", true), true),
@@ -1302,6 +1351,91 @@ mod tests {
         assert!(result.summary.contains("recreated"), "{result:?}");
     }
 
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+    #[test]
+    fn confirmation_target_recreation_follows_the_actual_origin() {
+        for layer in [CONFIG_NAME, LOCAL_CONFIG_NAME] {
+            let root = workspace_with_main("File=private_a");
+            let base = fs::read_to_string(root.path().join(CONFIG_NAME)).unwrap();
+            fs::write(root.path().join(LOCAL_CONFIG_NAME), "{}").unwrap();
+            let set = |name: &str| {
+                let prefix = if layer == CONFIG_NAME { &base[..] } else { "" };
+                fs::write(root.path().join(layer), format!("{prefix}infobases:\n  origin:\n    connection: 'File={name};Pwd=topsecret'\n")).unwrap();
+            };
+            for name in ["private_a", "private_b"] {
+                fs::create_dir(root.path().join(name)).unwrap();
+                fs::write(root.path().join(name).join("1Cv8.1CD"), name).unwrap();
+            }
+            set("private_a");
+            let existing = || process(captured("infobase-create-receipt-preview.json"), false);
+            let mut execute = prepared(root.path(), false);
+            execute.call = call(false);
+            let first = run(
+                root.path(),
+                &execute,
+                &SequenceRunner::new(vec![existing()]),
+            );
+            let choice = first.human_choice.unwrap();
+            let public = serde_json::to_string(&choice).unwrap();
+            assert!(!public.contains("private_a") && !public.contains("topsecret"));
+            execute.call = choice.options[0].arguments.clone();
+            let pinned = super::super::runner::PinnedRunner::default();
+            bind_recreation(
+                &pinned,
+                root.path().to_owned(),
+                file::origin_directory(root.path()).unwrap(),
+            );
+            let cancellation = CancellationToken::new();
+            let lock = super::super::runner::lock_working_copy(root.path(), &cancellation).unwrap();
+            set("private_b");
+            drop(lock);
+            assert!(run_create(
+                &execute,
+                &tool(root.path()),
+                &pinned,
+                &cancellation,
+                &["--recreate".into()],
+                false
+            )
+            .is_err());
+            assert!(pinned.dispatch_refused());
+            let runner = SequenceRunner::new(vec![existing()]);
+            let refused = run(root.path(), &execute, &runner);
+            assert_eq!(runner.call_count(), 1);
+            assert!(!runner.joined_args(0).contains("--recreate"));
+            assert_ne!(
+                refused.human_choice.unwrap().options[0].arguments,
+                execute.call
+            );
+            set("absent");
+            let runner = SequenceRunner::new(vec![process(
+                envelope(root.path(), "planned", "skipped", false),
+                true,
+            )]);
+            let refused = run(root.path(), &execute, &runner);
+            assert_eq!(refused.diagnostics[0]["code"], "concurrent_change");
+            assert_eq!(runner.call_count(), 1);
+            assert!(!root.path().join("absent").exists());
+            set("./private_a");
+            let runner = SequenceRunner::new(vec![
+                process(recreating(root.path(), "planned", false), true),
+                process(recreating(root.path(), "ok", true), true),
+                existing(),
+            ]);
+            assert!(run(root.path(), &execute, &runner).ok);
+            assert_eq!(runner.call_count(), 3);
+            assert!(runner
+                .joined_args(1)
+                .ends_with("infobase create --recreate"));
+            for name in ["private_a", "private_b"] {
+                assert_eq!(
+                    fs::read_to_string(root.path().join(name).join("1Cv8.1CD")).unwrap(),
+                    name
+                );
+            }
+        }
+    }
+
     /// Отказ самого шага пересоздания — не «база есть»: вопрос не повторяется.
     /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
@@ -1313,7 +1447,10 @@ mod tests {
                                   "message": "a leftover of an interrupted recreation"});
         let runner = SequenceRunner::new(vec![process(refused, false)]);
         let mut answered = prepared(root.path(), false);
-        answered.call = recreate_choice(&call(false)).options[0].arguments.clone();
+        answered.call =
+            recreate_choice(&call(false), &file::origin_directory(root.path()).unwrap()).options[0]
+                .arguments
+                .clone();
         let result = run(root.path(), &answered, &runner);
         assert!(!result.ok);
         assert!(result.human_choice.is_none(), "{result:?}");

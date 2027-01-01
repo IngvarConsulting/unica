@@ -1,5 +1,4 @@
 use super::*;
-use crate::infrastructure::daemon::runner::VERSION;
 use unica_workspace::test_support::native::create_directory_alias;
 
 #[derive(Clone, Copy)]
@@ -135,7 +134,7 @@ fn execute(root: &Path, args: Value, dry: bool, runner: &FileRunner) -> DomainRe
         runner,
         CancellationToken::new(),
         &tool(root),
-        VERSION,
+        None,
     )
 }
 
@@ -323,7 +322,7 @@ fn only_a_dispatched_dt_restore_reports_the_typed_license_refusal() {
             &SequenceRunner::new(replies),
             CancellationToken::new(),
             &tool(root),
-            VERSION,
+            None,
         );
         assert!(!result.ok, "{result:?}");
         result.data.unwrap_or(Value::Null)
@@ -437,7 +436,7 @@ fn file_origin_observation_uses_one_complete_declared_file_value() {
                 &runner,
                 CancellationToken::new(),
                 &tool(root.path()),
-                VERSION,
+                None,
             );
             assert!(!busy.ok);
             let refused = busy.data.unwrap();
