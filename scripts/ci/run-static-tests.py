@@ -5,19 +5,22 @@
 Не идут `medium` и модули, объявившие `PR_SKIP` (`scripts/ci/python_sizes.py`):
 их малым тестам нужен `cargo` или продукт, или они дольше бюджета. Всё это
 исполняет очередь. Новый модуль попадает сюда сам; модуль дольше бюджета виден
-предупреждением.
+предупреждением. Зависший модуль сам печатает стеки своих потоков и падает по
+сроку: иначе шаг молчал бы до конца ожидания и не назвал бы виновного.
 """
 
 from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import faulthandler
 import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -28,6 +31,11 @@ import python_sizes  # noqa: E402
 SUITES = ("tests/ci", "tests/dev")
 WORKERS = 4
 MODULE_BUDGET = 15.0
+# Предел модуля на PR: в двадцать раз больше бюджета и втрое меньше ожидания шага.
+# В очереди модули собирают продукт и гоняют приёмку, их держит только срок джобы.
+MODULE_TIMEOUT = 300.0
+# Через столько секунд работающий модуль называет себя в журнале, и снова через столько же.
+NOTICE_SECONDS = 120.0
 
 
 def skipped_modules(root: Path = ROOT) -> set[str]:
@@ -58,8 +66,11 @@ def small_tests(suite: unittest.TestSuite, sizes, keep: tuple[str, ...] = ()) ->
     return kept
 
 
-def run_module(name: str, keep: tuple[str, ...] = ()) -> int:
+def run_module(name: str, keep: tuple[str, ...] = (), timeout: float = 0) -> int:
     """Рабочий процесс: один модуль, итог последней строкой в JSON."""
+    if timeout:
+        # Сторож — отдельный поток C: сработает и когда тест стоит в ожидании процесса.
+        faulthandler.dump_traceback_later(timeout, exit=True)
     spec = importlib.util.spec_from_file_location("run_unittest", ROOT / "scripts" / "ci" / "run-unittest.py")
     runner = importlib.util.module_from_spec(spec)
     sys.modules["run_unittest"] = runner
@@ -74,19 +85,31 @@ def run_module(name: str, keep: tuple[str, ...] = ()) -> int:
 
 def worker(name: str, queue: bool = False) -> tuple[str, int, float, str]:
     started = time.monotonic()
-    completed = subprocess.run([sys.executable, __file__, "--module", name, *(["--queue"] if queue else [])], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               text=True, encoding="utf-8", errors="replace", env={**os.environ, "PYTHONUTF8": "1"})
-    return name, completed.returncode, time.monotonic() - started, completed.stdout
+    limits = ["--queue"] if queue else ["--timeout", str(MODULE_TIMEOUT)]
+    # Файл, а не канал: процесс, переживший зависший модуль, держал бы канал открытым.
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen([sys.executable, "-u", __file__, "--module", name, *limits], cwd=ROOT, stdout=output, stderr=subprocess.STDOUT,
+                                   env={**os.environ, "PYTHONUTF8": "1"})
+        while True:
+            try:
+                code = process.wait(timeout=NOTICE_SECONDS)
+                break
+            except subprocess.TimeoutExpired:
+                print(f"{name}: идёт уже {time.monotonic() - started:.0f} с", flush=True)
+        output.seek(0)
+        text = output.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
+    return name, code, time.monotonic() - started, text
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--module", help="рабочий режим: один модуль")
+    parser.add_argument("--timeout", type=float, default=0, help="рабочий режим: предел модуля в секундах, 0 — без предела")
     parser.add_argument("--workers", type=int, default=WORKERS)
     parser.add_argument("--queue", action="store_true", help="уровень очереди: все модули, смоук и снимки контрактов")
     args = parser.parse_args(argv)
     if args.module:
-        return run_module(args.module, tuple(kept_medium()) if args.queue else ())
+        return run_module(args.module, tuple(kept_medium()) if args.queue else (), args.timeout)
     started = time.monotonic()
     with ThreadPoolExecutor(args.workers) as pool:
         results = list(pool.map(lambda name: worker(name, args.queue), modules(skip=set()) if args.queue else modules()))
