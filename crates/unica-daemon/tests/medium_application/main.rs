@@ -1054,8 +1054,11 @@ fn cf_edit_preserves_unix_mode_0600() {
     let (root, workspace, config_path) =
         cf_edit_mutation_workspace("unica-cf-edit-mode-0600", &before);
     if !set_unix_mode_for_test(&config_path, 0o600).unwrap() {
-        eprintln!("[SKIPPED FIXTURE] Unix permission modes are unsupported on this host");
         std::fs::remove_dir_all(root).unwrap();
+        unica_process::test_support::skip_without_host_capability(
+            unica_process::test_support::HostCapability::UnixPermissionBits,
+            "preserving mode 0600 requires Unix permission bits",
+        );
         return;
     }
 
@@ -1132,18 +1135,13 @@ fn cf_edit_rejects_symlink_configuration_without_touching_referent() {
     std::fs::write(&referent, &before).unwrap();
     let outcome = create_file_link_fixture_for_test(&referent, &config_path)
         .expect("unexpected file-link creation error must fail the fixture test");
-    match outcome {
-        FileLinkFixtureOutcome::Created => {}
-        FileLinkFixtureOutcome::Unsupported => {
-            eprintln!("[SKIPPED FIXTURE] file links are unsupported on this host");
-            std::fs::remove_dir_all(root).unwrap();
-            return;
-        }
-        FileLinkFixtureOutcome::WindowsPrivilegeUnavailable => {
-            eprintln!("[SKIPPED FIXTURE] Windows file-link privilege is unavailable");
-            std::fs::remove_dir_all(root).unwrap();
-            return;
-        }
+    if outcome != FileLinkFixtureOutcome::Created {
+        std::fs::remove_dir_all(root).unwrap();
+        unica_process::test_support::skip_without_host_capability(
+            unica_process::test_support::HostCapability::Symlink,
+            &format!("cannot create the file link fixture: {outcome:?}"),
+        );
+        return;
     }
     let link_before = std::fs::read_link(&config_path).unwrap();
 

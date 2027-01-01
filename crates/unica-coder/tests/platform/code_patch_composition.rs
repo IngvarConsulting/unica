@@ -1061,16 +1061,13 @@ fn code_patch_symlink_module_is_rejected_during_preview() {
     fs::write(&real, "Procedure Run()\nEndProcedure\n").unwrap();
     let outcome = create_file_link_fixture_for_test(&real, &target)
         .expect("unexpected file-link creation error must fail the fixture test");
-    match outcome {
-        FileLinkFixtureOutcome::Created => {}
-        FileLinkFixtureOutcome::Unsupported => {
-            fs::remove_dir_all(&context.workspace_root).unwrap();
-            return;
-        }
-        FileLinkFixtureOutcome::WindowsPrivilegeUnavailable => {
-            fs::remove_dir_all(&context.workspace_root).unwrap();
-            return;
-        }
+    if outcome != FileLinkFixtureOutcome::Created {
+        fs::remove_dir_all(&context.workspace_root).unwrap();
+        unica_process::test_support::skip_without_host_capability(
+            unica_process::test_support::HostCapability::Symlink,
+            &format!("cannot create the file link fixture: {outcome:?}"),
+        );
+        return;
     }
     let args = patch_args(
         "main",
