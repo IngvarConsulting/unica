@@ -184,6 +184,131 @@ fn panels_and_home_page_publish_the_platform_bytes_and_read_back() {
     assert_platform_bytes(root.path(), "one");
 }
 
+fn workspace_with_display(display: &str) -> tempfile::TempDir {
+    workspace_with_display_element(&format!(
+        "<MACommandInterfaceDisplays>{display}</MACommandInterfaceDisplays>"
+    ))
+}
+
+fn workspace_with_display_element(element: &str) -> tempfile::TempDir {
+    let root = workspace();
+    let xml = format!(
+        r#"<HomePageWorkArea xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20">
+    <WorkingAreaTemplate>OneColumn</WorkingAreaTemplate>
+    <Column/>
+    {element}
+</HomePageWorkArea>"#
+    );
+    std::fs::write(root.path().join("src/cf").join(HOME_PAGE), xml).unwrap();
+    root
+}
+
+#[test]
+fn home_page_display_reads_and_preserves_text_split_by_a_comment() {
+    let root = workspace_with_display("Bo<!--x-->ttom");
+    let runtime = runtime();
+    let page = || root_props(&runtime, root.path())["homePage"].clone();
+    assert_eq!(page()["mainSectionCommandInterface"], "Bottom");
+    let effects = apply(
+        &runtime,
+        root.path(),
+        "main:Configuration",
+        json!([{"op":"homePage.set","args":{"values":{"template":"TwoColumnsEqualWidth"}}}]),
+    );
+    assert_ne!(effects, 0);
+    let updated = page();
+    assert_eq!(updated["template"], "TwoColumnsEqualWidth");
+    assert_eq!(updated["mainSectionCommandInterface"], "Bottom");
+}
+
+// rule: INV.SOURCE.OPTIONAL-HOME-PAGE
+#[test]
+fn home_page_display_rejects_a_bad_suffix_or_nested_element_without_writing() {
+    for display in ["Top<!--x-->Bad", "Top<extra/>"] {
+        let root = workspace_with_display(display);
+        let runtime = runtime();
+        let view = call(
+            &runtime,
+            root.path(),
+            ToolIdentity::View,
+            json!({"at":"main:Configuration"}),
+        );
+        assert!(!view.ok, "{display}: {view:?}");
+        assert_eq!(view.diagnostics[0]["code"], "provider_unavailable");
+        let result = refused(
+            &runtime,
+            root.path(),
+            "main:Configuration",
+            json!([{"op":"homePage.set","args":{"values":{"template":"TwoColumnsEqualWidth"}}}]),
+        );
+        assert_eq!(result.diagnostics[0]["code"], "invalid_source", "{display}");
+    }
+}
+
+fn assert_template_change_refused(element: &str, expected_display: &str) {
+    let root = workspace_with_display_element(element);
+    let runtime = runtime();
+    let props = root_props(&runtime, root.path());
+    assert_eq!(props["homePage"]["template"], "OneColumn");
+    assert_eq!(
+        props["homePage"]["mainSectionCommandInterface"],
+        expected_display
+    );
+    let result = refused(
+        &runtime,
+        root.path(),
+        "main:Configuration",
+        json!([{"op":"homePage.set","args":{"values":{"template":"TwoColumnsEqualWidth"}}}]),
+    );
+    assert_eq!(result.diagnostics[0]["code"], "invalid_source", "{element}");
+}
+
+#[test]
+fn home_page_template_change_keeps_foreign_display_element() {
+    assert_template_change_refused(
+        r#"<other:MACommandInterfaceDisplays xmlns:other="urn:other">Top</other:MACommandInterfaceDisplays>"#,
+        "DontUse",
+    );
+}
+
+#[test]
+fn home_page_template_change_keeps_extra_display_attribute() {
+    assert_template_change_refused(
+        r#"<MACommandInterfaceDisplays extra="keep">Bottom</MACommandInterfaceDisplays>"#,
+        "Bottom",
+    );
+}
+
+#[test]
+fn home_page_display_keeps_commands_and_survives_layout_replacement() {
+    let root = workspace();
+    let runtime = runtime();
+    let ext = root.path().join("src/cf/Ext");
+    let commands = ext.join("MainSectionCommandInterface.xml");
+    let original = r#"<CommandInterface xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20"><CommandsVisibility/></CommandInterface>"#;
+    std::fs::write(&commands, original).unwrap();
+    let set = |values| {
+        apply(
+            &runtime,
+            root.path(),
+            "main:Configuration",
+            json!([{"op":"homePage.set","args":{"values":values}}]),
+        )
+    };
+    set(json!({"template":"OneColumn","mainSectionCommandInterface":"Top"}));
+    set(json!({"template":"TwoColumnsEqualWidth","left":[{"form":"CommonForm.ОбщаяФорма"}]}));
+    let mut page = root_props(&runtime, root.path())["homePage"].clone();
+    assert_eq!(page["mainSectionCommandInterface"], "Top");
+    assert_eq!(set(page.clone()), 0);
+    page["mainSectionCommandInterface"] = json!("DontUse");
+    set(page.clone());
+    assert_eq!(root_props(&runtime, root.path())["homePage"], page);
+    assert!(!std::fs::read_to_string(ext.join("HomePageWorkArea.xml"))
+        .unwrap()
+        .contains("MACommandInterfaceDisplays"));
+    assert_eq!(std::fs::read_to_string(commands).unwrap(), original);
+}
+
 #[test]
 fn layouts_the_platform_drops_or_refuses_are_refused_before_writing() {
     let root = workspace();
@@ -224,6 +349,12 @@ fn layouts_the_platform_drops_or_refuses_are_refused_before_writing() {
             "homePage.set",
             json!({"template":"OneColumn","right":[{"form":"CommonForm.ОбщаяФорма"}]}),
             "ops[0].args.values.right",
+            "bad_value",
+        ),
+        (
+            "homePage.set",
+            json!({"template":"OneColumn","mainSectionCommandInterface":"Side"}),
+            "ops[0].args.values.mainSectionCommandInterface",
             "bad_value",
         ),
         // The published schema is the parser's: a misspelled key is refused,

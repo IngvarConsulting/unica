@@ -285,6 +285,7 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
     fn configuration_home_page(&self, text: &str) -> Result<CfHomePageData, String> {
         let layout = crate::configuration::parse_cf_home_page_xml_strict(text)?;
         Ok(CfHomePageData {
+            main_section_command_interface: layout.main_section_command_interface,
             template: layout.template,
             left: crate::configuration::cf_home_page_item_data(&layout.left),
             right: crate::configuration::cf_home_page_item_data(&layout.right),
