@@ -1079,12 +1079,27 @@ pub fn typed_optional_root_collection(
     let Some(parent) = parent else {
         return Some(None);
     };
-    let expected = crate::info_projection::direct_children_with_namespace(
+    let accounting_flags = route.tag == "AccountingFlag";
+    if accounting_flags
+        && (parent.attributes().len() != 0
+            || !super::info_projection::node_has_only_whitespace_text(parent))
+    {
+        diagnostics.push(
+            MetaDiagnostic::error(
+                MetaDiagnosticCode::ValidationFailed,
+                "ChartOfAccounts ChildObjects has unsupported structure",
+            )
+            .with_metadata_path(target.clone())
+            .with_field(route.field),
+        );
+        return Some(None);
+    }
+    let members = crate::info_projection::direct_children_with_namespace(
         parent,
         super::info_projection::MD_CLASSES_NAMESPACE,
         route.tag,
-    )
-    .len();
+    );
+    let expected = members.len();
     let errors_before = diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.severity == MetaDiagnosticSeverity::Error)
@@ -1098,25 +1113,43 @@ pub fn typed_optional_root_collection(
         target,
         diagnostics,
     );
-    // This newly exposed collection must prove unique member identities and
-    // must not silently discard a foreign same-named entry as an empty list.
-    if route.tag == "AddressingAttribute" {
+    // Foreign elements with the collection's name cannot prove an empty branch.
+    if matches!(route.tag, "AddressingAttribute" | "AccountingFlag") {
         let foreign = parent.children().any(|node| {
             node.is_element()
                 && node.tag_name().name() == route.tag
                 && node.tag_name().namespace() != Some(super::info_projection::MD_CLASSES_NAMESPACE)
         });
-        let mut names = std::collections::HashSet::new();
-        let duplicate = values.iter().any(|item| !names.insert(item.name.as_str()));
-        if foreign || duplicate {
+        let duplicate_names = if accounting_flags {
+            let mut names = std::collections::HashSet::new();
+            values
+                .iter()
+                .any(|item| !names.insert(item.name.to_lowercase()))
+        } else {
+            let mut names = std::collections::HashSet::new();
+            values.iter().any(|item| !names.insert(item.name.as_str()))
+        };
+        let mut uuids = std::collections::HashSet::new();
+        let duplicate_uuids = accounting_flags
+            && members
+                .iter()
+                .filter_map(|member| member.attribute("uuid"))
+                .filter_map(|uuid| uuid::Uuid::parse_str(uuid).ok())
+                .any(|uuid| !uuids.insert(uuid));
+        let problem = if foreign {
+            Some("has a foreign namespace")
+        } else if duplicate_names {
+            Some("has duplicate member names")
+        } else if duplicate_uuids {
+            Some("has duplicate member UUIDs")
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
             diagnostics.push(
                 MetaDiagnostic::error(
                     MetaDiagnosticCode::ValidationFailed,
-                    if foreign {
-                        "AddressingAttribute has a foreign namespace"
-                    } else {
-                        "AddressingAttribute has duplicate member names"
-                    },
+                    format!("{} {problem}", route.tag),
                 )
                 .with_metadata_path(target.clone())
                 .with_field(route.field),

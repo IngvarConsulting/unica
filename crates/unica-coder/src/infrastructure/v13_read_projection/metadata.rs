@@ -198,13 +198,17 @@ fn project_metadata(
                     return None;
                 }
                 let value = metadata_collection(payload, *kind);
+                let declared = platform_kinds.contains(&kind.as_str());
+                if declared && *kind == NodeKind::AccountingFlag && value.is_none_or(Value::is_null)
+                {
+                    return Some(BranchRef::uncounted(format!("{address}.AccountingFlag")));
+                }
                 let count = match (kind, predefined_total) {
                     (NodeKind::PredefinedItem, Some(total)) => {
                         usize::try_from(total).unwrap_or(usize::MAX)
                     }
                     _ => value.and_then(Value::as_array).map_or(0, Vec::len),
                 };
-                let declared = platform_kinds.contains(&kind.as_str());
                 (count > 0 || declared)
                     .then(|| BranchRef::new(format!("{}.{}", address, kind.as_str()), count))
             })

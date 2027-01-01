@@ -646,6 +646,19 @@ impl<'a> LogicalViewReadAuthority<'a> {
                 })
             })
             .collect::<Vec<_>>();
+        // An absent local container is an observation limit, not a validation error.
+        if matches!(local.collections.accounting_flags, Some(None))
+            && !unreadable.iter().any(|entry| {
+                entry["field"]
+                    .as_str()
+                    .is_some_and(|field| field.starts_with("collections.accountingFlags"))
+            })
+        {
+            unreadable.push(json!({
+                "field": "collections.accountingFlags",
+                "message": "ChartOfAccounts ChildObjects was not observed",
+            }));
+        }
         // Без `WriteMode` неизвестно, подчинён ли регистр регистратору: список
         // документов-регистраторов не утверждается ни полным, ни пустым, и
         // узел с ветвью `Relation` называют это пределом. Повреждённое

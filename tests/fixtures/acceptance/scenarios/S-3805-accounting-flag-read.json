@@ -1,0 +1,139 @@
+{
+  "id": "S-3805-accounting-flag-read",
+  "issue": 3805,
+  "area": "Метаданные",
+  "task": "Прочитать два признака учёта из выгрузки XML 2.20 Конфигуратора 8.3.27.1859. Открыть возвращённые адреса, отличить значение false от отсутствия значения заполнения и сверить исходный файл.",
+  "workspace": "tests/fixtures/acceptance/workspace-chart-of-accounts-flags",
+  "journey": {
+    "client": "agent",
+    "request": "Какие признаки учёта есть у плана счетов Хозрасчетный и чем они заполняются?",
+    "outcome": "У плана два булевых признака. Quantity заполняется значением Ложь. У Currency значение заполнения не задано.",
+    "first": 2,
+    "last": 5
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "unchanged": {
+          "file": "src/ChartsOfAccounts/Хозрасчетный.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:ChartOfAccounts.Хозрасчетный"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/4",
+          "eq": {
+            "at": "main:ChartOfAccounts.Хозрасчетный.AccountingFlag",
+            "count": 2
+          }
+        }
+      ],
+      "captures": {
+        "flags": {
+          "pointer": "/data/branches/4/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.flags"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:ChartOfAccounts.Хозрасчетный.AccountingFlag.Quantity"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "main:ChartOfAccounts.Хозрасчетный.AccountingFlag.Currency"
+        }
+      ],
+      "captures": {
+        "quantity": {
+          "pointer": "/data/items/0/at"
+        },
+        "currency": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.quantity"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type/variants",
+          "eq": [
+            {
+              "kind": "boolean"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/props/fillValue",
+          "eq": {
+            "kind": "boolean",
+            "value": false
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.currency"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/type/variants",
+          "eq": [
+            {
+              "kind": "boolean"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/props/fillValue",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/ChartsOfAccounts/Хозрасчетный.xml",
+          "kind": "sha256",
+          "eq": "$capture.unchanged"
+        }
+      ]
+    }
+  ]
+}

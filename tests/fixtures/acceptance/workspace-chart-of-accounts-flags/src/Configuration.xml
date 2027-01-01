@@ -250,6 +250,6 @@
 		</Properties>
 		<ChildObjects>
 			<Language>Русский</Language>
-		<ChartOfAccounts>Ledger</ChartOfAccounts></ChildObjects>
+		<ChartOfAccounts>Ledger</ChartOfAccounts><ChartOfAccounts>Хозрасчетный</ChartOfAccounts></ChildObjects>
 	</Configuration>
 </MetaDataObject>
