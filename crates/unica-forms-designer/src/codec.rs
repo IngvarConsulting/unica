@@ -25,6 +25,7 @@ mod attribute_properties;
 pub(crate) mod attribute_remove;
 mod command_composition;
 mod command_properties;
+mod companions;
 mod conditional_appearance;
 mod description_keys;
 mod dynamic_list;
@@ -1457,6 +1458,7 @@ fn form_info_element(
             .map(form_info_events_section)
             .unwrap_or_default(),
         children: form_info_children(child, context),
+        companions: companions::read(child),
     }
 }
 
@@ -1713,6 +1715,8 @@ pub fn parse_form_info_xml(
         commands: event_evidence.commands,
         conditional_appearance: conditional_appearance::read(root, &mut limits),
         limits,
+        companions: companions::read(root),
+        companion_commands: companions::command_names(root),
         command_composition: command_composition::read(root),
         event_context: event_evidence.context,
     })

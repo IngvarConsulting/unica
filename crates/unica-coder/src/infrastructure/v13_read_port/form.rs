@@ -6,7 +6,9 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use unica_address::address::NodeKind;
 use unica_address::source_target::MetadataAddress;
-use unica_forms::facts::{FormInfoData, FormSupportDetails, FormSupportRuleReason};
+use unica_forms::facts::{
+    FormInfoData, FormInfoElement, FormSupportDetails, FormSupportRuleReason,
+};
 use unica_forms_designer::codec::parse_form_info_xml;
 use unica_metadata::support_state::ObjectSupportState;
 use unica_metadata::support_state::SupportState;
@@ -24,6 +26,15 @@ pub(in crate::infrastructure) fn form_payload_value(
         )
     };
     let mut payload = serde_json::to_value(data).map_err(serialization_failure)?;
+    if let Some(companions) = &data.companions {
+        payload["companions"] = serde_json::to_value(companions).map_err(serialization_failure)?;
+    }
+    if !data.companion_commands.is_empty() {
+        payload["companionCommands"] =
+            serde_json::to_value(&data.companion_commands).map_err(serialization_failure)?;
+    }
+    attach_element_companions(&mut payload["elements"], &data.elements)
+        .map_err(serialization_failure)?;
     if let Some(kinds) = &data.known_empty_branches {
         attach_empty_branches(&mut payload, kinds);
         if let Some(attributes) = payload["attributes"].as_array_mut() {
@@ -50,6 +61,19 @@ pub(in crate::infrastructure) fn form_payload_value(
             serde_json::to_value(&data.command_composition).map_err(serialization_failure)?;
     }
     Ok(payload)
+}
+
+fn attach_element_companions(
+    values: &mut Value,
+    elements: &[FormInfoElement],
+) -> serde_json::Result<()> {
+    for (value, element) in values.as_array_mut().into_iter().flatten().zip(elements) {
+        if let Some(companions) = &element.companions {
+            value["companions"] = serde_json::to_value(companions)?;
+        }
+        attach_element_companions(&mut value["children"], &element.children)?;
+    }
+    Ok(())
 }
 
 fn attach_empty_branches(value: &mut Value, kinds: &[NodeKind]) {

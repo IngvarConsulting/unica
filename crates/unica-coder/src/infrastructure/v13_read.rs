@@ -646,7 +646,8 @@ impl ViewReadAuthority for LogicalViewReadAuthority<'_> {
                 .map_or(0, |index| index + 1);
             if let [part, tail @ ..] = &segments[form_len..] {
                 if part.kind() == NodeKind::Item
-                    && !tail.iter().any(|part| part.kind() == NodeKind::Item)
+                    && (tail.first().is_some_and(is_companion_setting)
+                        || !tail.iter().any(|part| part.kind() == NodeKind::Item))
                 {
                     if let Some(name) = part.name() {
                         let form = at.prefix(form_len);
@@ -2211,6 +2212,7 @@ fn named_segment(address: &QualifiedAddress, kind: NodeKind) -> Option<&str> {
         .and_then(AddressSegment::name)
 }
 
+use crate::infrastructure::v13_read_projection::is_companion_setting;
 #[cfg(any(test, feature = "test-support"))]
 use crate::infrastructure::v13_read_projection::project_known_suffix;
 use crate::infrastructure::v13_read_projection::project_typed_payload;

@@ -1,7 +1,8 @@
+use super::form_companions;
 use super::{form_node_with_layout, project_semantic_form_event};
 use crate::domain::node_view::{CollectionView, NodeView, NodeViewData};
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use unica_address::address::{AddressSegment, NodeKind, QualifiedAddress};
 use unica_bsl::projection::EventProjection;
 use unica_execution_contract::view_error::ViewError;
@@ -14,19 +15,26 @@ struct Item<'a> {
     order: usize,
 }
 
-pub(super) fn count(payload: &Value) -> usize {
-    children(payload, "elements")
-        .map(|item| 1 + descendant_count(item))
-        .sum()
+pub(super) fn count(payload: &Value, limits: &mut Vec<String>) -> Option<usize> {
+    let mut names = HashMap::new();
+    let mut pending = children(payload, "elements").rev().collect::<Vec<_>>();
+    let mut unique = true;
+    while let Some(item) = pending.pop() {
+        let name = item["name"].as_str()?;
+        let occurrences = names.entry(name.to_lowercase()).or_insert(0);
+        *occurrences += 1;
+        if *occurrences == 2 {
+            unique = false;
+            limits.push(format!(
+                "Item collection omitted: ambiguous form element name {name}. Its Setting.Companions cannot be addressed"
+            ));
+        }
+        pending.extend(children(item, "children").rev());
+    }
+    unique.then_some(names.len())
 }
 
-fn descendant_count(item: &Value) -> usize {
-    children(item, "children")
-        .map(|child| 1 + descendant_count(child))
-        .sum()
-}
-
-fn children<'a>(owner: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+fn children<'a>(owner: &'a Value, key: &str) -> impl DoubleEndedIterator<Item = &'a Value> {
     owner
         .get(key)
         .and_then(Value::as_array)
@@ -93,7 +101,11 @@ pub(super) fn project(
     let [item, tail @ ..] = suffix else {
         unreachable!("the route starts with Item")
     };
-    if !tail.is_empty() && !matches!(tail, [event] if event.kind() == NodeKind::Event) {
+    let companions = tail.first().is_some_and(form_companions::is_route);
+    if !companions
+        && !tail.is_empty()
+        && !matches!(tail, [event] if event.kind() == NodeKind::Event)
+    {
         return Err(ViewError::new(
             RefusalCode::NotFound,
             "read the form element directly under Form.Item by name",
@@ -123,6 +135,9 @@ pub(super) fn project(
         })?;
         if candidates.next().is_some() {
             return Err(ambiguous(name));
+        }
+        if companions {
+            return form_companions::project(address, &form, payload, selected.value, &tail[1..]);
         }
         if let [event] = tail {
             let at = QualifiedAddress::parse(&match event.name() {

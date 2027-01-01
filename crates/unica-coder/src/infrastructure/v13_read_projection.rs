@@ -9,9 +9,11 @@ use unica_refusal::{RefusalCode, RefusalDetail};
 
 mod form;
 mod form_appearance;
+mod form_companions;
 mod form_settings;
 mod member_properties;
 mod metadata;
+pub(super) use form_companions::is_route as is_companion_setting;
 #[cfg(test)]
 pub(crate) use metadata::address_coverage as metadata_address_coverage;
 mod role;

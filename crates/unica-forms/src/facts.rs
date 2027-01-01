@@ -7,6 +7,7 @@ use unica_address::address::NodeKind;
 use unica_execution_contract::mutation::MutationData;
 use unica_metadata::support_state::ObjectSupportData as DomainObjectSupportData;
 pub mod command_composition;
+pub mod companions;
 
 /// Typed answer of `unica.form.info` (ADR-0023). The report sliced a form into
 /// numbered lines and hid deep pages behind `-Expand`; the data carries the
@@ -49,6 +50,12 @@ pub struct FormInfoData {
     pub commands: Vec<FormInfoCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conditional_appearance: Option<FormInfoConditionalAppearance>,
+    /// Canonical read-only companion details do not change legacy form.info.
+    #[serde(skip)]
+    pub companions: Option<companions::FormCompanions>,
+    /// Lowercase local name to exact spelling. None marks a duplicate declaration.
+    #[serde(skip)]
+    pub companion_commands: BTreeMap<String, Option<String>>,
     /// Explicit root command settings used by the canonical form view.
     #[serde(skip)]
     pub command_composition: command_composition::FormCommandComposition,
@@ -204,6 +211,8 @@ pub struct FormInfoElement {
     pub vertical_stretch: Option<bool>,
     pub events: Vec<FormInfoEvent>,
     pub children: Vec<FormInfoElement>,
+    #[serde(skip)]
+    pub companions: Option<companions::FormCompanions>,
 }
 
 #[derive(Debug, Clone, Serialize)]
