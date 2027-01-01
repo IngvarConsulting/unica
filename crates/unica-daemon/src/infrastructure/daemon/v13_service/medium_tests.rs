@@ -2210,6 +2210,117 @@ fn body_line_provider_search_uses_current_spans_and_preserves_evidence() {
 
 /// rule: INV.APP.CODE-SEARCH-HIT-ADDRESS
 #[test]
+fn external_symbol_search_requires_current_owner_and_text_without_exposing_file_paths() {
+    use unica_code_intelligence::model::ProviderSearchHit;
+    use unica_execution::invocation_store::ToolIdentity;
+    use unica_source_contract::location::SourceLocation;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let object = "report-source/Ext/ObjectModule.bsl";
+    let orphan = "report-source/Forms/Orphan/Ext/Form/Module.bsl";
+    let snippet = "Процедура ReportNeedle()";
+    let script = format!("{snippet}\nКонецПроцедуры\n");
+    std::fs::write(
+        root.join("v8project.yaml"),
+        "format: DESIGNER\nsource-set:\n  - name: erf\n    type: EXTERNAL_REPORTS\n    path: src\n",
+    )
+    .unwrap();
+    let source = root.join("src");
+    for relative in [object, orphan] {
+        let file = source.join(relative);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, &script).unwrap();
+    }
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/acceptance");
+    std::fs::copy(
+        fixture.join("workspace-external-alias/erf/report-source.xml"),
+        source.join("report-source.xml"),
+    )
+    .unwrap();
+    std::fs::copy(
+        fixture.join("workspace-external-invalid/epf/Import/Forms/Orphan.xml"),
+        source.join("report-source/Forms/Orphan.xml"),
+    )
+    .unwrap();
+
+    let hits = [
+        (object, snippet),
+        (object, "stale Needle"),
+        (orphan, snippet),
+        ("../src/report-source/Ext/ObjectModule.bsl", snippet),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (path, snippet))| ProviderSearchHit {
+        rank: Some(index + 1),
+        provider_score: None,
+        location: SourceLocation::Unaddressable {
+            source_set: "erf".into(),
+            owner_metadata_path: None,
+            path: path.into(),
+        },
+        line: 1,
+        end_line: None,
+        symbol: Some("OtherMethod".into()),
+        kind: Some("procedure".into()),
+        snippet: snippet.into(),
+        attributes: serde_json::Map::from_iter([
+            (
+                "graphId".into(),
+                json!(format!("method/file/{path}::OtherMethod")),
+            ),
+            ("modality".into(), json!("L")),
+        ]),
+    })
+    .collect();
+    let section = ProviderSearchSection::complete(
+        ProviderIdentity::new(ProviderRole::Symbol, "fixture"),
+        SearchRanking::Provider,
+        SearchOrdering::Provider,
+        hits,
+        vec![],
+    )
+    .unwrap();
+    let service = Arc::new(
+        super::CanonicalV13ReadService::with_search_providers_for_test(vec![Arc::new(
+            SectionSearchProvider {
+                section,
+                calls: Arc::new(AtomicUsize::new(0)),
+            },
+        )]),
+    );
+    let result = invoke_exact_read_with_service(
+        root,
+        ToolIdentity::Search,
+        json!({"query":"Needle","role":"symbol","scope":"erf:ExternalReport"}),
+        service,
+    );
+    assert!(result.ok, "{result:?}");
+    let data = result.data.unwrap();
+    let hits = data["matches"][0]["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 4);
+    assert_eq!(
+        hits[0]["at"],
+        "erf:ExternalReport.SyntheticReport.Module.Object.Method.ReportNeedle.Body#L1"
+    );
+    assert_eq!(hits[0]["snippet"], snippet);
+    assert_eq!(hits[1]["location"]["kind"], "addressed");
+    assert!(hits[1]["limits"].is_array());
+    assert_eq!(hits[2]["location"]["kind"], "unaddressable");
+    assert_eq!(hits[3]["location"]["kind"], "unaddressable");
+    assert!(hits[1..].iter().all(|hit| hit.get("at").is_none()));
+    for (index, hit) in hits.iter().enumerate() {
+        assert_eq!(hit["rank"], index + 1);
+        assert_eq!(hit["attributes"], json!({"modality": "L"}));
+        assert!(hit["location"].get("path").is_none());
+    }
+    assert!(!data.to_string().contains(".bsl"));
+}
+
+/// rule: INV.APP.CODE-SEARCH-HIT-ADDRESS
+#[test]
 fn a_text_search_hit_opens_the_narrowest_body_line_address() {
     use unica_execution::invocation_store::ToolIdentity;
     let workspace = resolve_exact_workspace();

@@ -38,12 +38,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use unica_address::address::{NodeKind, QualifiedAddress};
+use unica_address::source_target::MetadataAddress;
 use unica_code_intelligence::candidate_lines::{CandidateCorpus, CandidateEnd, CandidatePattern};
 use unica_execution_contract::view_error::ViewError;
 use unica_navigation::result_store::SearchResume;
 use unica_refusal::RefusalCode;
+use unica_source_contract::portable_path::PortablePathExt;
 use unica_source_contract::read::{SourceDirectory, SourceEntry};
 use unica_source_contract::SourceSetKind;
+use unica_source_designer::module_layout::external_module_metadata_address;
 use unica_work_control::cancellation::CancellationToken;
 
 /// Invocation-local placement evidence. This value is not a read capability;
@@ -124,6 +127,30 @@ impl<'a> SearchHitOwners<'a> {
         }
     }
 
+    /// Invert an analyzer's file name through the same retained placement used by text search.
+    pub(in crate::infrastructure::daemon) fn external_module_target(
+        &mut self,
+        source: &ActorReadSourceCapability,
+        path: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<MetadataAddress>, ViewError> {
+        let relative = Path::new(path);
+        let layout = external_module_metadata_address(relative, self.source_kind);
+        if !layout.is_some_and(|target| {
+            target.ends_with(".ObjectModule") || target.ends_with(".FormModule")
+        }) {
+            return Ok(None);
+        }
+        let Some(proof) = self.external_module(source, relative, None, cancellation)? else {
+            return Ok(None);
+        };
+        let Some(logical) = proof.binding.logical_path(relative) else {
+            return Ok(None);
+        };
+        Ok(external_module_metadata_address(&logical, self.source_kind)
+            .and_then(|target| MetadataAddress::parse_logical(&target).ok()))
+    }
+
     /// Reuse the point locator's owner/child-registration proof. No full name
     /// directory or second XML-name resolver is built by text search.
     fn external_module(
@@ -164,7 +191,10 @@ impl<'a> SearchHitOwners<'a> {
                 Some(detail) => ViewError::detailed(detail, error.to_string()),
                 None => ViewError::new(error.code(), error.to_string()),
             })?;
-        let Some(entry) = entry.filter(|entry| entry.kind() == "Module") else {
+        let placed = relative.portable().to_string();
+        let Some(entry) = entry.filter(|entry| {
+            entry.kind() == "Module" && entry.placed_path() == Some(placed.as_str())
+        }) else {
             return Ok(None);
         };
         let at = QualifiedAddress::parse(entry.at())

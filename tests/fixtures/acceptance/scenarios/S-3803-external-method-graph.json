@@ -1,0 +1,199 @@
+{
+  "id": "S-3803-external-method-graph",
+  "issue": 3803,
+  "area": "Код BSL",
+  "task": "Проследить, кто вызывает метод объекта внешней обработки и отчёта, и открыть адрес вызванного метода",
+  "workspace": "tests/fixtures/acceptance/workspace-external",
+  "profile": "delivery",
+  "driver": "bsl-analyzer-external-navigation",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "epf:ExternalDataProcessor.Import.Module.Object.Method.НайтиОбъектImport"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "epf:ExternalDataProcessor.Import.Module.Object.Method.НайтиОбъектImport.Caller"
+        }
+      ],
+      "captures": {
+        "epfCaller": {
+          "pointer": "/data/branches/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.epfCaller"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/callGraph",
+          "eq": "ready"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "epf:ExternalDataProcessor.Import.Module.Object.Method.ВыполнитьImport"
+        },
+        {
+          "pointer": "/data/items/0/provenance",
+          "eq": "resolved"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "epf:ExternalDataProcessor.Import.Module.Object.Method.ВыполнитьImport"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/2/at",
+          "eq": "epf:ExternalDataProcessor.Import.Module.Object.Method.ВыполнитьImport.Callee"
+        }
+      ],
+      "captures": {
+        "epfCallee": {
+          "pointer": "/data/branches/2/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.epfCallee"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/callGraph",
+          "eq": "ready"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "epf:ExternalDataProcessor.Import.Module.Object.Method.НайтиОбъектImport"
+        },
+        {
+          "pointer": "/data/items/0/provenance",
+          "eq": "resolved"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "erf:ExternalReport.Sales.Module.Object.Method.НайтиОбъектSales"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/1/at",
+          "eq": "erf:ExternalReport.Sales.Module.Object.Method.НайтиОбъектSales.Caller"
+        }
+      ],
+      "captures": {
+        "erfCaller": {
+          "pointer": "/data/branches/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.erfCaller"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/callGraph",
+          "eq": "ready"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "erf:ExternalReport.Sales.Module.Object.Method.ВыполнитьSales"
+        },
+        {
+          "pointer": "/data/items/0/provenance",
+          "eq": "resolved"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "erf:ExternalReport.Sales.Module.Object.Method.ВыполнитьSales"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/2/at",
+          "eq": "erf:ExternalReport.Sales.Module.Object.Method.ВыполнитьSales.Callee"
+        }
+      ],
+      "captures": {
+        "erfCallee": {
+          "pointer": "/data/branches/2/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.erfCallee"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/callGraph",
+          "eq": "ready"
+        },
+        {
+          "pointer": "/data/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "erf:ExternalReport.Sales.Module.Object.Method.НайтиОбъектSales"
+        },
+        {
+          "pointer": "/data/items/0/provenance",
+          "eq": "resolved"
+        }
+      ]
+    }
+  ]
+}

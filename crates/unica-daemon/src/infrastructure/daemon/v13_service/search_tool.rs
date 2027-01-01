@@ -957,35 +957,163 @@ impl CanonicalV13ReadService {
                 return error_result_detailed(None, RefusalDetail::SourceUnreadable, error)
             }
         };
-        let project_hits = |hits: &[unica_code_intelligence::model::ProviderSearchHit]| -> Result<Vec<Map<String, Value>>, ViewError> {
-            use unica_source_contract::location::SourceLocation;
+        let project_hits = |hits: &[unica_code_intelligence::model::ProviderSearchHit]| {
             use unica_address::source_target::TargetKind;
-            let limited = || Map::from_iter([("limits".into(), json!(["The current source does not prove a Body range containing this provider snippet"]))]);
+            use unica_source_contract::location::SourceLocation;
             let mut projected = vec![Map::new(); hits.len()];
-            let mut groups = std::collections::BTreeMap::<String, (usize,QualifiedAddress,Vec<usize>)>::new();
-            for (index,hit) in hits.iter().enumerate() {
-                let SourceLocation::Addressed { source_set, metadata_path: Some(target), target_kind: TargetKind::Module } = &hit.location else { continue; };
-                projected[index] = limited();
-                let Some(source_index) = sources.iter().position(|source| source.source_set_name() == source_set) else { continue; };
-                let Ok(authority) = sources[source_index].logical_view_read_authority(cancellation) else { continue; };
-                let Some(module) = authority.module_address_for_source_target(target) else { continue; };
-                groups.entry(module.to_string()).or_insert_with(|| (source_index,module,Vec::new())).2.push(index);
+            let mut external_locations = vec![None; hits.len()];
+            let mut groups =
+                std::collections::BTreeMap::<String, (usize, QualifiedAddress, Vec<usize>)>::new();
+            let mut external_owners = sources
+                .iter()
+                .map(|source| {
+                    (role == ProviderRole::Symbol && source.source_kind().is_external())
+                        .then(|| source.search_hit_owners())
+                })
+                .collect::<Vec<_>>();
+            let mut external_modules = BTreeMap::new();
+            let unproven_body = || {
+                json!(["The current source does not prove a Body range containing this provider snippet"])
+            };
+
+            for (index, hit) in hits.iter().enumerate() {
+                let (source_set, provider_target) = match &hit.location {
+                    SourceLocation::Addressed {
+                        source_set,
+                        metadata_path: Some(target),
+                        target_kind: TargetKind::Module,
+                    } => (source_set, Some(target)),
+                    SourceLocation::Addressed { source_set, .. }
+                    | SourceLocation::Unaddressable { source_set, .. } => (source_set, None),
+                };
+                if provider_target.is_some() {
+                    projected[index].insert("limits".into(), unproven_body());
+                }
+                let Some(source_index) = sources
+                    .iter()
+                    .position(|source| source.source_set_name() == source_set)
+                else {
+                    continue;
+                };
+                let owners = external_owners[source_index].as_mut();
+                if owners.is_some()
+                    && hit
+                        .attributes
+                        .get("graphId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.starts_with("method/file/"))
+                {
+                    let mut attributes = hit.attributes.clone();
+                    attributes.remove("graphId");
+                    projected[index].insert("attributes".into(), json!(attributes));
+                }
+
+                let target = match (provider_target, &hit.location, owners) {
+                    (Some(target), _, _) => target,
+                    (None, SourceLocation::Unaddressable { path, .. }, Some(owners)) => {
+                        projected[index].insert(
+                            "location".into(),
+                            json!({
+                                "kind": "unaddressable", "sourceSet": source_set,
+                            }),
+                        );
+                        let target = match external_modules.entry((source_index, path.as_str())) {
+                            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                            std::collections::btree_map::Entry::Vacant(entry) => {
+                                let target = match owners.external_module_target(
+                                    &sources[source_index],
+                                    path,
+                                    cancellation,
+                                ) {
+                                    Ok(target) => target,
+                                    Err(error)
+                                        if matches!(
+                                            error.code(),
+                                            RefusalCode::Cancelled
+                                                | RefusalCode::DeadlineExceeded
+                                                | RefusalCode::ConcurrentChange
+                                        ) =>
+                                    {
+                                        return Err(error)
+                                    }
+                                    Err(_) => None,
+                                };
+                                entry.insert(target)
+                            }
+                        };
+                        let Some(target) = target else {
+                            continue;
+                        };
+                        target
+                    }
+                    _ => continue,
+                };
+                let Ok(authority) = sources[source_index].logical_view_read_authority(cancellation)
+                else {
+                    continue;
+                };
+                let Some(module) = authority.module_address_for_source_target(target) else {
+                    continue;
+                };
+                if provider_target.is_none() {
+                    // A placed XML descriptor need not be a registered child. The retained
+                    // Body read still has to admit the module before we name it.
+                    external_locations[index] = Some(SourceLocation::Addressed {
+                        source_set: source_set.clone(),
+                        metadata_path: Some(target.clone()),
+                        target_kind: TargetKind::Module,
+                    });
+                    projected[index].insert("limits".into(), unproven_body());
+                }
+                groups
+                    .entry(module.to_string())
+                    .or_insert_with(|| (source_index, module, Vec::new()))
+                    .2
+                    .push(index);
             }
             // Only the current module's semantic projection is retained.
             // Enrichment never changes provider order, ranks or snippets.
-            for (_, (source_index,module,indices)) in groups {
-                let Ok(authority) = sources[source_index].logical_view_read_authority(cancellation) else { continue; };
+            for (_, (source_index, module, indices)) in groups {
+                let Ok(authority) = sources[source_index].logical_view_read_authority(cancellation)
+                else {
+                    continue;
+                };
                 for index in indices {
                     let hit = &hits[index];
-                    if hit.line == 0 || hit.snippet.is_empty() { continue; }
-                    let Some(to) = hit.end_line.or_else(|| hit.line.checked_add(hit.snippet.lines().count().saturating_sub(1))) else { continue; };
+                    if hit.line == 0 || hit.snippet.is_empty() {
+                        continue;
+                    }
+                    let Some(to) = hit.end_line.or_else(|| {
+                        hit.line
+                            .checked_add(hit.snippet.lines().count().saturating_sub(1))
+                    }) else {
+                        continue;
+                    };
                     match authority.body_for_search_hit(&module, hit.line, to, &hit.snippet) {
-                        Ok(Some(body)) => {
-                            let at = if to == hit.line { format!("{body}#L{}", hit.line) } else { format!("{body}#L{}-L{to}", hit.line) };
-                            projected[index] = Map::from_iter([("at".into(),json!(at))]);
+                        Ok(body) => {
+                            if let Some(location) = external_locations[index].take() {
+                                projected[index].insert("location".into(), json!(location));
+                            }
+                            if let Some(body) = body {
+                                let at = if to == hit.line {
+                                    format!("{body}#L{}", hit.line)
+                                } else {
+                                    format!("{body}#L{}-L{to}", hit.line)
+                                };
+                                projected[index].remove("limits");
+                                projected[index].insert("at".into(), json!(at));
+                            }
                         }
-                        Ok(None) => {}
-                        Err(error) if matches!(error.code(), RefusalCode::Cancelled | RefusalCode::DeadlineExceeded | RefusalCode::ConcurrentChange) => return Err(error),
+                        Err(error)
+                            if matches!(
+                                error.code(),
+                                RefusalCode::Cancelled
+                                    | RefusalCode::DeadlineExceeded
+                                    | RefusalCode::ConcurrentChange
+                            ) =>
+                        {
+                            return Err(error)
+                        }
                         Err(_) => {}
                     }
                 }

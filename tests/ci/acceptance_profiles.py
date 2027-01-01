@@ -265,7 +265,14 @@ def select_profile(corpus, profile):
                    for step in scenario["wire"]):
                 raise ValueError(f"{scenario['id']}: runtime operations need an executable runtime driver")
         elif current == "delivery":
-            if driver == "bsl-analyzer-external" and workspace == EXTERNAL_WORKSPACE:
+            if driver == "bsl-analyzer-external-navigation" and workspace == EXTERNAL_WORKSPACE:
+                if "evaluation" in scenario or any(
+                    (step["tool"] == "unica.search" and step["args"].get("role") != "symbol")
+                    or step["tool"] not in {"unica.search", "unica.view"}
+                    for step in scenario["wire"]
+                ):
+                    raise ValueError(f"{scenario['id']}: invalid external navigation call")
+            elif driver == "bsl-analyzer-external" and workspace == EXTERNAL_WORKSPACE:
                 if "evaluation" in scenario or any(
                     step["tool"] != "unica.check"
                     or step["args"].get("at") not in EXTERNAL_CHECK_ADDRESSES
@@ -371,6 +378,29 @@ def stage_analyzer(plugin, *, builder=None, system=None, machine=None):
     return stage_tools(plugin, ("bsl-analyzer",), builder=builder, system=system, machine=machine)
 
 
+def prepare_external_navigation(workspace):
+    """Provide one resolved edge per object and a distinct symbol per registered form."""
+    for source_set, name in (("epf", "Import"), ("erf", "Sales")):
+        owner = workspace / source_set / name
+        modules = {
+            "Ext/ObjectModule.bsl": (
+                f"Процедура Выполнить{name}() Экспорт\n"
+                f"\tНайтиОбъект{name}();\nКонецПроцедуры\n\n"
+                f"Процедура НайтиОбъект{name}()\n\tСообщить(\"контроль\");\nКонецПроцедуры\n"
+            ),
+            "Forms/Main/Ext/Form/Module.bsl": (
+                "&НаКлиенте\nПроцедура ПриОткрытии(Отказ)\n"
+                f"\tНайтиФорму{name}();\nКонецПроцедуры\n\n"
+                f"&НаКлиенте\nПроцедура НайтиФорму{name}()\n\tСообщить(\"контроль\");\nКонецПроцедуры\n"
+            ),
+        }
+        for relative, content in modules.items():
+            path = owner / relative
+            expected = content.encode("utf-8")
+            if path.read_bytes() != expected:
+                path.write_bytes(expected)
+
+
 def stage_tools(plugin, names, *, builder=None, system=None, machine=None):
     """Provision the exact published engines named, without changing an installed plugin.
 
@@ -470,11 +500,20 @@ def completed_delivery_call(server, tool, arguments, label, *, retry_pending_ind
             if not retry_pending_index:
                 return response
             sections = (result.get("data") or {}).get("matches") or []
-            if not (result.get("ok") is False and len(sections) == 1
-                    and sections[0].get("role") == "symbol"
-                    and sections[0].get("provider") == "bsl-analyzer"
-                    and (sections[0].get("termination") or {}).get("code") == "dependencyPending"
-                    and (sections[0].get("termination") or {}).get("retryable") is True):
+            symbol_pending = (
+                result.get("ok") is False and len(sections) == 1
+                and sections[0].get("role") == "symbol"
+                and sections[0].get("provider") == "bsl-analyzer"
+                and (sections[0].get("termination") or {}).get("code") == "dependencyPending"
+                and (sections[0].get("termination") or {}).get("retryable") is True
+            )
+            data = result.get("data") or {}
+            graph_pending = (
+                tool == "unica.view" and result.get("ok") is True
+                and data.get("kind") in {"Caller", "Callee"}
+                and (data.get("props") or {}).get("callGraph") == "indexing"
+            )
+            if not (symbol_pending or graph_pending):
                 return response
             task_id = None
             next_tool, next_args = tool, arguments
