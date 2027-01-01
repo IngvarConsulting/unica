@@ -1,0 +1,717 @@
+{
+  "id": "S-1576-dcs-schema-declared-facts",
+  "issue": 1576,
+  "area": "СКД",
+  "task": "По адресам из отчёта сверить роли и ограничения полей, порядок, отбор и варианты значений параметров в списках и карточках. Проверить сохранность исходников.",
+  "workspace": "tests/fixtures/acceptance/workspace-dcs-schema-declared-facts",
+  "journey": {
+    "client": "agent",
+    "request": "Выясни, какие поля задают период в F05Report, как отбираются сегменты, можно ли группировать по ЕдиницеОтчета и как выбрать единицы количества.",
+    "outcome": "Регистратор задаёт основной период, ПериодГод дополнительный. Сегменты отбираются по способу формирования. Группировка по ЕдиницеОтчета запрещена. Количество можно показать в единицах хранения или отчёта, с учётом единиц измерения или без него.",
+    "last": 19
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sourceSets/0/name",
+          "eq": "cf"
+        },
+        {
+          "pointer": "/data/config/state",
+          "eq": "configured"
+        },
+        {
+          "pointer": "/next/0/tool",
+          "eq": "unica.view"
+        },
+        {
+          "pointer": "/next/0/args/at",
+          "eq": "cf:Configuration"
+        }
+      ],
+      "captures": {
+        "configuration": {
+          "pointer": "/next/0/args/at"
+        },
+        "before0": {
+          "file": "README.md",
+          "kind": "sha256"
+        },
+        "before1": {
+          "file": "src/cf/Configuration.xml",
+          "kind": "sha256"
+        },
+        "before2": {
+          "file": "src/cf/Languages/Русский.xml",
+          "kind": "sha256"
+        },
+        "before3": {
+          "file": "src/cf/Reports/F05Report.xml",
+          "kind": "sha256"
+        },
+        "before4": {
+          "file": "src/cf/Reports/F05Report/Templates/F05Schema.xml",
+          "kind": "sha256"
+        },
+        "before5": {
+          "file": "src/cf/Reports/F05Report/Templates/F05Schema/Ext/Template.xml",
+          "kind": "sha256"
+        },
+        "before6": {
+          "file": "v8project.yaml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.configuration"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Configuration"
+        },
+        {
+          "pointer": "/data/branches/35/at",
+          "eq": "cf:Report"
+        },
+        {
+          "pointer": "/data/branches/35/count",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "reports": {
+          "pointer": "/data/branches/35/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.reports"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "cf:Report.F05Report"
+        }
+      ],
+      "captures": {
+        "report": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.report"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/4/at",
+          "eq": "cf:Report.F05Report.Template"
+        },
+        {
+          "pointer": "/data/branches/4/count",
+          "eq": 1
+        }
+      ],
+      "captures": {
+        "templates": {
+          "pointer": "/data/branches/4/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.templates"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "cf:Report.F05Report.Template.F05Schema"
+        }
+      ],
+      "captures": {
+        "schema": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.schema"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/format",
+          "eq": "DataCompositionSchema"
+        }
+      ],
+      "captures": {
+        "sets": {
+          "pointer": "/data/branches/1/at"
+        },
+        "calculated": {
+          "pointer": "/data/branches/2/at"
+        },
+        "parameters": {
+          "pointer": "/data/branches/4/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.sets"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/title",
+          "eq": "НаборДанных"
+        }
+      ],
+      "captures": {
+        "dataset": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.dataset"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0/count",
+          "eq": 4
+        }
+      ],
+      "captures": {
+        "fields": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.fields"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "field": "ПериодГод",
+            "role": {
+              "periodNumber": 8,
+              "periodType": "Additional"
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "field": "Номенклатура",
+            "title": "ru = 'Номенклатура'",
+            "role": {
+              "dimension": true
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/2/props",
+          "eq": {
+            "field": "Регистратор",
+            "role": {
+              "periodNumber": 1,
+              "periodType": "Main",
+              "ignoreNullValues": true
+            },
+            "attributeUseRestriction": {
+              "condition": true
+            },
+            "orderExpression": [
+              {
+                "expression": "Регистратор",
+                "orderType": "Asc",
+                "autoOrder": false
+              }
+            ]
+          }
+        },
+        {
+          "pointer": "/data/items/3/props",
+          "eq": {
+            "field": "СегментНоменклатуры",
+            "type": "CatalogRef.СегментыНоменклатуры",
+            "inputParameters": [
+              {
+                "parameter": "ПараметрыВыбора",
+                "choiceParameters": [
+                  {
+                    "choiceParameter": "Отбор.СпособФормирования",
+                    "values": [
+                      {
+                        "valueType": "DesignTimeValue",
+                        "value": "ПериодическиОбновлять"
+                      },
+                      {
+                        "valueType": "DesignTimeValue",
+                        "value": "ФормироватьВручную"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "captures": {
+        "fields0": {
+          "pointer": "/data/items/0/at"
+        },
+        "fields1": {
+          "pointer": "/data/items/1/at"
+        },
+        "fields2": {
+          "pointer": "/data/items/2/at"
+        },
+        "fields3": {
+          "pointer": "/data/items/3/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.fields0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "field": "ПериодГод",
+            "role": {
+              "periodNumber": 8,
+              "periodType": "Additional"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.fields1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "field": "Номенклатура",
+            "title": "ru = 'Номенклатура'",
+            "role": {
+              "dimension": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.fields2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "field": "Регистратор",
+            "role": {
+              "periodNumber": 1,
+              "periodType": "Main",
+              "ignoreNullValues": true
+            },
+            "attributeUseRestriction": {
+              "condition": true
+            },
+            "orderExpression": [
+              {
+                "expression": "Регистратор",
+                "orderType": "Asc",
+                "autoOrder": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.fields3"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "field": "СегментНоменклатуры",
+            "type": "CatalogRef.СегментыНоменклатуры",
+            "inputParameters": [
+              {
+                "parameter": "ПараметрыВыбора",
+                "choiceParameters": [
+                  {
+                    "choiceParameter": "Отбор.СпособФормирования",
+                    "values": [
+                      {
+                        "valueType": "DesignTimeValue",
+                        "value": "ПериодическиОбновлять"
+                      },
+                      {
+                        "valueType": "DesignTimeValue",
+                        "value": "ФормироватьВручную"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.calculated"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "expression": "Номенклатура.ЕдиницаИзмерения",
+            "title": "ru = 'Единица отчета'",
+            "useRestriction": {
+              "field": true,
+              "condition": true,
+              "group": true,
+              "order": true
+            }
+          }
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "expression": "Номенклатура.ЕдиницаХранения"
+          }
+        }
+      ],
+      "captures": {
+        "calculated0": {
+          "pointer": "/data/items/0/at"
+        },
+        "calculated1": {
+          "pointer": "/data/items/1/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.calculated0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "expression": "Номенклатура.ЕдиницаИзмерения",
+            "title": "ru = 'Единица отчета'",
+            "useRestriction": {
+              "field": true,
+              "condition": true,
+              "group": true,
+              "order": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.calculated1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "expression": "Номенклатура.ЕдиницаХранения"
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.parameters"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/props",
+          "eq": {
+            "type": "Number",
+            "value": null,
+            "expression": null,
+            "availableAsField": null,
+            "useRestriction": false,
+            "use": "Always",
+            "availableValues": [
+              {
+                "value": null,
+                "presentation": "ru = 'В единицах хранения'"
+              },
+              {
+                "value": 1,
+                "presentation": "ru = 'В единицах для отчетов'",
+                "valueType": "xs:decimal"
+              }
+            ]
+          }
+        },
+        {
+          "pointer": "/data/items/1/props",
+          "eq": {
+            "type": "Boolean",
+            "value": null,
+            "expression": null,
+            "availableAsField": null,
+            "useRestriction": false,
+            "use": "Always",
+            "availableValues": [
+              {
+                "value": true,
+                "presentation": "ru = 'С учетом единиц измерения'",
+                "valueType": "xs:boolean"
+              },
+              {
+                "value": false,
+                "presentation": "ru = 'Без учета единиц измерения'",
+                "valueType": "xs:boolean"
+              }
+            ]
+          }
+        },
+        {
+          "pointer": "/data/items/2/props",
+          "eq": {
+            "type": null,
+            "value": null,
+            "expression": null,
+            "availableAsField": false,
+            "useRestriction": false
+          }
+        }
+      ],
+      "captures": {
+        "parameters0": {
+          "pointer": "/data/items/0/at"
+        },
+        "parameters1": {
+          "pointer": "/data/items/1/at"
+        },
+        "parameters2": {
+          "pointer": "/data/items/2/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.parameters0"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "type": "Number",
+            "value": null,
+            "expression": null,
+            "availableAsField": null,
+            "useRestriction": false,
+            "use": "Always",
+            "availableValues": [
+              {
+                "value": null,
+                "presentation": "ru = 'В единицах хранения'"
+              },
+              {
+                "value": 1,
+                "presentation": "ru = 'В единицах для отчетов'",
+                "valueType": "xs:decimal"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.parameters1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "type": "Boolean",
+            "value": null,
+            "expression": null,
+            "availableAsField": null,
+            "useRestriction": false,
+            "use": "Always",
+            "availableValues": [
+              {
+                "value": true,
+                "presentation": "ru = 'С учетом единиц измерения'",
+                "valueType": "xs:boolean"
+              },
+              {
+                "value": false,
+                "presentation": "ru = 'Без учета единиц измерения'",
+                "valueType": "xs:boolean"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.parameters2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props",
+          "eq": {
+            "type": null,
+            "value": null,
+            "expression": null,
+            "availableAsField": false,
+            "useRestriction": false
+          }
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "README.md",
+          "kind": "sha256",
+          "eq": "$capture.before0"
+        },
+        {
+          "path": "src/cf/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.before1"
+        },
+        {
+          "path": "src/cf/Languages/Русский.xml",
+          "kind": "sha256",
+          "eq": "$capture.before2"
+        },
+        {
+          "path": "src/cf/Reports/F05Report.xml",
+          "kind": "sha256",
+          "eq": "$capture.before3"
+        },
+        {
+          "path": "src/cf/Reports/F05Report/Templates/F05Schema.xml",
+          "kind": "sha256",
+          "eq": "$capture.before4"
+        },
+        {
+          "path": "src/cf/Reports/F05Report/Templates/F05Schema/Ext/Template.xml",
+          "kind": "sha256",
+          "eq": "$capture.before5"
+        },
+        {
+          "path": "v8project.yaml",
+          "kind": "sha256",
+          "eq": "$capture.before6"
+        }
+      ]
+    }
+  ]
+}

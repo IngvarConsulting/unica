@@ -245,3 +245,111 @@ fn profile_guard_detects_unknown_props_changed_operands_and_wrong_anonymous_cont
         vec!["facets"]
     );
 }
+
+#[test]
+fn dcs_schema_declared_facts_match_their_own_operand_or_are_read_only() {
+    let fixture = Fixture::new("workspace-dcs-schema-declared-facts");
+    let runtime = runtime();
+    for (suffix, keys) in [
+        (
+            "DataSet.НаборДанных.Field.Регистратор",
+            &[
+                ("role", "fieldRole.set"),
+                ("attributeUseRestriction", "field.set"),
+                ("orderExpression", ""),
+            ][..],
+        ),
+        (
+            "DataSet.НаборДанных.Field.СегментНоменклатуры",
+            &[("type", "field.set"), ("inputParameters", "")][..],
+        ),
+        (
+            "CalculatedField.ЕдиницаОтчета",
+            &[("useRestriction", "calculatedField.set")][..],
+        ),
+        (
+            "Parameter.ЕдиницыКоличества",
+            &[
+                ("availableValues", "parameter.set"),
+                ("use", "parameter.set"),
+            ][..],
+        ),
+    ] {
+        let at = format!("cf:Report.F05Report.Template.F05Schema.{suffix}");
+        let address = QualifiedAddress::parse(&at).unwrap();
+        let kind = address.segments().last().unwrap().kind();
+        let data = view(&runtime, &fixture, &at);
+        assert_read_profile(&runtime, &fixture, &data);
+        for &(name, op) in keys {
+            assert!(data["props"].get(name).is_some(), "{at}: {name}");
+            let spec = structured_properties::property(
+                LogicalReader::Dcs,
+                kind,
+                &address,
+                &data["props"],
+                name,
+            )
+            .unwrap();
+            match spec.role {
+                PropertyRole::WriteName {
+                    operation,
+                    target: WriteTarget::SelfNode,
+                    payload: "/properties/values/properties",
+                } => assert_eq!(operation, op),
+                PropertyRole::Observed(_) if op.is_empty() => {
+                    let can = contract(&runtime, &fixture, &at, "field.set");
+                    assert!(can["argsSchema"]["properties"]["values"]["properties"]
+                        .get(name)
+                        .is_none());
+                }
+                role => panic!("{at}: unexpected role for {name}: {role:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn dcs_schema_declared_facts_read_whole_at_the_advertised_property_address() {
+    let fixture = Fixture::new("workspace-dcs-schema-declared-facts");
+    let xml = fixture
+        .source
+        .join("cf/Reports/F05Report/Templates/F05Schema/Ext/Template.xml");
+    let text = "Я".repeat(1025);
+    let source = std::fs::read_to_string(&xml)
+        .unwrap()
+        .replace("ПериодическиОбновлять", &text)
+        .replace("В единицах хранения", &text);
+    std::fs::write(&xml, source).unwrap();
+    let runtime = runtime();
+    for (owner, key, path, expected) in [
+        (
+            "DataSet.НаборДанных.Field.СегментНоменклатуры",
+            "inputParameters",
+            "/0/choiceParameters/0/values/0/value",
+            text.clone(),
+        ),
+        (
+            "Parameter.ЕдиницыКоличества",
+            "availableValues",
+            "/0/presentation",
+            format!("ru = '{text}'"),
+        ),
+        (
+            "DataSet.НаборДанных.Parameter.ЕдиницыКоличества",
+            "availableValues",
+            "/0/presentation",
+            format!("ru = '{text}'"),
+        ),
+    ] {
+        let at = format!("cf:Report.F05Report.Template.F05Schema.{owner}");
+        let property_at = format!("{at}.Props.{key}");
+        let detail = view(&runtime, &fixture, &at);
+        assert!(
+            detail["limits"].to_string().contains(&property_at),
+            "{detail}"
+        );
+        let whole = view(&runtime, &fixture, &property_at);
+        assert_eq!(whole["at"], property_at);
+        assert_eq!(whole["props"][key].pointer(path).unwrap(), &expected);
+    }
+}

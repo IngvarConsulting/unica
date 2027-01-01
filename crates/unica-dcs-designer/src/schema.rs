@@ -366,23 +366,7 @@ fn dcs_info_flag(node: roxmltree::Node<'_, '_>, tag: &str, ns_schema: &str) -> O
         })
 }
 
-/// The uses a structured `useRestriction` bars. Each child set to `true` names
-/// one barred use; `None` when the element is absent, so an unrestricted field
-/// and a field that says nothing stay distinguishable.
-fn dcs_info_restrictions(
-    node: roxmltree::Node<'_, '_>,
-    tag: &str,
-    ns_schema: &str,
-) -> Option<Vec<String>> {
-    unica_xml_format::read::child_element_in_namespace(node, tag, ns_schema).map(|restriction| {
-        restriction
-            .children()
-            .filter(|child| child.is_element())
-            .filter(|child| dcs_text_of(*child).trim() == "true")
-            .map(|child| child.tag_name().name().to_string())
-            .collect()
-    })
-}
+mod declared;
 
 /// Order items of one variant: the field and, when declared, its direction.
 fn dcs_info_order_items(
@@ -428,7 +412,15 @@ fn dcs_info_data_set(data_set: roxmltree::Node<'_, '_>, ns_schema: &str) -> DcsI
         fields: unica_xml_format::read::child_elements_in_namespace(data_set, "field", ns_schema)
             .into_iter()
             .filter_map(|field| {
+                let mut declared = declared::Declarations::default();
                 Some(DcsInfoField {
+                    role: declared.role(field),
+                    attribute_use_restriction: declared
+                        .restriction(field, "attributeUseRestriction"),
+                    type_name: declared.field_type(field),
+                    order_expression: declared.order(field),
+                    input_parameters: declared.inputs(field),
+                    incomplete_properties: declared.incomplete,
                     data_path: dcs_info_child_text(field, "dataPath", ns_schema)?,
                     field: dcs_info_child_text(field, "field", ns_schema),
                     title: unica_xml_format::read::child_element_in_namespace(
@@ -509,6 +501,8 @@ fn dcs_info_collect(
         )
         .into_iter()
         .filter_map(|field| {
+            let mut declared = declared::Declarations::default();
+            let use_restriction = declared.restriction(field, "useRestriction");
             Some(DcsInfoCalculatedField {
                 data_path: dcs_info_child_text(field, "dataPath", ns_schema)?,
                 expression: unica_xml_format::read::child_element_in_namespace(
@@ -522,7 +516,15 @@ fn dcs_info_collect(
                     field, "title", ns_schema,
                 )
                 .and_then(dcs_info_caption),
-                restrictions: dcs_info_restrictions(field, "useRestriction", ns_schema),
+                restrictions: use_restriction.as_ref().map(|flags| {
+                    flags
+                        .iter()
+                        .filter(|(_, value)| value.as_bool() == Some(true))
+                        .map(|(name, _)| name.clone())
+                        .collect()
+                }),
+                use_restriction,
+                incomplete_properties: declared.incomplete,
             })
         })
         .collect(),
@@ -552,24 +554,33 @@ fn dcs_info_collect(
             ns_schema,
         )
         .into_iter()
-        .map(|param| DcsInfoParameter {
-            name: unica_xml_format::read::child_element_in_namespace(param, "name", ns_schema)
-                .map(dcs_text_of)
-                .unwrap_or_default(),
-            type_name: unica_xml_format::read::child_element_in_namespace(
-                param,
-                "valueType",
-                ns_schema,
-            )
-            .map(dcs_info_compact_type)
-            .and_then(dcs_info_opt),
-            title: unica_xml_format::read::child_element_in_namespace(param, "title", ns_schema)
+        .map(|param| {
+            let mut declared = declared::Declarations::default();
+            DcsInfoParameter {
+                available_values: declared.available_values(param),
+                usage: declared.usage(param),
+                incomplete_properties: declared.incomplete,
+                name: unica_xml_format::read::child_element_in_namespace(param, "name", ns_schema)
+                    .map(dcs_text_of)
+                    .unwrap_or_default(),
+                type_name: unica_xml_format::read::child_element_in_namespace(
+                    param,
+                    "valueType",
+                    ns_schema,
+                )
+                .map(dcs_info_compact_type)
+                .and_then(dcs_info_opt),
+                title: unica_xml_format::read::child_element_in_namespace(
+                    param, "title", ns_schema,
+                )
                 .and_then(dcs_info_caption),
-            value_type: unica_xml_format::read::child_element_in_namespace(
-                param, "value", ns_schema,
-            )
-            .and_then(dcs_info_text_type),
-            value: unica_xml_format::read::child_element_in_namespace(param, "value", ns_schema)
+                value_type: unica_xml_format::read::child_element_in_namespace(
+                    param, "value", ns_schema,
+                )
+                .and_then(dcs_info_text_type),
+                value: unica_xml_format::read::child_element_in_namespace(
+                    param, "value", ns_schema,
+                )
                 .map_or(Some(serde_json::Value::Null), |node| {
                     let text_type = dcs_info_text_type(node);
                     if dcs_info_nil(node) && text_type.is_some() {
@@ -583,22 +594,23 @@ fn dcs_info_collect(
                     };
                     text.map(serde_json::Value::String)
                 }),
-            expression: unica_xml_format::read::child_element_in_namespace(
-                param,
-                "expression",
-                ns_schema,
-            )
-            .map(dcs_all_text)
-            .and_then(dcs_info_opt),
-            restricted: unica_xml_format::read::child_element_in_namespace(
-                param,
-                "useRestriction",
-                ns_schema,
-            )
-            .map(dcs_text_of)
-            .as_deref()
-                == Some("true"),
-            available_as_field: dcs_info_flag(param, "availableAsField", ns_schema),
+                expression: unica_xml_format::read::child_element_in_namespace(
+                    param,
+                    "expression",
+                    ns_schema,
+                )
+                .map(dcs_all_text)
+                .and_then(dcs_info_opt),
+                restricted: unica_xml_format::read::child_element_in_namespace(
+                    param,
+                    "useRestriction",
+                    ns_schema,
+                )
+                .map(dcs_text_of)
+                .as_deref()
+                    == Some("true"),
+                available_as_field: dcs_info_flag(param, "availableAsField", ns_schema),
+            }
         })
         .collect(),
         // Every element below `settingsVariant` belongs to the settings
