@@ -3376,7 +3376,8 @@ mod tests {
             1
         );
         for query in ["Module.bsl", "HiddenSymbol"] {
-            assert!(index.find(FindRequest::new(query).unwrap()).is_nearest());
+            let found = index.find(FindRequest::new(query).unwrap());
+            assert!(found.candidates().is_empty(), "{query}: {found:?}");
         }
         assert_eq!(
             index

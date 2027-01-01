@@ -266,6 +266,20 @@ pub(crate) fn spelled(token: &str) -> Option<NodeKind> {
         .map(|(kind, _)| *kind)
 }
 
+/// Вид по тому же написанию без учёта регистра. Для поиска по неточному
+/// имени: адрес по-прежнему разбирает [`NodeKind::parse`].
+pub fn spelled_in_any_case(token: &str) -> Option<NodeKind> {
+    let token = token.to_lowercase();
+    DECLARED
+        .iter()
+        .find(|(_, declaration)| {
+            std::iter::once(&declaration.tag)
+                .chain(declaration.russian)
+                .any(|spelling| spelling.to_lowercase() == token)
+        })
+        .map(|(kind, _)| *kind)
+}
+
 #[derive(Clone, Copy)]
 enum Order {
     ChildObjects,

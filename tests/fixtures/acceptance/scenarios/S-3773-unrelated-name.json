@@ -1,0 +1,40 @@
+{
+  "id": "S-3773-unrelated-name",
+  "issue": 3773,
+  "area": "Навигация и чтение",
+  "task": "Узнать, что в конфигурации нет имени, похожего на искомое.",
+  "wire": [
+    {
+      "tool": "unica.search",
+      "args": {
+        "corpus": "names",
+        "query": "qqqqq"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/approximate",
+          "eq": false
+        },
+        {
+          "pointer": "/data/matches",
+          "eq": []
+        },
+        {
+          "pointer": "/data/totals",
+          "absent": true
+        },
+        {
+          "pointer": "/data/sourceCoverage/complete",
+          "eq": true
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    }
+  ]
+}
