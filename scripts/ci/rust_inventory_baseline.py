@@ -26,6 +26,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import github_api  # noqa: E402
+
 ARTIFACT = "ci-rust-inventory-"
 # Ночь публикует базу от своего имени, вызывая `release.yml`. Прежний файл читается,
 # пока его артефакты не истекут: первый прогон сравнивается с его базой.
@@ -60,7 +63,7 @@ class ExpiredPlans(ValueError):
 
 
 def gh(*args: str) -> str:
-    completed = subprocess.run(["gh", *args], capture_output=True, text=True)
+    completed = github_api.read(list(args))
     if completed.returncode != 0:
         error = NotFound if "HTTP 404" in completed.stderr else RuntimeError
         raise error(f"gh {' '.join(args[:2])} failed: {completed.stderr.strip()}")

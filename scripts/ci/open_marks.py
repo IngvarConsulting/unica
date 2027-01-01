@@ -36,6 +36,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import github_api  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 CODE_SUFFIXES = (".rs", ".py", ".sh", ".ps1", ".yml", ".yaml", ".toml", ".js", ".ts", ".bsl")
 # Слово и скобка разделены, чтобы этот файл сам не нёс пометки.
@@ -146,8 +149,7 @@ def release_refusal(found: list[Mark], sha: str, release: tuple[str, str, str] =
 
 
 def issue_state(repository: str, number: int) -> str:
-    completed = subprocess.run(["gh", "api", f"repos/{repository}/issues/{number}"],
-                               capture_output=True, text=True, encoding="utf-8", check=False)
+    completed = github_api.read(["api", f"repos/{repository}/issues/{number}"])
     if completed.returncode != 0:
         if "404" in completed.stderr or "Not Found" in completed.stderr:
             return MISSING
@@ -164,8 +166,8 @@ def event_description(repository: str) -> str:
     if os.environ.get("GITHUB_EVENT_NAME") != "pull_request" or not path:
         return ""
     number = json.loads(Path(path).read_text(encoding="utf-8"))["pull_request"]["number"]
-    completed = subprocess.run(["gh", "api", f"repos/{repository}/pulls/{number}", "--jq", '.body // ""'],
-                               capture_output=True, text=True, encoding="utf-8", check=True)
+    completed = github_api.read(["api", f"repos/{repository}/pulls/{number}", "--jq", '.body // ""'])
+    completed.check_returncode()
     return completed.stdout
 
 

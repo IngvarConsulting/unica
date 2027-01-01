@@ -21,6 +21,8 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import github_api  # noqa: E402
 
 LINE_BRANCH = re.compile(r"\Arelease-v(\d+)\.(\d+)\Z")
 # Линия патчей живёт ещё месяц после того, как вышла следующая minor.
@@ -36,12 +38,8 @@ def gh(repo: str, path: str) -> list:
     внутри строки.
     """
     endpoint = f"repos/{repo}/{path}" if path else f"repos/{repo}"
-    result = subprocess.run(
-        ["gh", "api", endpoint, "--paginate", "--slurp"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    result = github_api.read(["api", endpoint, "--paginate", "--slurp"])
+    result.check_returncode()
     pages = json.loads(result.stdout)
     merged: list = []
     for page in pages:
