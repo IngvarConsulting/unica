@@ -1,5 +1,6 @@
 #![allow(clippy::result_large_err)]
 //! Хеш и состав наборов получают из одного чтения проектного файла.
+mod registrars;
 use super::super::v13_infobase_exports::{
     digest_with_observer, open_workspace_file, CONFIG_NAME, LOCAL_CONFIG_NAME,
 };
