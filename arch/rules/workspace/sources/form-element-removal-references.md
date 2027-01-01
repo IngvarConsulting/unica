@@ -1,6 +1,5 @@
 ---
 id: INV.SOURCE.FORM-ELEMENT-REMOVAL-REFERENCES
-gap: https://github.com/IngvarConsulting/unica/issues/1937
 ---
 
 # Удаление элемента не оставляет поддержанные ссылки формы без цели
@@ -11,5 +10,4 @@ gap: https://github.com/IngvarConsulting/unica/issues/1937
 и связи `AdditionSource/Item`, включая имена с точками.
 
 Это проверка поддержанных связей XML формы, а не поиск всех обращений
-в BSL-коде. На каноническом удалении элемента формы отказ по оставшейся
-ссылке пока не проверен; это разрыв.
+в BSL-коде.

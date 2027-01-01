@@ -21,3 +21,7 @@ pub mod test_support;
 mod column_add;
 mod column_type;
 pub mod default_forms;
+
+#[cfg(test)]
+#[path = "../tests/platform/form_removal.rs"]
+mod form_removal;

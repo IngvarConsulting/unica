@@ -65,8 +65,10 @@ fn owner_forms_and_slots(source: &Path) -> (Vec<String>, BTreeMap<String, String
     (forms, slots)
 }
 
-#[test]
-fn canonical_form_lifecycle_preserves_companions_and_removes_the_entire_resource() {
+#[path = "form_lifecycle_tests/removal.rs"]
+mod removal;
+
+fn order_workspace() -> tempfile::TempDir {
     let workspace = tempfile::tempdir().unwrap();
     let source = workspace.path().join("src");
     for directory in ["Documents/Order/Ext", "Languages", "Adjacent"] {
@@ -99,6 +101,13 @@ fn canonical_form_lifecycle_preserves_companions_and_removes_the_entire_resource
     .unwrap();
     std::fs::write(source.join("Adjacent/opaque.bin"), b"\0\xffneighbor\r\n").unwrap();
 
+    workspace
+}
+
+#[test]
+fn canonical_form_lifecycle_preserves_companions_and_removes_the_entire_resource() {
+    let workspace = order_workspace();
+    let source = workspace.path().join("src");
     let runtime = V5CanonicalInvocationRuntime::new(
         Arc::new(crate::infrastructure::daemon::v13_service::CanonicalV13ReadService::default()),
         Arc::new(TokioClock),
