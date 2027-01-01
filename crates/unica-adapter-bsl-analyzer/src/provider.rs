@@ -335,6 +335,19 @@ impl CodeIntelligenceProvider for BslAnalyzerProvider<'_> {
         Ok(outcome)
     }
 
+    fn symbol_suggestions(
+        &self,
+        name: &str,
+        context: &CodeIntelligenceContext,
+        request: &unica_code_intelligence::symbols::SymbolRequestContext<'_>,
+    ) -> Vec<String> {
+        if has_targeted_search_scope(context) {
+            return Vec::new();
+        }
+        crate::symbols::BslAnalyzerSymbols::new(self.client, context.clone())
+            .method_suggestions(name, request)
+    }
+
     fn search(
         &self,
         request: &SearchRequest,

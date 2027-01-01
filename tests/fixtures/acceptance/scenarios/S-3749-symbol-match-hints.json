@@ -1,0 +1,133 @@
+{
+  "id": "S-3749-symbol-match-hints",
+  "issue": 3749,
+  "area": "Код BSL",
+  "task": "Отличить определение метода от упоминания и уточнить неполное имя",
+  "workspace": "tests/fixtures/acceptance/workspace-symbol",
+  "profile": "delivery",
+  "driver": "bsl-analyzer",
+  "wire": [
+    {
+      "tool": "unica.search",
+      "args": {
+        "query": "TargetMethod",
+        "role": "symbol",
+        "ignoreCase": true,
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/status",
+          "eq": "ok"
+        },
+        {
+          "pointer": "/data/matches/0/searchComplete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/matches/0/matches/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/matches/0/matches/returned",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/symbol",
+          "eq": "TargetMethod"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/match",
+          "eq": "definition"
+        },
+        {
+          "pointer": "/data/matches/0/hits/1/symbol",
+          "eq": "Direct"
+        },
+        {
+          "pointer": "/data/matches/0/hits/1/match",
+          "eq": "reference"
+        }
+      ]
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "query": "MissingMethod",
+        "role": "symbol",
+        "ignoreCase": true,
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/status",
+          "eq": "ok"
+        },
+        {
+          "pointer": "/data/matches/0/searchComplete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/matches/0/matches/total",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/matches/0/matches/returned",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/symbol",
+          "eq": "Mentions"
+        },
+        {
+          "pointer": "/data/matches/0/hits/0/match",
+          "eq": "reference"
+        }
+      ]
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "query": "TargetMetho",
+        "role": "symbol",
+        "ignoreCase": true,
+        "limit": 50
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/status",
+          "eq": "empty"
+        },
+        {
+          "pointer": "/data/matches/0/searchComplete",
+          "eq": true
+        },
+        {
+          "pointer": "/data/matches/0/matches/total",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/matches/0/matches/returned",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/matches/0/hits",
+          "eq": []
+        },
+        {
+          "pointer": "/data/matches/0/suggestions/0",
+          "eq": "TargetMethod"
+        }
+      ]
+    }
+  ]
+}

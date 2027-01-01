@@ -2123,6 +2123,83 @@ fn body_line_read_validates_the_tail_and_continuation_reopens_exact_bytes() {
 
 /// rule: INV.APP.CODE-SEARCH-HIT-ADDRESS
 #[test]
+fn symbol_match_requires_the_current_declaration_after_a_rename() {
+    use unica_address::source_target::{MetadataAddress, TargetKind};
+    use unica_code_intelligence::model::ProviderSearchHit;
+    use unica_execution::invocation_store::ToolIdentity;
+    use unica_source_contract::location::SourceLocation;
+
+    let workspace = resolve_exact_workspace();
+    let path = workspace
+        .path()
+        .join("src/CommonModules/Probe/Ext/Module.bsl");
+    let hits = [(1, "Процедура Needle()"), (2, "Needle();")]
+        .into_iter()
+        .map(|(line, snippet)| ProviderSearchHit {
+            rank: Some(line),
+            provider_score: None,
+            location: SourceLocation::Addressed {
+                source_set: "main".into(),
+                metadata_path: Some(
+                    MetadataAddress::parse_logical("CommonModule.Probe.Module").unwrap(),
+                ),
+                target_kind: TargetKind::Module,
+            },
+            line,
+            end_line: None,
+            symbol: Some("Needle".into()),
+            kind: Some("procedure".into()),
+            snippet: snippet.into(),
+            attributes: Default::default(),
+        })
+        .collect();
+    let section = ProviderSearchSection::complete(
+        ProviderIdentity::new(ProviderRole::Symbol, "fixture"),
+        SearchRanking::Provider,
+        SearchOrdering::Provider,
+        hits,
+        vec![],
+    )
+    .unwrap();
+    let service = Arc::new(
+        super::CanonicalV13ReadService::with_search_providers_for_test(vec![Arc::new(
+            SectionSearchProvider {
+                section,
+                calls: Default::default(),
+            },
+        )]),
+    );
+    for name in ["Needle", "Pong"] {
+        std::fs::write(
+            &path,
+            format!("Процедура {name}()\n    Needle();\nКонецПроцедуры\n"),
+        )
+        .unwrap();
+        let result = invoke_exact_read_with_service(
+            workspace.path(),
+            ToolIdentity::Search,
+            json!({"query":"Needle","role":"symbol","scope":"main:CommonModule.Probe"}),
+            service.clone(),
+        );
+        assert!(result.ok, "{result:?}");
+        let data = result.data.unwrap();
+        let s = &data["matches"][0];
+        assert_eq!(s["matches"]["total"], 2);
+        let hit = &s["hits"][0];
+        assert_eq!(hit["rank"], 1);
+        assert_eq!(hit["symbol"], "Needle");
+        assert!(s["hits"][1].get("match").is_none());
+        if name == "Needle" {
+            assert_eq!(hit["match"], "definition");
+        } else {
+            assert!(hit.get("at").is_none());
+            assert!(hit.get("match").is_none(), "{hit}");
+        }
+    }
+}
+
+/// rule: INV.APP.CODE-SEARCH-HIT-ADDRESS
+#[test]
 fn body_line_provider_search_uses_current_spans_and_preserves_evidence() {
     use unica_address::source_target::{MetadataAddress, TargetKind};
     use unica_code_intelligence::model::ProviderSearchHit;
@@ -3207,6 +3284,20 @@ struct CountingSearchProvider {
 }
 
 impl CodeIntelligenceProvider for CountingSearchProvider {
+    fn symbol_suggestions(
+        &self,
+        name: &str,
+        _: &CodeIntelligenceContext,
+        _: &unica_code_intelligence::symbols::SymbolRequestContext<'_>,
+    ) -> Vec<String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        match name {
+            "Needle" => panic!("optional supplier failed"),
+            "Unavailable" => Vec::new(),
+            _ => vec![format!("{name}Method")],
+        }
+    }
+
     fn identity(&self) -> ProviderIdentity {
         self.identity.clone()
     }
@@ -3267,6 +3358,80 @@ fn selected_role_test_context() -> CodeIntelligenceContext {
 }
 
 #[test]
+fn symbol_suggestions_honor_cancellation_and_the_original_deadline() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(CountingSearchProvider {
+        identity: ProviderIdentity::new(ProviderRole::Symbol, "symbols"),
+        calls: Arc::clone(&calls),
+        fails: false,
+    });
+    let registry = CodeIntelligenceRegistry::new(vec![provider]).unwrap();
+    let token = CancellationToken::new();
+    let suggest = |name, duration| {
+        super::symbol_matches::suggestions(
+            &registry,
+            name,
+            [selected_role_test_context()],
+            5,
+            ProviderDeadline::from_budget(duration),
+            &token,
+        )
+    };
+    let budget = Duration::from_secs(1);
+    assert!(suggest("Target", Duration::ZERO).is_none());
+    assert!(suggest("Target Method", budget).is_none());
+    assert_eq!(&*suggest("Target", budget).unwrap(), ["TargetMethod"]);
+    token.cancel();
+    assert!(suggest("Target", budget).is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn symbol_suggestions_failure_keeps_the_complete_empty_result() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let registry = CodeIntelligenceRegistry::new(vec![Arc::new(CountingSearchProvider {
+        identity: ProviderIdentity::new(ProviderRole::Symbol, "symbols"),
+        calls: Arc::clone(&calls),
+        fails: false,
+    })])
+    .unwrap();
+    let token = CancellationToken::new();
+    let context = selected_role_test_context();
+    let budget = Duration::from_secs(1);
+    let mut execution = super::search_selected_role(
+        &registry,
+        ProviderRole::Symbol,
+        &SearchRequest {
+            query: "Needle".into(),
+            limit: 7,
+        },
+        &context,
+        &token,
+        CodeIntelligenceDeadlines::for_test(budget),
+    )
+    .unwrap();
+    assert!(execution.ok);
+    let section = &mut execution.result.sections[0];
+    assert_eq!(
+        section.status,
+        unica_code_intelligence::model::ProviderSectionStatus::Empty
+    );
+    let before = section.clone();
+    for query in ["Needle", "Unavailable"] {
+        section.suggestions = super::symbol_matches::suggestions(
+            &registry,
+            query,
+            [context.clone()],
+            7,
+            ProviderDeadline::from_budget(budget),
+            &token,
+        );
+        assert_eq!(section, &before);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+#[test]
 fn explicit_search_roles_name_only_the_engine_they_execute() {
     let lock_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../plugins/unica/third-party/tools.lock.json");
@@ -3305,7 +3470,7 @@ fn public_role_search_runs_only_selected_provider_and_cannot_use_a_neighbor_succ
                 })
                 .collect();
             let execution = super::search_selected_role(
-                CodeIntelligenceRegistry::new(providers).unwrap(),
+                &CodeIntelligenceRegistry::new(providers).unwrap(),
                 selected_role,
                 &SearchRequest {
                     query: "Needle".into(),
@@ -3407,7 +3572,7 @@ fn selected_role_search_does_not_start_a_provider_after_parent_cancellation() {
     let cancellation = CancellationToken::new();
     cancellation.cancel();
     let error = super::search_selected_role(
-        CodeIntelligenceRegistry::new(vec![provider]).unwrap(),
+        &CodeIntelligenceRegistry::new(vec![provider]).unwrap(),
         ProviderRole::Lexical,
         &SearchRequest {
             query: "Needle".into(),

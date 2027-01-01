@@ -579,6 +579,9 @@ pub struct ProviderSearchSection {
     pub ordering: SearchOrdering,
     pub matches: SearchMatchCount,
     pub hits: Vec<ProviderSearchHit>,
+    /// Alternative method names for a complete miss. Never counted as hits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestions: Option<Box<[String]>>,
     pub diagnostics: Vec<String>,
     /// Freshness against current workspace sources, when this provider can
     /// identify it. An index answer can be complete for its build while its
@@ -698,6 +701,7 @@ impl ProviderSearchSection {
             ordering,
             matches,
             hits,
+            suggestions: None,
             diagnostics,
             index_freshness: None,
             index_build_id: None,
@@ -1090,6 +1094,16 @@ pub trait CodeIntelligenceProvider: Send + Sync {
         deadline: ProviderDeadline,
         cancellation: &CancellationToken,
     ) -> ProviderSearchSection;
+
+    /// Optional project method names from the same index, after a complete miss.
+    fn symbol_suggestions(
+        &self,
+        _name: &str,
+        _context: &CodeIntelligenceContext,
+        _request: &crate::symbols::SymbolRequestContext<'_>,
+    ) -> Vec<String> {
+        Vec::new()
+    }
 
     fn read(
         &self,

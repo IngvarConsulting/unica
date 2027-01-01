@@ -336,18 +336,31 @@ impl<'a> LogicalViewReadAuthority<'a> {
         )
     }
 
-    pub fn body_for_search_hit(
+    /// Проверяем фрагмент и объявление на одной версии модуля.
+    /// Строка вызова внутри метода не подтверждает его объявление.
+    pub fn search_hit_evidence(
         &self,
         module: &QualifiedAddress,
         from: usize,
         to: usize,
         snippet: &str,
-    ) -> Result<Option<QualifiedAddress>, ViewError> {
+        symbol: Option<&str>,
+    ) -> Result<(Option<QualifiedAddress>, bool), ViewError> {
         self.with_body_line_projection(module, from, to, |body, projection| {
             let source = projection.source_text();
             if from == 0 || to < from || to > source.lines().count() {
-                return None;
+                return (None, false);
             }
+            let declared = symbol.is_some_and(|name| {
+                projection.methods().iter().any(|method| {
+                    method
+                        .name_line
+                        .is_some_and(|line| (from..=to).contains(&line))
+                        && method.to_line >= to
+                        && method.text_from_line <= from
+                        && method.name.to_lowercase() == name.to_lowercase()
+                })
+            });
             let start = source
                 .split_inclusive('\n')
                 .take(from - 1)
@@ -358,7 +371,10 @@ impl<'a> LogicalViewReadAuthority<'a> {
                 .take(to)
                 .map(str::len)
                 .sum::<usize>();
-            source[start..end].contains(snippet).then_some(body)
+            (
+                source[start..end].contains(snippet).then_some(body),
+                declared,
+            )
         })
     }
 
