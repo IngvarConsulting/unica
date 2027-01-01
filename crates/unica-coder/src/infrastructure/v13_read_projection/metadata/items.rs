@@ -132,13 +132,9 @@ pub(super) fn metadata_item_node(
             .is_some_and(|segment| segment.kind() == NodeKind::TabularSection);
         let allowed: &[&str] = if tabular {
             unica_metadata::META_STANDARD_ATTRIBUTE_PROPERTY_NAMES
-        } else if matches!(address.segments(), [owner, member]
-            if owner.kind() == NodeKind::Catalog && owner.name().is_some()
-            && member.kind() == NodeKind::StandardAttribute && member.name() == Some("Owner"))
-        {
-            &["Synonym", "ToolTip", "FillChecking", "FillFromFillingValue"]
         } else {
-            &["Synonym", "ToolTip", "FillChecking"]
+            // A deferred overview must expose the same observed settings here.
+            &["Synonym", "ToolTip", "FillChecking", "FillFromFillingValue"]
         };
         for property in item
             .get("properties")
@@ -304,4 +300,19 @@ pub(super) fn metadata_item_node(
     )
     .with_branches(branches)
     .with_limits(limits)
+}
+
+#[cfg(test)]
+#[test]
+fn composition_standard_setting_can_be_read_after_deferral() {
+    let at = QualifiedAddress::parse("main:Document.Order.StandardAttribute.Date").unwrap();
+    let item = serde_json::json!({"name":"Date","properties":[{"name":"FillFromFillingValue","value":{"kind":"boolean","value":false}}]});
+    let result = serde_json::to_value(metadata_item_node(
+        &at,
+        NodeKind::StandardAttribute,
+        &item,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(result["props"]["FillFromFillingValue"], false);
 }

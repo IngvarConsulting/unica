@@ -15,7 +15,8 @@ mod items;
 mod limits;
 mod props;
 mod relations;
-use collections::{metadata_branch_kinds, metadata_collection, metadata_details};
+pub(crate) use collections::metadata_collection;
+use collections::{metadata_branch_kinds, metadata_details};
 use items::{metadata_item_with_context, metadata_items, tabular_standard_attribute_limits};
 use limits::{
     external_data_source_collection_limits, metadata_limits, task_addressing_applies,

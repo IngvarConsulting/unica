@@ -1887,3 +1887,125 @@ fn exchange_content_relations_preserve_modes_treat_missing_as_empty_and_mark_dam
         }
     }
 }
+
+#[test]
+fn composition_reads_direct_owner_and_preserves_detail_routes() {
+    let fixture = RealReaderFixture::new();
+    let request = || ViewRequest::new("main:Catalog.Items").unwrap();
+    let service = ViewService::new(
+        fixture.read_authority().with_object_overview(true),
+        ViewCursorStore::default(),
+    );
+    let data = service.view(request()).data.unwrap();
+    let branches = data["branches"].as_array().unwrap();
+    let find = |suffix: &str| {
+        branches
+            .iter()
+            .find(|b| b["at"] == format!("main:Catalog.Items.{suffix}"))
+            .unwrap()
+    };
+    assert_eq!(
+        find("TabularSection")["members"][0]["columns"][0]["name"],
+        "Quantity"
+    );
+    assert!(find("TabularSection")["members"][0]["columns"][0]["type"]
+        .as_str()
+        .unwrap()
+        .starts_with("Number("));
+    assert_eq!(find("Attribute")["members"][0]["name"], "Code");
+    let detail = service
+        .view(ViewRequest::new("main:Catalog.Items.Attribute").unwrap())
+        .data
+        .unwrap();
+    assert!(detail.get("items").is_some());
+    let bare = fixture.view_service().view(request()).data.unwrap();
+    assert!(bare["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|b| b.get("members").is_none()));
+}
+
+#[test]
+fn composition_column_boundary_counts_fields_not_sections() {
+    for count in [400, 401] {
+        let f = RealReaderFixture::new();
+        let at = unica_address::address::QualifiedAddress::parse("main:Catalog.Items").unwrap();
+        let authority = f.read_authority();
+        let columns = (0..count)
+            .map(|i| json!({"name":format!("F{i}")}))
+            .collect::<Vec<_>>();
+        for nested in [true, false] {
+            let collections = if nested {
+                json!({"tabularSections":[{"name":"Lines","attributes":columns}]})
+            } else {
+                json!({"attributes":columns})
+            };
+            let overview = authority
+                .object_composition(&at, &json!({"collections":collections}))
+                .unwrap()
+                .unwrap();
+            let kind = if nested {
+                "TabularSection"
+            } else {
+                "Attribute"
+            };
+            let node = crate::domain::node_view::NodeView::new(
+                at.to_string(),
+                "Catalog",
+                "Items",
+                Default::default(),
+            )
+            .with_branch(crate::domain::node_view::BranchRef::new(
+                format!("{at}.{kind}"),
+                if nested { 1 } else { count },
+            ));
+            let data = serde_json::to_value(
+                overview.attach(crate::domain::node_view::NodeViewData::Node(node)),
+            )
+            .unwrap();
+            let rows = &data["branches"][0]["members"];
+            assert_eq!(data.get("limits").is_some(), nested && count > 400);
+            if nested && count > 400 {
+                assert_eq!(rows[0]["columnsRef"]["count"], 401);
+                assert!(rows[0].get("columns").is_none());
+            } else if nested {
+                assert_eq!(rows[0]["columns"].as_array().unwrap().len(), count);
+            } else {
+                assert_eq!(rows.as_array().unwrap().len(), count);
+            }
+        }
+    }
+}
+
+#[test]
+fn composition_defers_many_sections_with_one_notice() {
+    let f = RealReaderFixture::new();
+    let at = unica_address::address::QualifiedAddress::parse("main:Catalog.Items").unwrap();
+    let sections = (0..500)
+        .map(|i| json!({"name":format!("Part{i}"),"attributes":[{"name":"Column"}]}))
+        .collect::<Vec<_>>();
+    let summary = f
+        .read_authority()
+        .object_composition(&at, &json!({"collections":{"tabularSections":sections}}))
+        .unwrap()
+        .unwrap();
+    let node = crate::domain::node_view::NodeView::new(
+        at.to_string(),
+        "Catalog",
+        "Items",
+        Default::default(),
+    )
+    .with_branch(crate::domain::node_view::BranchRef::new(
+        "main:Catalog.Items.TabularSection",
+        500,
+    ));
+    let data =
+        serde_json::to_value(summary.attach(crate::domain::node_view::NodeViewData::Node(node)))
+            .unwrap();
+    assert_eq!(data["limits"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        data["branches"][0]["members"][499]["columnsRef"]["at"],
+        "main:Catalog.Items.TabularSection.Part499.Attribute"
+    );
+}

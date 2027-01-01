@@ -50,6 +50,20 @@ pub fn compact_title(title: String) -> String {
 }
 
 impl NodeView {
+    /// A branch summary must describe every member. Settings are a sparse selection.
+    pub fn describe_branch(&mut self, at: &str, rows: Vec<Value>, settings: bool) {
+        if let Some(branch) = self.branches.iter_mut().find(|b| b.at == at) {
+            if settings {
+                branch.settings = rows;
+            } else if branch.count == Some(rows.len()) {
+                branch.members = rows;
+            } else {
+                self.limits
+                    .push(format!("Не удалось подтвердить состав {at}"));
+            }
+        }
+    }
+
     pub fn new(
         at: impl Into<String>,
         kind: impl Into<String>,
@@ -116,6 +130,10 @@ pub struct BranchRef {
     count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    members: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    settings: Vec<Value>,
 }
 
 impl BranchRef {
@@ -124,6 +142,8 @@ impl BranchRef {
             at: at.into(),
             count: Some(count),
             bytes: None,
+            members: Vec::new(),
+            settings: Vec::new(),
         }
     }
 
@@ -132,6 +152,8 @@ impl BranchRef {
             at: at.into(),
             count: None,
             bytes: None,
+            members: Vec::new(),
+            settings: Vec::new(),
         }
     }
 
