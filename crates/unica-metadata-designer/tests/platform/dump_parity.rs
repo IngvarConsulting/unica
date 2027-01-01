@@ -62,8 +62,14 @@ fn chart_header_attributes_match_the_platform_export() {
             panic!("attribute.add plans an edit");
         };
         let mut text = before.trim_start_matches('\u{feff}').to_string();
-        apply_typed_operations_to_image_with_seed(&mut text, &[operation], "ru", b"parity")
-            .unwrap();
+        apply_typed_operations_to_image_with_seed(
+            &mut text,
+            &[operation],
+            unica_source_contract::SourceSetKind::Configuration,
+            "ru",
+            b"parity",
+        )
+        .unwrap();
         let written = format!("\u{feff}{}", as_crlf(&text));
         let expected = after.replace(
             &uuid_of_attribute(&after, "Реквизит"),

@@ -196,13 +196,19 @@ pub fn build_typed_operation_post_image<G>(
         operations,
     );
     let mut next_uuid = fresh_uuid;
-    let applied = apply_typed_operations_with_uuid(&mut xml, operations, &lang, &mut next_uuid)
-        .map_err(|mut failure| {
-            for diagnostic in &mut failure.diagnostics {
-                diagnostic.metadata_path = Some(target.clone());
-            }
-            failure
-        })?;
+    let applied = apply_typed_operations_with_uuid(
+        &mut xml,
+        operations,
+        dependency_scope.source_kind,
+        &lang,
+        &mut next_uuid,
+    )
+    .map_err(|mut failure| {
+        for diagnostic in &mut failure.diagnostics {
+            diagnostic.metadata_path = Some(target.clone());
+        }
+        failure
+    })?;
     restore_initial_empty_top_child_objects(&normalized_preimage, &mut xml);
     let (object_kind, object_name) =
         crate::edit::meta_edit_object_identity(&xml).map_err(|_| {

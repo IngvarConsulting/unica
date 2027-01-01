@@ -1,12 +1,14 @@
 //! Имена реквизитов и табличных частей объекта из его дескриптора: то, что
 //! код модуля объекта видит как свои члены.
 
+use crate::template_catalog::metadata_standard_attribute_names;
 use crate::validation::{
     exact_child_name, exact_mdclasses_children, exact_metadata_artifact, optional_mdclasses_child,
     MetadataAdmission,
 };
 use roxmltree::Node;
 use std::collections::HashSet;
+use unica_metadata::metadata_name_eq;
 use unica_metadata::read_codec::{MetadataTableField, ObjectMemberNames};
 
 /// Реквизиты и табличные части с их реквизитами из дескриптора объекта.
@@ -112,6 +114,45 @@ fn attribute_type(attribute: Node<'_, '_>) -> Option<String> {
     Some(variants.join(", "))
 }
 
+fn standard_attribute_russian_name(kind: &str, standard: &str) -> Option<&'static str> {
+    Some(match (kind, standard) {
+        ("Catalog" | "Document", "Ref") => "Ссылка",
+        ("Catalog" | "Document", "DeletionMark") => "ПометкаУдаления",
+        ("Catalog", "Code") => "Код",
+        ("Catalog", "Description") => "Наименование",
+        ("Catalog", "Parent") => "Родитель",
+        ("Catalog", "IsFolder") => "ЭтоГруппа",
+        ("Catalog", "Owner") => "Владелец",
+        ("Catalog", "Predefined") => "Предопределенный",
+        ("Catalog", "PredefinedDataName") => "ИмяПредопределенныхДанных",
+        ("Document", "Date") => "Дата",
+        ("Document", "Posted") => "Проведен",
+        ("Document", "Number") => "Номер",
+        _ => return None,
+    })
+}
+
+/// The supported Catalog header reservations apply independently of list visibility.
+pub(crate) fn catalog_reserved_standard_attribute_named(name: &str) -> Option<&'static str> {
+    const KIND: &str = "Catalog";
+    const BILINGUAL: &[&str] = &[
+        "Ref", "DeletionMark", "Code", "Description", "Parent", "IsFolder", "Owner",
+    ];
+    metadata_standard_attribute_names(KIND)
+        .iter()
+        .copied()
+        .find(|standard| {
+            // The Designer also reports this canonical name as a duplicate XDTO property.
+            if *standard == "PredefinedDataName" {
+                return name == *standard;
+            }
+            BILINGUAL.contains(standard)
+                && (metadata_name_eq(name, standard)
+                    || standard_attribute_russian_name(KIND, standard)
+                        .is_some_and(|alias| metadata_name_eq(name, alias)))
+        })
+}
+
 /// Columns of the primary table behind an automatic dynamic list. A tabular
 /// section and its columns belong to another table.
 pub(crate) fn dynamic_list_fields(
@@ -158,34 +199,31 @@ pub(crate) fn dynamic_list_fields(
             node.is_some_and(|owners| owners.children().any(|child| child.is_element()))
         })
     };
-    for &standard in crate::template_catalog::metadata_standard_attribute_names(kind) {
+    for &standard in metadata_standard_attribute_names(kind) {
         // Catalog and document fields supported by this projection. Conditional
         // fields depend on the configuration of this particular source table.
-        let russian = match (kind, standard) {
-            ("Catalog" | "Document", "Ref") => "Ссылка",
-            ("Catalog" | "Document", "DeletionMark") => "ПометкаУдаления",
-            ("Catalog", "Code") if enabled_length("CodeLength")? => "Код",
-            ("Catalog", "Description") if enabled_length("DescriptionLength")? => "Наименование",
-            ("Catalog", "Parent") if value("Hierarchical")? == Some("true") => "Родитель",
-            ("Catalog", "IsFolder")
-                if value("Hierarchical")? == Some("true")
-                    && value("HierarchyType")? == Some("HierarchyFoldersAndItems") =>
-            {
-                "ЭтоГруппа"
-            }
-            ("Catalog", "Owner") if has_owners()? => "Владелец",
-            ("Catalog", "Predefined") => "Предопределенный",
-            ("Catalog", "PredefinedDataName") => "ИмяПредопределенныхДанных",
-            ("Document", "Date") => "Дата",
-            ("Document", "Posted") => "Проведен",
-            ("Document", "Number") if enabled_length("NumberLength")? => "Номер",
-            _ => continue,
+        let Some(russian) = standard_attribute_russian_name(kind, standard) else {
+            continue;
         };
-        fields.push(MetadataTableField {
-            name: russian.to_owned(),
-            alias: Some(standard.to_owned()),
-            type_name: None,
-        });
+        let visible = match (kind, standard) {
+            ("Catalog", "Code") => enabled_length("CodeLength")?,
+            ("Catalog", "Description") => enabled_length("DescriptionLength")?,
+            ("Catalog", "Parent") => value("Hierarchical")? == Some("true"),
+            ("Catalog", "IsFolder") => {
+                value("Hierarchical")? == Some("true")
+                    && value("HierarchyType")? == Some("HierarchyFoldersAndItems")
+            }
+            ("Catalog", "Owner") => has_owners()?,
+            ("Document", "Number") => enabled_length("NumberLength")?,
+            _ => true,
+        };
+        if visible {
+            fields.push(MetadataTableField {
+                name: russian.to_owned(),
+                alias: Some(standard.to_owned()),
+                type_name: None,
+            });
+        }
     }
     let mut names = std::collections::HashSet::new();
     for field in &fields {
@@ -270,6 +308,61 @@ mod tests {
         }
         assert!(dynamic_list_fields(xml, &target("Catalog.Other")).is_err());
         assert!(dynamic_list_fields(xml, &target("Document.Prices")).is_err());
+    }
+
+    /// rule: INV.SOURCE.METADATA-MUTATION-VALIDITY
+    #[test]
+    fn catalog_addition_reserves_standard_names_before_allocating_ids() {
+        use unica_metadata::{
+            MetaCollection, MetaDiagnosticCode, MetaEditOperation, MetaElementInput,
+        };
+
+        let before = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+<Catalog><Properties><Name>Prices</Name><DescriptionLength>0</DescriptionLength></Properties><ChildObjects/></Catalog>
+</MetaDataObject>"#;
+        let extension = include_str!("../../../tests/fixtures/acceptance/workspace-format/src-ext/Catalogs/ПР_НастройкиВалют.xml");
+        for (name, standard) in [
+            ("dEsCrIpTiOn", "Description"),
+            ("наИМенование", "Description"),
+            ("PredefinedDataName", "PredefinedDataName"),
+        ] {
+            let edit = MetaEditOperation::add(
+                MetaCollection::Attributes,
+                None,
+                vec![MetaElementInput {
+                    name: name.into(),
+                    ..MetaElementInput::default()
+                }],
+            )
+            .unwrap();
+            let mut xml = before.to_string();
+            let failure = crate::edit::apply_typed_operations_with_uuid(
+                &mut xml,
+                std::slice::from_ref(&edit),
+                unica_source_contract::SourceSetKind::Configuration,
+                "ru",
+                &mut || panic!("a reserved name must be refused before allocating a UUID"),
+            )
+            .unwrap_err();
+            assert_eq!(
+                failure.diagnostics[0].code,
+                MetaDiagnosticCode::AlreadyExists
+            );
+            assert!(failure.diagnostics[0].message.contains(standard));
+            assert_eq!(xml, before);
+
+            let mut xml = extension.to_string();
+            let counts = crate::edit::apply_typed_operations_with_uuid(
+                &mut xml,
+                &[edit],
+                unica_source_contract::SourceSetKind::Extension,
+                "ru",
+                &mut || "11111111-1111-4111-8111-111111111111".into(),
+            )
+            .unwrap();
+            assert_eq!(counts.added, 1);
+            assert!(xml.contains(&format!("<Name>{name}</Name>")));
+        }
     }
 
     #[test]

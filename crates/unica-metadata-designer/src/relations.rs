@@ -29,6 +29,7 @@ pub trait MetadataDependencyRead {
 }
 pub struct TypedOperationDependencyScope<'a> {
     pub(crate) source_set: &'a str,
+    pub(crate) source_kind: unica_source_contract::SourceSetKind,
     pub(crate) owner_source_root: &'a Path,
     pub(crate) owner_registration_path: &'a Path,
     pub(crate) owner_registration_preimage: &'a [u8],
@@ -38,6 +39,7 @@ pub struct TypedOperationDependencyScope<'a> {
 impl<'a> TypedOperationDependencyScope<'a> {
     pub fn new(
         source_set: &'a str,
+        source_kind: unica_source_contract::SourceSetKind,
         owner_source_root: &'a Path,
         owner_registration_path: &'a Path,
         owner_registration_preimage: &'a [u8],
@@ -45,6 +47,7 @@ impl<'a> TypedOperationDependencyScope<'a> {
     ) -> Self {
         Self {
             source_set,
+            source_kind,
             owner_source_root,
             owner_registration_path,
             owner_registration_preimage,

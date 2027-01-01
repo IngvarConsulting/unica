@@ -625,6 +625,7 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
         apply_typed_operations_to_image_with_seed(
             &mut postimage,
             std::slice::from_ref(edit),
+            authority.source_kind(),
             &lang,
             uuid_seed.as_bytes(),
         )

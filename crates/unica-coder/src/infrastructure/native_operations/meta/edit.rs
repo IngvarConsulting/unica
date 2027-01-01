@@ -238,6 +238,7 @@ pub(crate) fn prepare_typed_edit(
     } = unica_metadata_designer::image_plan::build_typed_operation_post_image(
         TypedOperationDependencyScope::new(
             &request.source_set,
+            resolved.handle.source_set_kind(),
             &resolved.source_root,
             &resolved.owner_path,
             &resolved.owner_preimage,
@@ -415,6 +416,7 @@ pub(crate) mod tests {
         unica_metadata_designer::edit::apply_typed_operations_with_uuid(
             xml_text,
             operations,
+            unica_source_contract::SourceSetKind::Configuration,
             "ru",
             &mut next_uuid,
         )
@@ -2898,6 +2900,7 @@ pub(crate) mod tests {
         let changed = build_typed_operation_post_image(
             TypedOperationDependencyScope::new(
                 "main",
+                unica_source_contract::SourceSetKind::Configuration,
                 std::path::Path::new("/unused"),
                 std::path::Path::new("/unused/Configuration.xml"),
                 b"",
@@ -2922,6 +2925,7 @@ pub(crate) mod tests {
         let noop = build_typed_operation_post_image(
             TypedOperationDependencyScope::new(
                 "main",
+                unica_source_contract::SourceSetKind::Configuration,
                 std::path::Path::new("/unused"),
                 std::path::Path::new("/unused/Configuration.xml"),
                 b"",
@@ -2955,6 +2959,7 @@ pub(crate) mod tests {
         let changed = build_typed_operation_post_image(
             TypedOperationDependencyScope::new(
                 "main",
+                unica_source_contract::SourceSetKind::Configuration,
                 std::path::Path::new("/unused"),
                 std::path::Path::new("/unused/Configuration.xml"),
                 b"",
@@ -2993,6 +2998,7 @@ pub(crate) mod tests {
         let failure = build_typed_operation_post_image(
             TypedOperationDependencyScope::new(
                 "main",
+                unica_source_contract::SourceSetKind::Configuration,
                 std::path::Path::new("/unused"),
                 std::path::Path::new("/unused/Configuration.xml"),
                 b"",

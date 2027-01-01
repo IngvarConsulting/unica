@@ -870,6 +870,12 @@ pub(crate) struct ResolvedSourceSet {
     pub(crate) format_version: String,
 }
 
+impl ResolvedSourceSet {
+    pub(crate) fn source_set_kind(&self) -> SourceSetKind {
+        self.handle.source_set_kind()
+    }
+}
+
 impl fmt::Debug for ResolvedSourceSet {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
