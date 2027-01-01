@@ -2446,6 +2446,29 @@ class CommandRunnerTests(unittest.TestCase):
             )
             self.assertNotIn(json.dumps(str(root))[1:-1], json.dumps(record))
 
+    def test_unread_command_output_reports_only_the_missing_channels(self):
+        verifier = load_verifier()
+        runner = verifier.CommandRunner(timeout_seconds=15)
+        communicate = subprocess.Popen.communicate
+
+        for missing in (("stdout",), ("stderr",), ("stdout", "stderr")):
+            # Reap the real command, then model a failed Windows pipe reader.
+            def partial_output(process, **kwargs):
+                stdout, stderr = communicate(process, **kwargs)
+                return (
+                    None if "stdout" in missing else stdout,
+                    None if "stderr" in missing else stderr,
+                )
+
+            with self.subTest(missing=missing), mock.patch.object(
+                subprocess.Popen, "communicate", partial_output
+            ):
+                with self.assertRaises(verifier.SourceError) as raised:
+                    runner.run([sys.executable, "-c", "pass"], cwd=ROOT)
+                self.assertIs(type(raised.exception), verifier.SourceError)
+                for channel in ("stdout", "stderr"):
+                    self.assertEqual(channel in str(raised.exception), channel in missing)
+
     def test_command_environment_does_not_repurpose_home(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
@@ -2469,7 +2492,11 @@ class CommandRunnerTests(unittest.TestCase):
             root = Path(tmp)
             failing = self.make_executable(root, "raise SystemExit(7)\n")
             runner = verifier.CommandRunner(timeout_seconds=15)
-            self.assertEqual(runner.run([sys.executable, str(failing)], cwd=root)["exitCode"], 7)
+            record = runner.run([sys.executable, str(failing)], cwd=root)
+            self.assertEqual(record["exitCode"], 7)
+            for channel in ("stdout", "stderr"):
+                self.assertEqual(record[channel], "")
+                self.assertEqual(record[channel + "Sha256"], sha256(b""))
 
             with self.assertRaisesRegex(verifier.SourceError, "start command"):
                 runner.run([str(root / "missing")], cwd=root)

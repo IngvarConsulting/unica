@@ -3364,6 +3364,10 @@ class CommandRunner:
                 f"command timed out after {self.timeout_seconds:g}s; {cleanup}"
             ) from error
         duration_ms = int(round((time.monotonic() - started) * 1000))
+        # A failed Windows pipe reader can leave None instead of bytes.
+        unread = [name for name, data in (("stdout", stdout), ("stderr", stderr)) if data is None]
+        if unread:
+            raise SourceError("failed to read command " + " and ".join(unread))
         stdout_text = stdout.decode("utf-8", errors="replace")
         stderr_text = stderr.decode("utf-8", errors="replace")
         return {
