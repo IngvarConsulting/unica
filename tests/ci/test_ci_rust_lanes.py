@@ -5,34 +5,30 @@ from contextlib import redirect_stdout
 import io
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/ci"))
+import cargo_target
 import ci_rust_lanes as lanes
-import os
-from unittest import mock
-
-# The fixtures describe the CI layout, where the build directory is the
-# workspace's own `target`. A session sets `CARGO_TARGET_DIR`; the scripts
-# under test would follow it, so this module's tests run without the variable.
-_CARGO_ENV = mock.patch.dict(os.environ)
 
 
 def setUpModule() -> None:
-    _CARGO_ENV.start()
-    os.environ.pop("CARGO_TARGET_DIR", None)
-
-
-def tearDownModule() -> None:
-    _CARGO_ENV.stop()
-
+    # CI uses the workspace target. Keep the fixtures' patch.dict calls
+    # local to the two readers instead of rebuilding the process environment.
+    env = os.environ.copy()
+    env.pop("CARGO_TARGET_DIR", None)
+    local_os = SimpleNamespace(environ=env, chdir=os.chdir)
+    for module in (lanes, cargo_target):
+        unittest.enterModuleContext(patch.object(module, "os", local_os))
 
 
 def manifest(lane="ordinary", host="ubuntu-latest", profile="queue"):
@@ -68,7 +64,47 @@ def result(plan, index):
             "records": [{"id": lanes.case_id(case), "status": "passed"} for case in plan["shards"][index - 1]]}
 
 
+MEDIUM = ("RustLaneTests.test_git_inherits_config_after_module_and_archive_fixtures",)
+
+
+def check_git_environment(mode):
+    expected = os.environ["GIT_CONFIG_VALUE_0"].encode() + b"\n"
+
+    def check_value():
+        value = subprocess.check_output(["git", "config", "--get", "demo.empty"])
+        if value != expected:
+            sys.exit(f"Expected {expected!r}, got {value!r}")
+
+    check_value()
+    if mode == "module":
+        case = unittest.TestSuite([RustLaneTests("test_profile_hosts_follow_the_gate_profile")])
+    else:
+        case = RustLaneTests("test_archives_share_the_build_cache_and_workspace_but_extract_distinct_binaries")
+    result = unittest.TextTestRunner().run(case)
+    if not result.wasSuccessful() or result.testsRun != 1 or result.skipped:
+        sys.exit(1)
+    if os.environ.get("CARGO_TARGET_DIR") != "session-cache":
+        sys.exit("The test changed the session build directory")
+    check_value()
+    with tempfile.TemporaryDirectory() as repo:
+        subprocess.run(["git", "init", "-q", repo], check=True)
+
+
 class RustLaneTests(unittest.TestCase):
+    def test_git_inherits_config_after_module_and_archive_fixtures(self):
+        # Windows can lose an empty value for child processes while os.environ still shows it.
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="demo.empty", CARGO_TARGET_DIR="session-cache")
+        probe = "import sys, test_ci_rust_lanes as tests; tests.check_git_environment(sys.argv[1])"
+        for mode in ("module", "method"):
+            for value in ("", "ok"):
+                with self.subTest(mode=mode, value=value):
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-c", probe, mode], cwd=Path(__file__).parent,
+                        env={**env, "GIT_CONFIG_VALUE_0": value}, capture_output=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+
     def test_archive_and_list_failures_leave_the_same_signed_configuration_before_any_plan(self):
         for stage in ("archive", "list"):
             with self.subTest(stage=stage), tempfile.TemporaryDirectory() as temporary:
@@ -133,13 +169,9 @@ class RustLaneTests(unittest.TestCase):
             base = Path(temporary).resolve()
             root = base / "checkout"
             for configured in (None, str(base / "external-cache"), "relative-cache"):
-                with self.subTest(configured=configured), patch.dict(os.environ):
-                    if configured is None:
-                        os.environ.pop("CARGO_TARGET_DIR", None)
-                        expected_target = root / "target"
-                    else:
-                        os.environ["CARGO_TARGET_DIR"] = configured
-                        expected_target = root / configured / "target"
+                env = {} if configured is None else {"CARGO_TARGET_DIR": configured}
+                with self.subTest(configured=configured), patch.object(cargo_target, "os", SimpleNamespace(environ=env)):
+                    expected_target = root / configured / "target" if configured else root / "target"
                     prepared = base / "archives"
                     targets = {}
                     for lane in lanes.LANES:
