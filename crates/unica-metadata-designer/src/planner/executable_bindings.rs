@@ -80,7 +80,7 @@ fn validate_scheduled_job(
         .ok_or_else(|| refuse("ScheduledJob creation requires values.method".to_string()))?;
     let target = common_module_target(source_set, &method, "values.method").map_err(refuse)?;
     let (module_name, procedure_name) = method_names(&target);
-    let (_, module) = read_common_module(staged, source_kind, module_name, path)?;
+    let (_, module) = read_common_module(staged, source_set, source_kind, module_name, path)?;
     let content = std::str::from_utf8(&module)
         .map_err(|error| refuse(format!("ScheduledJob method module is not UTF-8: {error}")))?;
     crate::validation::meta_validate_method_signature(
@@ -123,7 +123,12 @@ fn validate_subscription(
         )));
     }
 
-    let registration = read_binding_file(staged, Path::new("Configuration.xml"), path)?;
+    let registration = read_binding_file(
+        staged,
+        Path::new("Configuration.xml"),
+        path,
+        &format!("{source_set}:Configuration"),
+    )?;
     let mut classes = Vec::new();
     let mut visiting = HashSet::new();
     for (index, source) in sources.iter().enumerate() {
@@ -139,7 +144,8 @@ fn validate_subscription(
     }
     let target = common_module_target(source_set, &handler, "Handler").map_err(refuse)?;
     let (module_name, procedure_name) = method_names(&target);
-    let (descriptor, module) = read_common_module(staged, source_kind, module_name, path)?;
+    let (descriptor, module) =
+        read_common_module(staged, source_set, source_kind, module_name, path)?;
     let facts = crate::validation::event_subscription_handler_facts(
         &descriptor,
         Some(&module),
@@ -174,15 +180,22 @@ fn method_names(address: &unica_address::address::QualifiedAddress) -> (&str, &s
 
 fn read_common_module(
     staged: &mut ApplyProposal<'_>,
+    source_set: &str,
     source_kind: SourceSetKind,
     module_name: &str,
     path: &str,
 ) -> Result<(Vec<u8>, Vec<u8>), ApplyPlanError> {
     let configuration = Path::new("Configuration.xml");
-    let source = read_binding_file(staged, configuration, path)?;
-    let owner = prove_already_read_source_set_owner(configuration, &source, source_kind).map_err(
-        |error| ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error.message).at_path(path),
-    )?;
+    let root = format!("{source_set}:Configuration");
+    let source = read_binding_file(staged, configuration, path, &root)?;
+    let owner =
+        prove_already_read_source_set_owner(configuration, &source, source_kind).map_err(|_| {
+            ApplyPlanError::new(
+                ApplyPlanErrorKind::InvalidSource,
+                format!("invalid descriptor for {root}"),
+            )
+            .at_path(path)
+        })?;
     if !owner.registers_once("CommonModule", module_name) {
         return Err(ApplyPlanError::new(
             ApplyPlanErrorKind::BadValue,
@@ -193,9 +206,14 @@ fn read_common_module(
 
     let base = Path::new("CommonModules").join(module_name);
     let relative = base.with_extension("xml");
-    let descriptor = read_binding_file(staged, &relative, path)?;
-    let evidence = prove_already_read_metadata_owner(&relative, &descriptor).map_err(|error| {
-        ApplyPlanError::new(ApplyPlanErrorKind::InvalidSource, error.message).at_path(path)
+    let address = format!("{source_set}:CommonModule.{module_name}");
+    let descriptor = read_binding_file(staged, &relative, path, &address)?;
+    let evidence = prove_already_read_metadata_owner(&relative, &descriptor).map_err(|_| {
+        ApplyPlanError::new(
+            ApplyPlanErrorKind::InvalidSource,
+            format!("invalid descriptor for {address}"),
+        )
+        .at_path(path)
     })?;
     if evidence.artifact_kind() != "CommonModule" || evidence.artifact_name() != Some(module_name) {
         return Err(ApplyPlanError::new(
@@ -205,7 +223,7 @@ fn read_common_module(
         .at_path(path));
     }
 
-    let module = read_binding_file(staged, &base.join("Ext/Module.bsl"), path)?;
+    let module = read_binding_file(staged, &base.join("Ext/Module.bsl"), path, &address)?;
     Ok((descriptor, module))
 }
 
@@ -213,6 +231,7 @@ fn read_binding_file(
     staged: &mut ApplyProposal<'_>,
     relative: &Path,
     path: &str,
+    address: &str,
 ) -> Result<Vec<u8>, ApplyPlanError> {
     staged
         .read(relative)
@@ -220,7 +239,7 @@ fn read_binding_file(
         .ok_or_else(|| {
             ApplyPlanError::new(
                 ApplyPlanErrorKind::BadValue,
-                format!("binding requires {} in this source set", relative.display()),
+                format!("binding requires the missing source of {address}"),
             )
             .at_path(path)
         })

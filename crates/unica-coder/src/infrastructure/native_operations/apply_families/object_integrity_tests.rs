@@ -857,6 +857,40 @@ fn canonical_preview_refuses_a_handler_kind_whose_common_module_method_is_missin
 }
 
 #[test]
+fn canonical_preview_identifies_missing_handler_inputs_by_module_address() {
+    for kind in ["ScheduledJob", "EventSubscription"] {
+        for (relative, damaged) in [
+            ("CommonModules/Handlers.xml", false),
+            ("CommonModules/Handlers/Ext/Module.bsl", false),
+            ("CommonModules/Handlers.xml", true),
+        ] {
+            let fixture = Fixture::with_creation_prerequisites(
+                SourceSetKind::Configuration,
+                CALLABLE_HANDLERS,
+            );
+            let file = fixture.source.join(relative);
+            if damaged {
+                std::fs::write(file, "<broken").unwrap();
+            } else {
+                std::fs::remove_file(file).unwrap();
+            }
+            let before = tree_snapshot(&fixture.source);
+            let request = request("main:Configuration", create_ops(kind, "Denied"));
+            let error =
+                plan_hidden_v13_apply(&request, &fixture.binding, &fixture.admission(&request))
+                    .err()
+                    .expect("incomplete handler must prevent the plan");
+            let message = error.to_string();
+            assert!(message.contains("main:CommonModule.Handlers"), "{message}");
+            assert!(!message.contains("CommonModules"));
+            assert!(!message.contains("Module.bsl"));
+            assert!(!message.contains("Handlers.xml"));
+            assert_eq!(tree_snapshot(&fixture.source), before);
+        }
+    }
+}
+
+#[test]
 fn canonical_preview_refuses_creation_in_a_support_locked_configuration_without_writes() {
     let fixture = Fixture::new(SourceSetKind::Configuration);
     let marker = fixture.source.join("Ext/ParentConfigurations.bin");
