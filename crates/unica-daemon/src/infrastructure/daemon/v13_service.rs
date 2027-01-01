@@ -2791,7 +2791,23 @@ pub(super) fn with_missing_target_parent(
         "args": {"at": parent.to_string()},
         "reason": "узел создаёт операция родителя",
     }));
+    suggest_workspace_check(&mut result);
     result
+}
+
+/// Один результат чтения могут получить разные сессии. Канал выбора
+/// каталога каждой из них объяснит корневой вызов в её контексте.
+fn suggest_workspace_check(result: &mut DomainResult) {
+    if result.next.iter().any(|action| {
+        action["tool"] == "unica.view" && action["args"].as_object().is_some_and(Map::is_empty)
+    }) {
+        return;
+    }
+    result.next.push(super::v13_workspace_bootstrap::next_action(
+        "unica.view",
+        json!({}),
+        "Проверьте рабочую папку и наборы исходников. Для другой копии откройте в ней новую сессию.",
+    ));
 }
 
 /// Отказ по операции называет маршрут к словарю узла, а не перечисляет

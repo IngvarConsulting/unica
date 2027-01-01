@@ -64,21 +64,22 @@ impl CanonicalV13ReadService {
             Ok(request) => request,
             Err(error) => return error_result(None, error.code(), error.to_string()),
         };
-        match request {
+        let not_found = |result: &DomainResult| {
+            !result.ok
+                && result
+                    .diagnostics
+                    .first()
+                    .is_some_and(|detail| detail["code"] == RefusalCode::NotFound.as_str())
+        };
+        let mut result = match request {
             ResolveRequest::Path(path) => {
                 match with_resolve_layout(invocation, |layout, deadline| {
                     self.locate_path(invocation, layout, deadline, &path, cancellation)
                 }) {
                     Ok(Ok(source)) => resolve_result(source.source),
-                    Ok(Err(refusal))
-                        if refusal
-                            .diagnostics
-                            .first()
-                            .is_some_and(|detail| detail["code"] == "not_found") =>
-                    {
-                        self.resolve_candidate(invocation, &path)
-                            .unwrap_or(*refusal)
-                    }
+                    Ok(Err(refusal)) if not_found(&refusal) => self
+                        .resolve_candidate(invocation, &path)
+                        .unwrap_or(*refusal),
                     Err(refusal)
                         if invocation
                             .layout_sources()
@@ -91,7 +92,7 @@ impl CanonicalV13ReadService {
                 }
             }
             ResolveRequest::Paths(items) => {
-                match with_resolve_layout(invocation, |layout, deadline| {
+                return match with_resolve_layout(invocation, |layout, deadline| {
                     self.resolve_paths(invocation, layout, deadline, &items, cancellation)
                 }) {
                     Ok(result) => result,
@@ -101,7 +102,11 @@ impl CanonicalV13ReadService {
             ResolveRequest::Address(address) => {
                 self.resolve_address(invocation, &address, cancellation)
             }
+        };
+        if not_found(&result) {
+            suggest_workspace_check(&mut result);
         }
+        result
     }
 
     /// Пакет путей и строк: каждый различный путь ищется один раз, каждый

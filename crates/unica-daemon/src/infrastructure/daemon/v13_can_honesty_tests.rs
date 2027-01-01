@@ -1707,23 +1707,31 @@ fn a_missing_target_routes_next_to_the_parent_dictionary() {
         let request = apply_request(at, "props.set", json!({"values": {"Comment": "x"}}));
         let error =
             ApplyPlanError::new(ApplyPlanErrorKind::NotFound, "missing").at_path("ops[0].args.at");
-        let refuse = |exists: Option<bool>| {
-            super::v13_service::with_missing_target_parent(
-                DomainResult::canonical_rejection(
-                    None,
-                    unica_refusal::RefusalCode::NotFound,
-                    "not found",
-                ),
-                &request,
-                &error,
-                &|_| exists,
-            )
+        let refuse = |exists: Option<bool>, next: Vec<Value>| {
+            let mut result = DomainResult::canonical_rejection(
+                None,
+                unica_refusal::RefusalCode::NotFound,
+                "not found",
+            );
+            result.next = next;
+            super::v13_service::with_missing_target_parent(result, &request, &error, &|_| exists)
         };
-        assert_eq!(refuse(Some(false)).next[0]["args"]["at"], parent);
+
+        let missing = refuse(Some(false), vec![]);
+        assert_eq!(missing.next.len(), 2, "{at}");
+        assert_eq!(missing.next[0]["args"]["at"], parent);
+        assert_eq!(missing.next[1]["tool"], "unica.view");
+        assert_eq!(missing.next[1]["args"], json!({}));
+
+        // Другая причина того же перехода не делает его новым действием.
+        let existing = json!({"tool":"unica.view","args":{},"reason":"проверить наборы"});
+        let routed = refuse(Some(false), vec![existing.clone()]);
+        assert_eq!(routed.next, vec![existing, missing.next[0].clone()]);
+
         // Узел есть, а ресурса нет (`Rights.xml`, `Form.xml`) — создавать
         // на родителе нечего; неизвестное существование тоже не ведёт туда.
-        assert!(refuse(Some(true)).next.is_empty(), "{at}");
-        assert!(refuse(None).next.is_empty(), "{at}");
+        assert!(refuse(Some(true), vec![]).next.is_empty(), "{at}");
+        assert!(refuse(None, vec![]).next.is_empty(), "{at}");
     }
 }
 

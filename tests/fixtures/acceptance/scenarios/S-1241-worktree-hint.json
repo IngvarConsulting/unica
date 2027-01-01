@@ -1,0 +1,297 @@
+{
+  "id": "S-1241-worktree-hint",
+  "name": "check-workspace-before-editing-a-subsystem-in-another-copy",
+  "issue": 1241,
+  "area": "Подсистемы и интерфейс",
+  "task": "Проверить рабочую папку и наборы исходников, если подсистема из другой копии проекта не найдена при поиске или подготовке изменения состава. Узнать, как открыть нужную копию в новой сессии.",
+  "workspace": "tests/fixtures/acceptance/workspace-resolve",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/sourceSets/0/name",
+          "eq": "main"
+        },
+        {
+          "pointer": "/data/workspaceRootOrigin/channel",
+          "eq": "launchCwd"
+        },
+        {
+          "pointer": "/data/workspaceRootOrigin/hint",
+          "contains": "open a new session"
+        }
+      ],
+      "captures": {
+        "root": {
+          "pointer": "/data/workspaceRoot"
+        },
+        "origin": {
+          "pointer": "/data/workspaceRootOrigin"
+        },
+        "config": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        },
+        "module": {
+          "file": "src/CommonModules/Probe.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "src/CommonModules/Probe.xml"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:CommonModule.Probe"
+        },
+        {
+          "pointer": "/data/path",
+          "eq": "CommonModules/Probe.xml"
+        },
+        {
+          "pointer": "/data/kind",
+          "eq": "CommonModule"
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "candidate/src/Subsystems/Администрирование.xml"
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixCall"
+        },
+        {
+          "pointer": "/next/0/tool",
+          "eq": "unica.view"
+        },
+        {
+          "pointer": "/next/0/args",
+          "eq": {}
+        },
+        {
+          "pointer": "/next/0/reason",
+          "contains": "новую сессию"
+        },
+        {
+          "pointer": "/next/1",
+          "absent": true
+        }
+      ],
+      "refusal": "not_found: no admitted source set places `candidate/src/Subsystems/Администрирование.xml`"
+    },
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/workspaceRoot",
+          "eq": "$capture.root"
+        },
+        {
+          "pointer": "/data/workspaceRootOrigin",
+          "eq": "$capture.origin"
+        },
+        {
+          "pointer": "/data/workspaceRootOrigin/requestedDirectory",
+          "eq": "$capture.root"
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "at": "main:Subsystem.Администрирование"
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixCall"
+        },
+        {
+          "pointer": "/at",
+          "eq": "main:Subsystem.Администрирование"
+        },
+        {
+          "pointer": "/next/0/tool",
+          "eq": "unica.view"
+        },
+        {
+          "pointer": "/next/0/args",
+          "eq": {}
+        },
+        {
+          "pointer": "/next/0/reason",
+          "contains": "новую сессию"
+        },
+        {
+          "pointer": "/next/1",
+          "absent": true
+        }
+      ],
+      "refusal": "not_found: the source layout does not place `main:Subsystem.Администрирование`"
+    },
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/workspaceRoot",
+          "eq": "$capture.root"
+        },
+        {
+          "pointer": "/data/workspaceRootOrigin",
+          "eq": "$capture.origin"
+        },
+        {
+          "pointer": "/data/workspaceRootOrigin/requestedDirectory",
+          "eq": "$capture.root"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Subsystem.Администрирование",
+        "ops": [
+          {
+            "op": "content.add",
+            "args": {
+              "items": [
+                {
+                  "object": "CommonModule.Probe"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixCall"
+        },
+        {
+          "pointer": "/at",
+          "eq": "ops[0].args.at"
+        },
+        {
+          "pointer": "/next/0/tool",
+          "eq": "unica.view"
+        },
+        {
+          "pointer": "/next/0/args",
+          "eq": {
+            "at": "main:Configuration"
+          }
+        },
+        {
+          "pointer": "/next/1/tool",
+          "eq": "unica.view"
+        },
+        {
+          "pointer": "/next/1/args",
+          "eq": {}
+        },
+        {
+          "pointer": "/next/1/reason",
+          "contains": "новую сессию"
+        },
+        {
+          "pointer": "/next/2",
+          "absent": true
+        }
+      ],
+      "refusal": "not_found: the subsystem descriptor was not found",
+      "fileAssertions": [
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.config"
+        },
+        {
+          "path": "src/CommonModules/Probe.xml",
+          "kind": "sha256",
+          "eq": "$capture.module"
+        },
+        {
+          "path": "src/Subsystems/Администрирование.xml",
+          "kind": "exists",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/workspaceRoot",
+          "eq": "$capture.root"
+        },
+        {
+          "pointer": "/data/workspaceRootOrigin",
+          "eq": "$capture.origin"
+        },
+        {
+          "pointer": "/data/workspaceRootOrigin/requestedDirectory",
+          "eq": "$capture.root"
+        }
+      ]
+    },
+    {
+      "tool": "unica.resolve",
+      "args": {
+        "path": "candidate/src/Subsystems/Администрирование.xml",
+        "at": "main:Subsystem.Администрирование"
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/outcome",
+          "eq": "fixCall"
+        },
+        {
+          "pointer": "/next",
+          "absent": true
+        }
+      ],
+      "refusal": "bad_value: resolve takes exactly one of `at`, `path` or `paths`"
+    }
+  ]
+}
