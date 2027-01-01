@@ -1,0 +1,229 @@
+{
+  "id": "S-1447-form-width-prefixed",
+  "issue": 1447,
+  "area": "Формы",
+  "workspace": "tests/fixtures/acceptance/workspace-form-property-target",
+  "task": "В форме PrefixedWidth справочника Products измени ширину с 30 на 40, проверь её, затем отдельно задай 50. Сохрани высоту и автоматический заголовок.",
+  "journey": {
+    "client": "agent",
+    "request": "В форме PrefixedWidth справочника Products измени ширину с 30 на 40, проверь её, затем отдельно задай 50. Сохрани высоту и автоматический заголовок.",
+    "outcome": "После первой записи ширина равна 40, после второй — 50. Высота осталась 10, автоматический заголовок выключен.",
+    "last": 7
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Products.Form.PrefixedWidth"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties/Width",
+          "eq": 30
+        }
+      ],
+      "captures": {
+        "before": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Products/Forms/PrefixedWidth/Ext/Form.xml"
+        },
+        "form": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.form",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Width": 40
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Products/Forms/PrefixedWidth/Ext/Form.xml",
+          "eq": "$capture.before"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Products/Forms/PrefixedWidth/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Height",
+          "eq": [
+            "10"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Products/Forms/PrefixedWidth/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Width",
+          "eq": [
+            "40"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Products/Forms/PrefixedWidth/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}AutoTitle",
+          "eq": [
+            "false"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.form"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties/Width",
+          "eq": 40
+        }
+      ],
+      "captures": {
+        "middle": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Products/Forms/PrefixedWidth/Ext/Form.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.form",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Width": 50
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Products/Forms/PrefixedWidth/Ext/Form.xml",
+          "eq": "$capture.middle"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Products/Forms/PrefixedWidth/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Height",
+          "eq": [
+            "10"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Products/Forms/PrefixedWidth/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Width",
+          "eq": [
+            "50"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Products/Forms/PrefixedWidth/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}AutoTitle",
+          "eq": [
+            "false"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.form"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties/Width",
+          "eq": 50
+        }
+      ]
+    }
+  ]
+}

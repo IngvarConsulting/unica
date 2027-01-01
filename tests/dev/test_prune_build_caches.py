@@ -115,10 +115,10 @@ class PruneBuildCachesTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
-    def prune(self, *args: str):
+    def prune(self, *args: str, repo: Path | None = None):
         out = io.StringIO()
         with redirect_stdout(out):
-            code = PRUNE.main(["--build-root", str(self.builds), "--json", *args], self.system, self.repo)
+            code = PRUNE.main(["--build-root", str(self.builds), "--json", *args], self.system, repo or self.repo)
         return code, json.loads(out.getvalue())
 
     def reasons(self, report) -> dict:
@@ -224,10 +224,35 @@ class PruneBuildCachesTests(unittest.TestCase):
     def test_main_checkout_and_the_current_copy_are_never_candidates(self) -> None:
         make_dir(self.repo, 30)
         current = self.add_worktree("w-current", None, age_days=30)
-        out = io.StringIO()
-        with redirect_stdout(out):
-            PRUNE.main(["--build-root", str(self.builds), "--json"], self.system, current)
-        self.assertEqual(json.loads(out.getvalue())["candidates"], [])
+        _, report = self.prune(repo=current)
+        self.assertEqual(report["candidates"], [])
+
+    def test_current_worktree_alias_keeps_only_the_eligible_neighbor(self) -> None:
+        current = make_dir(self.root / "w-current", 30)
+        make_dir(current / "target", 30)
+        # Another spelling of the same directory, even on volumes without Windows 8.3 names.
+        alias = self.repo / ".." / current.name
+        self.system.worktrees.append((alias, "current", False))
+        neighbor = self.add_worktree("w-current-other", None, age_days=30)
+
+        # A merged PR would expose the whole copy, an open one only its target/.
+        for state in ("MERGED", "OPEN"):
+            with self.subTest(state=state):
+                self.system.prs["current"] = [{"number": 1, "state": state, "headRefOid": "abc"}]
+                code, report = self.prune(repo=current)
+                self.assertEqual(code, 0)
+                self.assertFalse(report["applied"])
+                self.assertEqual([c["path"] for c in report["candidates"]], [str(neighbor)])
+                self.assertEqual(self.system.removed, [])
+
+    def test_unavailable_current_directory_stops_the_dry_run(self) -> None:
+        self.add_worktree("w-old", None, age_days=30)
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = PRUNE.main(["--build-root", str(self.builds)], self.system, self.root / "missing")
+        self.assertEqual(code, 2)
+        self.assertIn("cannot identify working copy", err.getvalue())
+        self.assertEqual(self.system.removed, [])
 
     def test_links_are_never_candidates(self) -> None:
         linked = make_dir(self.builds / "worker-9", 30)

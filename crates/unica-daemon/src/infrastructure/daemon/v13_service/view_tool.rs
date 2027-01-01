@@ -499,7 +499,19 @@ impl CanonicalV13ReadService {
                         if entry.at().split(':').next() != Some(source_set) {
                             return None;
                         }
-                        QualifiedAddress::parse(&format!("{}.Module.{role}", entry.at())).ok()
+                        let module =
+                            QualifiedAddress::parse(&format!("{}.Module.{role}", entry.at()))
+                                .ok()?;
+                        if entry.kind() == "CommonCommand" {
+                            // Один XML на диске не подтверждает регистрацию команды.
+                            let resolved = self
+                                .resolve_projected_source(invocation, &module, cancellation)
+                                .ok()?;
+                            if resolved.path() != path {
+                                return None;
+                            }
+                        }
+                        Some(module)
                     };
                     let data = match branch_collection(
                         &address,

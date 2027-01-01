@@ -12,13 +12,16 @@ from tests.ci.acceptance_controls import (
     content_mismatches, load_corpus, matches_step, substitute_capture, tool_result,
     validate_controls,
 )
+from tests.ci.symlink_fixture import symlink_or_skip
 
 
 class AwaitTaskControlTests(unittest.TestCase):
     def test_only_explicit_terminal_apply_steps_can_await_a_task(self):
         step = {"tool": "unica.apply", "args": {}, "expect": ["ok"], "awaitTask": True}
         validate_controls(step)
-        for change in [{"awaitTask": 1}, {"awaitTask": "true"},
+        validate_controls({**step, "expect": ["provider"]})
+        for change in [{"expect": ["ok", "provider"]}, {"expect": ["task"]},
+                       {"awaitTask": 1}, {"awaitTask": "true"},
                        {"tool": "unica.view"}, {"expect": ["ok", "task"]}]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 validate_controls({**step, **change})
@@ -118,20 +121,29 @@ class FileFixtureTests(unittest.TestCase):
 
 
 class FileAndCaptureTests(FileFixtureTests):
-    def test_new_template_presence_distinguishes_missing_file_created_file_and_symlink(self):
-        assertion = {"kind":"exists", "path":"new/Template.xml", "eq":False}
-        validate_controls({"fileAssertions":[assertion]})
+    def test_template_presence_tracks_creation_and_requires_boolean(self):
+        assertion = {"kind": "exists", "path": "new/Template.xml", "eq": False}
+        validate_controls({"fileAssertions": [assertion]})
         self.assertEqual(self.check_file(assertion), [])
-        (self.workspace / "new").mkdir()
-        (self.workspace / "new/Template.xml").write_text("<document/>")
+        template = self.workspace / assertion["path"]
+        template.parent.mkdir()
+        template.write_text("<document/>")
         self.assertTrue(self.check_file(assertion), "publication must invalidate the missing-file observation")
-        self.assertEqual(self.check_file({**assertion,"eq":True}), [])
-        (self.workspace / "new/Template.xml").unlink()
-        (self.workspace / "new/Template.xml").symlink_to(self.workspace / "missing-target")
-        self.assertTrue(self.check_file(assertion), "a dangling symlink is not a successful absence proof")
-        for expected in (0,1,"false"):
+        self.assertEqual(self.check_file({**assertion, "eq": True}), [])
+        for expected in (0, 1, "false"):
             with self.subTest(expected=expected), self.assertRaises(ValueError):
-                validate_controls({"fileAssertions":[{**assertion,"eq":expected}]})
+                validate_controls({"fileAssertions": [{**assertion, "eq": expected}]})
+
+    def test_new_template_presence_distinguishes_missing_file_created_file_and_symlink(self):
+        """Ссылка без цели не подтверждает ни отсутствие, ни наличие шаблона."""
+        path = "new/Template.xml"
+        template = self.workspace / path
+        template.parent.mkdir()
+        symlink_or_skip(template, self.workspace / "missing-target")
+        for expected in (False, True):
+            with self.subTest(expected=expected):
+                failures = self.check_file({"kind": "exists", "path": path, "eq": expected})
+                self.assertIn("symlink", " ".join(failures))
 
     def test_typed_file_inequality_rejects_incompatible_operands_after_capture(self):
         (self.workspace / "module.bsl").write_bytes(b"same bytes")
@@ -211,12 +223,25 @@ class FileAndCaptureTests(FileFixtureTests):
             with self.subTest(assertion=invalid), self.assertRaises(ValueError):
                 validate_controls({"fileAssertions": [invalid]})
 
-    def test_file_controls_refuse_missing_paths_traversal_and_symlinks(self):
+    def test_file_controls_refuse_missing_and_nonportable_paths(self):
+        assertion = {"kind": "sha256", "eq": hashlib.sha256(b"data").hexdigest()}
         (self.workspace / "real").write_bytes(b"data")
-        (self.workspace / "link").symlink_to(self.workspace / "real")
-        for path in ["missing", "../outside", "/absolute", "C:/outside", "link"]:
+        self.assertEqual(self.check_file({**assertion, "path": "real"}), [])
+        self.assertTrue(self.check_file({**assertion, "path": "missing"}))
+        for path in ["../outside", "/absolute", "C:/outside"]:
             with self.subTest(path=path):
-                self.assertTrue(self.check_file({"path": path, "kind": "sha256", "eq": hashlib.sha256(b"data").hexdigest()}))
+                invalid = {**assertion, "path": path}
+                with self.assertRaises(ValueError):
+                    validate_controls({"fileAssertions": [invalid]})
+                self.assertIn("file path", " ".join(self.check_file(invalid)))
+
+    def test_file_controls_refuse_missing_paths_traversal_and_symlinks(self):
+        """Совпадение хеша не разрешает читать файл по ссылке."""
+        real = self.workspace / "real"
+        real.write_bytes(b"data")
+        symlink_or_skip(self.workspace / "link", real)
+        failures = self.check_file({"path": "link", "kind": "sha256", "eq": hashlib.sha256(b"data").hexdigest()})
+        self.assertIn("symlink", " ".join(failures))
 
     def test_xml_rejects_malformed_documents_selectors_and_entities(self):
         assertion = {"path": "data.xml", "kind": "xml", "select": ".//x", "eq": []}

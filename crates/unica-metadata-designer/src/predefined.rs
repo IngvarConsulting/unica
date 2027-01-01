@@ -757,11 +757,14 @@ pub fn parse_item(
             ..common
         }),
         MetadataKind::ChartOfCharacteristicTypes => {
+            let is_folder = bool_value("IsFolder")?;
+            // Конфигуратор выгружает группу без заданного типа с пустым <Type/>.
             let r#type = child(item, "Type")
+                .filter(|node| !is_folder || !empty_group_type(*node))
                 .map(|node| parse_item_type(source, node))
                 .transpose()?;
             Ok(MetaPredefinedItemData {
-                is_folder: Some(bool_value("IsFolder")?),
+                is_folder: Some(is_folder),
                 r#type,
                 ..common
             })
@@ -2248,6 +2251,12 @@ pub fn render_type(
     }
     lines.join(eol)
 }
+fn empty_group_type(node: Node<'_, '_>) -> bool {
+    node.attributes().len() == 0
+        && node.first_element_child().is_none()
+        && crate::info_projection::node_has_only_whitespace_text(node)
+}
+
 pub fn parse_item_type(_source: &str, node: Node<'_, '_>) -> Result<MetadataType, String> {
     let observed = crate::info_projection::parse_observed_predefined_type_node(node)
         .map_err(|diagnostic| diagnostic.message)?;
@@ -3115,4 +3124,61 @@ pub mod test_support {
     pub const CFG_NS: &str = super::CFG_NS;
     pub const XSI_NS: &str = super::XSI_NS;
     pub const XS_NS: &str = super::XS_NS;
+}
+
+#[cfg(test)]
+mod predefined_group_tests {
+    use super::*;
+
+    fn read_characteristics(
+        folder: bool,
+        group_type: &str,
+    ) -> Result<MetaPredefinedItemsData, String> {
+        let xml = format!(
+            r#"<PredefinedData xmlns="{PREDEFINED_NS}" xmlns:v8="{V8_NS}" xmlns:xs="{XS_NS}"
+                xmlns:xsi="{XSI_NS}" xsi:type="PlanOfCharacteristicKindPredefinedItems" version="2.20">
+                <Item id="362cabf8-849c-42ea-b852-81efee31aa90">
+                    <Name>Group</Name>{group_type}<IsFolder>{folder}</IsFolder>
+                    <ChildItems><Item id="4a293885-6622-48ea-8a4c-ebd1e3888b21">
+                        <Name>Child</Name><Type><v8:Type>xs:boolean</v8:Type></Type>
+                        <IsFolder>false</IsFolder>
+                    </Item></ChildItems>
+                </Item>
+            </PredefinedData>"#
+        );
+        read_predefined_items(xml.as_bytes(), MetadataKind::ChartOfCharacteristicTypes, 10)
+    }
+
+    /// rule: INV.SOURCE.PREDEFINED-ITEMS-ANSWER-BY-ADDRESS
+    #[test]
+    fn predefined_group_with_empty_type_keeps_its_typed_child() {
+        for empty in ["<Type/>", "<Type>  </Type>"] {
+            let data = read_characteristics(true, empty).unwrap();
+            assert_eq!(data.total, 2);
+            let [group, child] = data.items.as_slice() else {
+                panic!("expected group and child")
+            };
+            assert_eq!(group.is_folder, Some(true));
+            assert_eq!(group.r#type, None);
+            assert_eq!(child.parent_id.as_ref(), Some(&group.id));
+            assert_eq!(child.name, "Child");
+            assert_eq!(
+                child.r#type.as_ref().unwrap().variants,
+                [MetadataTypeVariant::Boolean]
+            );
+        }
+    }
+
+    #[test]
+    fn predefined_group_exception_does_not_hide_invalid_or_explicit_types() {
+        assert!(read_characteristics(false, "<Type/>").is_err());
+        assert!(read_characteristics(true, "<Type>broken</Type>").is_err());
+        assert!(read_characteristics(true, "<Type><v8:Type/></Type>").is_err());
+        let data =
+            read_characteristics(true, "<Type><v8:Type>xs:boolean</v8:Type></Type>").unwrap();
+        assert_eq!(
+            data.items[0].r#type.as_ref().unwrap().variants,
+            [MetadataTypeVariant::Boolean]
+        );
+    }
 }

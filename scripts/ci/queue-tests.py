@@ -98,6 +98,16 @@ def workspace(root: Path = ROOT) -> tuple[dict[str, str], dict[str, set[str]]]:
     return directories, dependents
 
 
+def changed_paths(base: str, head: str, root: Path = ROOT) -> list[str]:
+    """Пути diff как есть. Без `-z` git берёт путь не из ASCII в кавычки и пишет его
+    восьмеричными кодами: такой путь не лежит ни в одном крейте и ни в одном наборе данных,
+    и очередь молча не исполнила бы ни `medium`, ни приёмку.
+    """
+    output = subprocess.check_output(["git", "diff", "--name-only", "-z", "--no-renames", base, head, "--"],
+                                     cwd=root, text=True, encoding="utf-8", errors="replace")
+    return [path for path in output.split("\0") if path]
+
+
 def crate_of(path: str, directories: dict[str, str]) -> str | None:
     best = max((name for name in directories if name and path.startswith(name + "/")), key=len, default=None)
     return directories.get(best) if best else None
@@ -112,10 +122,10 @@ def needle(path: str) -> str:
 
 
 def mentions(text: str, root: Path = ROOT) -> list[str]:
-    completed = subprocess.run(["git", "grep", "-lF", text, "--", "crates"], cwd=root, capture_output=True, text=True, encoding="utf-8")
+    completed = subprocess.run(["git", "grep", "-lzF", text, "--", "crates"], cwd=root, capture_output=True, text=True, encoding="utf-8")
     if completed.returncode not in (0, 1):
         raise OSError(completed.stderr)
-    return completed.stdout.split()
+    return [path for path in completed.stdout.split("\0") if path]
 
 
 def external_packages(lock: str, members: set[str]) -> list[dict]:
@@ -256,9 +266,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="назвать выбор и не запускать")
     args = parser.parse_args(argv)
     try:
-        paths = subprocess.check_output(["git", "diff", "--name-only", "--no-renames", args.base, args.head, "--"], cwd=ROOT, text=True, encoding="utf-8", errors="replace").split("\n")
+        paths = changed_paths(args.base, args.head)
         directories, dependents = workspace()
-        paths = [path for path in paths if path]
         lock_is_internal = "Cargo.lock" in paths and lock_keeps_external(args.base, args.head, set(directories.values()))
         choice = choose(paths, directories, dependents, force_full=os.environ.get("QUEUE_FULL_TESTS") == "true", lock_is_internal=lock_is_internal)
         acceptance = not choice.full and needs_acceptance(paths, directories, dependents)

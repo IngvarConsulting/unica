@@ -1,9 +1,11 @@
 //! Canonical metadata descriptor/resource planning over an issued proposal and read observations.
 mod catalog_rename;
 mod document_copy;
+mod executable_bindings;
 mod external_templates;
 mod predefined_code_type_plan;
 mod unreferenced;
+pub use executable_bindings::validate_final_executable_creates;
 pub use predefined_code_type_plan::PredefinedCodeTypePlan;
 
 use crate::decode::*;
@@ -270,8 +272,15 @@ fn validate_final_event_subscription(
     let mut classes = Vec::new();
     let mut visiting = std::collections::HashSet::new();
     for (index, source) in sources.iter().enumerate() {
-        expand_staged_event_source(staged, source_kind, source, &mut classes, &mut visiting)
-            .map_err(|message| refuse(&format!("relations.source[{index}]"), message))?;
+        expand_staged_event_source(
+            staged,
+            source_kind,
+            source,
+            &mut classes,
+            &mut visiting,
+            None,
+        )
+        .map_err(|message| refuse(&format!("relations.source[{index}]"), message))?;
     }
     unica_metadata::validate_event_subscription_sources(&classes, &event).map_err(|error| {
         let (field, message) = crate::validation::event_binding_error_message(error);
@@ -286,30 +295,76 @@ fn expand_staged_event_source(
     source: &unica_metadata::MetaEventSource,
     classes: &mut Vec<unica_metadata::EventSourceClass>,
     visiting: &mut std::collections::HashSet<MetadataAddress>,
+    registration: Option<&[u8]>,
 ) -> Result<(), String> {
+    let target = source.metadata_path();
+    let descriptor = match (registration, target) {
+        (Some(registration), Some(target)) => {
+            use crate::validation_context::{
+                event_source_dependency_contract, validate_event_source_dependency_descriptor,
+                validate_event_source_registration,
+            };
+
+            let (reg_kind, reg_name, descriptor_kind, descriptor_name, generated_name) =
+                event_source_dependency_contract(target)?;
+            validate_event_source_registration(registration, reg_kind, reg_name)?;
+            let bytes = read_staged_event_source(staged, source_kind, target)?;
+            let prefix = crate::xml_model::event_source_generated_prefix(source)?;
+            validate_event_source_dependency_descriptor(
+                &bytes,
+                descriptor_kind,
+                descriptor_name,
+                generated_name.as_deref(),
+                &[prefix.to_string()],
+            )?;
+            Some(bytes)
+        }
+        _ => None,
+    };
     if let Some(class) = source.event_source_class()? {
         classes.push(class);
         return Ok(());
     }
-    let target = source
-        .metadata_path()
-        .cloned()
-        .ok_or_else(|| "event source class is unavailable".to_string())?;
+
+    let target = target.ok_or_else(|| "event source class is unavailable".to_string())?;
     if !visiting.insert(target.clone()) {
         return Err(format!(
             "DefinedType event source cycle contains `{target}`"
         ));
     }
-    let relative = metadata_descriptor_relative(&target, source_kind)?;
-    let descriptor = staged
+    let descriptor = match descriptor {
+        Some(bytes) => bytes,
+        None => read_staged_event_source(staged, source_kind, target)?,
+    };
+    for member in crate::xml_model::parse_defined_type_event_sources(&descriptor)? {
+        expand_staged_event_source(
+            staged,
+            source_kind,
+            &member,
+            classes,
+            visiting,
+            registration,
+        )?;
+    }
+    visiting.remove(target);
+    Ok(())
+}
+
+fn read_staged_event_source(
+    staged: &mut ApplyProposal<'_>,
+    source_kind: SourceSetKind,
+    target: &MetadataAddress,
+) -> Result<Vec<u8>, String> {
+    let relative = metadata_descriptor_relative(target, source_kind)?;
+    staged
         .read(&relative)
         .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("DefinedType event source `{target}` was not found"))?;
-    for member in crate::xml_model::parse_defined_type_event_sources(&descriptor)? {
-        expand_staged_event_source(staged, source_kind, &member, classes, visiting)?;
-    }
-    visiting.remove(&target);
-    Ok(())
+        .ok_or_else(|| {
+            format!(
+                "{} event source `{target}` was not found",
+                target.segments().next().unwrap_or_default()
+            )
+        })
 }
 
 fn final_object_inherits_composition(kind: MetadataKind, bytes: &[u8]) -> bool {
@@ -400,6 +455,7 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                 name,
                 metadata_type,
                 creation_namespace,
+                creation_method,
             } => {
                 stage_object_create(
                     reader,
@@ -411,6 +467,7 @@ pub fn plan_metadata_batch<R: MetadataPlanningRead>(
                     name,
                     metadata_type.as_ref(),
                     creation_namespace.as_deref(),
+                    creation_method.as_deref(),
                     op_index,
                     &mut provisional,
                 )?;
@@ -916,6 +973,7 @@ pub fn stage_object_create<R: MetadataPlanningRead>(
     name: &str,
     metadata_type: Option<&MetadataType>,
     creation_namespace: Option<&str>,
+    creation_method: Option<&str>,
     op_index: usize,
     provisional: &mut Vec<ProvisionalApplyEffect>,
 ) -> Result<(), ApplyPlanError> {
@@ -1002,6 +1060,9 @@ pub fn stage_object_create<R: MetadataPlanningRead>(
             crate::template_catalog::MetadataTemplateOperationOverrides {
                 source: false,
                 handler: false,
+                creation_method: creation_method.map(str::to_owned),
+                explicit_subscription_binding: kind.typed()
+                    == Some(MetadataKind::EventSubscription),
                 language_codes,
                 script_variant,
                 creation_type: metadata_type.cloned(),

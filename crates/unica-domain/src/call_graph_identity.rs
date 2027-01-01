@@ -159,8 +159,11 @@ impl CallGraphIdentity {
             }
             [owner, module]
                 if module.kind() == NodeKind::Module
-                    && !(owner.kind() == NodeKind::Sequence
-                        && module.name() == Some("RecordSet")) =>
+                    && !matches!(
+                        (owner.kind(), module.name()),
+                        (NodeKind::Sequence, Some("RecordSet"))
+                            | (NodeKind::CommonCommand, Some("Command"))
+                    ) =>
             {
                 let Some(role) = module
                     .name()
@@ -438,6 +441,21 @@ mod tests {
                 .expect("с резолвером адрес собирается")
                 .to_string(),
             "main:Catalog.Валюты.Form.Форма.Module.Form.Method.ПриОткрытии"
+        );
+    }
+
+    #[test]
+    fn common_command_method_uses_the_measured_file_identity() {
+        let method = address("main:CommonCommand.RecalcStock.Module.Command.Method.RecalcAtServer");
+        assert_eq!(
+            CallGraphIdentity::from_address(&method, None),
+            Err(CallGraphIdentityError::PathRequired)
+        );
+        let path = "CommonCommands/RecalcStock/Ext/CommandModule.bsl";
+        let id = CallGraphIdentity::from_address(&method, Some(path)).unwrap();
+        assert_eq!(
+            id.to_analyzer_id(),
+            "method/file/CommonCommands/RecalcStock/Ext/CommandModule.bsl::RecalcAtServer"
         );
     }
 

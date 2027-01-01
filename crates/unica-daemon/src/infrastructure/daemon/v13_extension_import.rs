@@ -226,10 +226,13 @@ fn convert_extension_package(
             INPUT,
         ));
     }
-    if !response.status_success || response.stdout_truncated || response.stdout_had_invalid_utf8 {
+    if response.stdout_truncated || response.stdout_had_invalid_utf8 {
         return Err(invalid_export());
     }
     let receipt: Value = serde_json::from_str(&response.stdout).map_err(|_| invalid_export())?;
+    if !response.status_success {
+        return Err(conversion_refusal(&receipt));
+    }
     if receipt["ok"] != true
         || receipt["command"] != "convert"
         || receipt["data"]["direction"] != "PACKAGE_TO_DESIGNER"
@@ -240,6 +243,76 @@ fn convert_extension_package(
     let collected = read_export_tree(&output, cancellation);
     check_cancelled(cancellation)?;
     collected.map_err(|_| invalid_export())
+}
+
+// A converter can append command arguments, a structured error or command
+// output. Preserve the explanation, never the tail of a redacted value.
+fn conversion_message(message: &str) -> String {
+    let redacted = unica_redaction::redactor(message);
+    let cutoff = [
+        redacted.find(['/', '\\', '{', '[', '"', '\r', '\n']),
+        redacted.find("<redacted>"),
+        redacted.find("--c"),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    let Some(index) = cutoff else {
+        return redacted;
+    };
+    let prefix = &redacted[..index];
+    // Drop the entire path token, including a possible drive or URI prefix.
+    let prefix = if redacted[index..].starts_with(['/', '\\']) {
+        &prefix[..prefix.rfind(char::is_whitespace).unwrap_or(0)]
+    } else {
+        prefix.trim_end()
+    };
+    if prefix.is_empty() {
+        "<redacted>".to_owned()
+    } else {
+        format!("{prefix} <redacted>")
+    }
+}
+
+fn conversion_refusal(receipt: &Value) -> ApplyPlanError {
+    let data = &receipt["data"];
+    let error = &receipt["error"];
+    if receipt["command"] != "convert"
+        || receipt["ok"] != false
+        || data["ok"] != false
+        || error.get("layer").is_some_and(|layer| !layer.is_string())
+        || data["direction"] != "PACKAGE_TO_DESIGNER"
+    {
+        return invalid_export();
+    }
+    let kind_matches = |expected: &str| error.get("kind").is_none_or(|kind| kind == expected);
+    let failure = match (
+        error["code"].as_str(),
+        data["provider_dispatched"].as_bool(),
+    ) {
+        (Some("environment_unavailable"), Some(false)) if kind_matches("environment") => {
+            let Some(message) = error["message"].as_str().filter(|s| !s.trim().is_empty()) else {
+                return invalid_export();
+            };
+            // Older runners identify the layer in the text, which can include
+            // a private path. Classify it before hiding the path and its tail.
+            let layer = error["layer"].as_str().or_else(|| {
+                super::v13_infobase_exports::map_runner_detail(
+                    "environment_unavailable",
+                    None,
+                    message,
+                )
+                .map(|layer| layer.as_str())
+            });
+            ApplyPlanError::provider_environment(conversion_message(message), layer)
+        }
+        (Some("platform_failure"), Some(true)) if kind_matches("platform") => ApplyPlanError::new(
+            ApplyPlanErrorKind::ProviderUnavailable,
+            "the 1C platform failed to convert the CFE to Designer XML",
+        ),
+        _ => return invalid_export(),
+    };
+    failure.at_path(INPUT)
 }
 
 fn check_cancelled(cancellation: &CancellationToken) -> Result<(), ApplyPlanError> {
@@ -304,4 +377,123 @@ fn read_export_tree(
         }
     }
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::v13_service::apply_plan_error_result;
+    use super::*;
+
+    fn refused() -> Value {
+        json!({"command":"convert","ok":false,
+          "data":{"ok":false,"direction":"PACKAGE_TO_DESIGNER","provider_dispatched":false},
+          "error":{"code":"environment_unavailable","kind":"environment","layer":"platform",
+                   "message":"no matching platform, password=private-value"}})
+    }
+
+    /// rule: INV.RUNTIME.RUNNER-ENVIRONMENT-LAYER
+    /// rule: INV.WIRE.V13-REFUSAL-CHANNEL
+    #[test]
+    fn conversion_keeps_the_environment_layer_and_protects_private_details() {
+        let mut receipt = refused();
+        let result = apply_plan_error_result(&conversion_refusal(&receipt));
+        assert_eq!(result.diagnostics[0]["code"], "provider_unavailable");
+        assert_eq!(result.diagnostics[0]["detailCode"], "provider_absent");
+        assert_eq!(
+            result.data,
+            Some(json!({"layer":"runner_environment","runnerCode":"environment_unavailable"}))
+        );
+        let message = result.diagnostics[0]["message"].as_str().unwrap();
+        assert!(message.contains("check the installed 1C platform"));
+        assert!(message.contains("no matching platform"));
+        assert!(!message.contains("private-value"));
+
+        receipt["error"]["message"] = json!("failed in /private/project/input.cfe");
+        receipt["error"]["layer"] = json!("agent_endpoint");
+        let result = apply_plan_error_result(&conversion_refusal(&receipt));
+        assert_eq!(result.diagnostics[0]["detailCode"], "endpoint_unreachable");
+        assert!(!serde_json::to_string(&result).unwrap().contains("/private"));
+    }
+
+    /// rule: INV.RUNTIME.RUNNER-ENVIRONMENT-LAYER
+    #[test]
+    fn legacy_conversion_uses_the_cause_before_hiding_paths() {
+        let mut receipt = refused();
+        receipt["error"].as_object_mut().unwrap().remove("layer");
+        receipt["error"].as_object_mut().unwrap().remove("kind");
+        receipt["error"]["message"] =
+            json!("agent rejected the credentials of user 'Admin' (password=private/value)");
+        let result = apply_plan_error_result(&conversion_refusal(&receipt));
+        assert_eq!(result.diagnostics[0]["detailCode"], "credentials_rejected");
+        let text = result.diagnostics[0]["message"].as_str().unwrap();
+        assert!(text.contains("rejected the credentials of user"));
+        assert!(!text.contains("private"));
+
+        receipt["error"]["message"] = json!("connection to /private/path is unreachable: timeout");
+        let result = apply_plan_error_result(&conversion_refusal(&receipt));
+        assert_eq!(result.diagnostics[0]["detailCode"], "endpoint_unreachable");
+        assert!(!serde_json::to_string(&result).unwrap().contains("/private"));
+    }
+
+    /// rule: INV.SAFETY.RUNTIME-SECRET-REDACTION
+    #[test]
+    fn conversion_never_forwards_private_runner_payloads() {
+        for suffix in [
+            r#"details={"password":"private-value"}"#,
+            r#"Pwd="first;private-value""#,
+            "--c private-value",
+            "--c=private-value",
+            "\nstdout: private-value",
+            "\rstderr: private-value",
+            r"C:\private-value\input.cfe",
+        ] {
+            let mut receipt = refused();
+            receipt["error"]["message"] =
+                json!(format!("utility 'ibcmd' not found in 8.5.4; {suffix}"));
+            let result = apply_plan_error_result(&conversion_refusal(&receipt));
+            let wire = serde_json::to_string(&result).unwrap();
+            assert!(wire.contains("utility 'ibcmd' not found in 8.5.4"));
+            assert!(!wire.contains("private-value"), "{suffix}");
+        }
+    }
+
+    #[test]
+    fn failed_platform_dispatch_is_distinct_from_an_invalid_export() {
+        let mut receipt = refused();
+        receipt["error"]["code"] = json!("platform_failure");
+        receipt["error"]["kind"] = json!("platform");
+        receipt["error"]["message"] = json!("failed in /private/project/input.cfe");
+        assert_eq!(
+            conversion_refusal(&receipt).kind(),
+            ApplyPlanErrorKind::InvalidSource
+        );
+        receipt["data"]["provider_dispatched"] = json!(true);
+        let failure = conversion_refusal(&receipt);
+        assert_eq!(failure.kind(), ApplyPlanErrorKind::ProviderUnavailable);
+        assert!(!failure.to_string().contains("/private"));
+        assert!(failure.environment_failure().is_none());
+    }
+
+    #[test]
+    fn inconsistent_conversion_receipts_never_claim_a_missing_platform() {
+        for (pointer, value) in [
+            ("/command", json!("push")),
+            ("/ok", json!(true)),
+            ("/data/ok", json!(true)),
+            ("/data/direction", json!("DESIGNER_TO_PACKAGE")),
+            ("/data/provider_dispatched", json!(true)),
+            ("/error/code", json!("unknown")),
+            ("/error/kind", json!("platform")),
+            ("/error/layer", json!({})),
+            ("/error/message", Value::Null),
+        ] {
+            let mut receipt = refused();
+            *receipt.pointer_mut(pointer).unwrap() = value;
+            assert_eq!(
+                conversion_refusal(&receipt).kind(),
+                ApplyPlanErrorKind::InvalidSource,
+                "{pointer}"
+            );
+        }
+    }
 }

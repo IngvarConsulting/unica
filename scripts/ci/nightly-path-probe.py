@@ -49,13 +49,13 @@ def touched(paths: list[str]) -> list[str]:
 
 
 def changed_paths(base: str, head: str, root: Path = ROOT) -> list[str] | None:
-    """Пути diff; `None`, если diff не прочитан: тогда путь проверяется."""
-    completed = subprocess.run(["git", "diff", "--name-only", "--no-renames", base, head, "--"], cwd=root,
+    """Пути diff как есть (`-z`: без кавычек вокруг имён не из ASCII); `None`, если diff не прочитан: тогда путь проверяется."""
+    completed = subprocess.run(["git", "diff", "--name-only", "-z", "--no-renames", base, head, "--"], cwd=root,
                                capture_output=True, text=True, encoding="utf-8", errors="replace")
     if completed.returncode != 0:
         print(f"diff {base}..{head} не прочитан: {completed.stderr.strip()}", flush=True)
         return None
-    return [path for path in completed.stdout.split("\n") if path]
+    return [path for path in completed.stdout.split("\0") if path]
 
 
 def plan(profile: str = PROFILE, host: str = HOST, lane: str = LANE) -> dict[str, tuple[str, ...]]:

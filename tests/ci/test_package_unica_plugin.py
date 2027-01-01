@@ -12,6 +12,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .package_tree_fixture import assert_executable_bit_changes_hash
+else:
+    from package_tree_fixture import assert_executable_bit_changes_hash
+
 
 TOOLCHAIN_REPOSITORY = "https://github.com/IngvarConsulting/unica-toolchain"
 # Independent of the packager's map: omitting a supported host must fail the test.
@@ -65,23 +70,19 @@ class PackageUnicaPluginTests(unittest.TestCase):
         # Тот же кадр, что у proof: бит исполнения входит в идентичность
         # пакета, иначе потерянный `+x` у bootstrap пройдёт сверку.
         module = load_package_module()
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        plain = root / "plain"
-        executable = root / "executable"
-        for tree in (plain, executable):
-            tree.mkdir()
-            (tree / "bin").write_bytes(b"#!/bin/sh\n")
-        (executable / "bin").chmod(0o755)
-        (plain / "bin").chmod(0o644)
-
-        self.assertNotEqual(module.package_tree_sha256(plain), module.package_tree_sha256(executable))
+        assert_executable_bit_changes_hash(self, module.package_tree_sha256)
 
     def test_package_tree_hash_rejects_symlinks(self) -> None:
         module = load_package_module()
         root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "linked"
         root.mkdir()
         (root / "real").write_bytes(b"payload")
-        (root / "alias").symlink_to("real")
+        try:
+            (root / "alias").symlink_to("real")
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            self.skipTest("host capability symlink: missing Windows privilege (WinError 1314)")
 
         with self.assertRaisesRegex(SystemExit, "symlink"):
             module.package_tree_sha256(root)

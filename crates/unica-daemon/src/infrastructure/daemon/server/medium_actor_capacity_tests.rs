@@ -10667,11 +10667,11 @@ fn scheduled_handler_workspace(source_kind: &str, handler: &str) -> tempfile::Te
     workspace
 }
 
-fn scheduled_job_create_plan() -> serde_json::Value {
+fn scheduled_job_create_plan(method: &str) -> serde_json::Value {
     serde_json::json!({
         "at": "main:Configuration",
         "ops": [{"op": "object.create", "args": {"values": {
-            "kind": "ScheduledJob", "name": "Nightly"
+            "kind": "ScheduledJob", "name": "Nightly", "method": format!("main:CommonModule.Handlers.Method.{method}")
         }}}]
     })
 }
@@ -10686,7 +10686,7 @@ fn canonical_scheduled_job_defaulted_handler_saved_plan_round_trips_cf_and_cfe()
             let source = workspace.path().join("src");
             let before = unica_workspace::test_support::tree_snapshot(&source);
             let runtime = bootstrap_runtime();
-            let planned = submit_canonical(&runtime, workspace.path(), ToolIdentity::Apply, scheduled_job_create_plan());
+            let planned = submit_canonical(&runtime, workspace.path(), ToolIdentity::Apply, scheduled_job_create_plan(method));
             assert!(planned.ok, "{source_kind}: {planned:?}");
             assert_eq!(unica_workspace::test_support::tree_snapshot(&source), before);
             let plan = planned.data.as_ref().unwrap();
@@ -10727,7 +10727,7 @@ fn canonical_scheduled_job_required_handler_refuses_plan_without_writes() {
             &runtime,
             workspace.path(),
             ToolIdentity::Apply,
-            scheduled_job_create_plan(),
+            scheduled_job_create_plan("Run"),
         );
         assert!(!refused.ok, "{source_kind}: {refused:?}");
         assert_eq!(refused.diagnostics[0]["code"], "bad_value", "{refused:?}");
@@ -10759,7 +10759,7 @@ fn canonical_scheduled_job_saved_plan_refuses_changed_handler_without_publicatio
             &runtime,
             workspace.path(),
             ToolIdentity::Apply,
-            scheduled_job_create_plan(),
+            scheduled_job_create_plan("Run"),
         );
         assert!(planned.ok, "{source_kind}: {planned:?}");
         // Still callable: only the retained input changed, not its admissibility.

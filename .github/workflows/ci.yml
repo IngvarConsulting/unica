@@ -172,15 +172,20 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           last="$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=Unica%20CI&filter=all&per_page=100" \
-            --jq '[.check_runs[] | select(.status == "completed" and .conclusion != "skipped")] | sort_by(.completed_at) | last | .conclusion // ""')"
+            --jq '[.check_runs[] | select(.status == "completed" and .conclusion != "skipped")] | sort_by(.completed_at) | last | .conclusion // ""')" || last=""
+          # Прошлый итог не прочитан — тесты идут заново, а допуск не срывается.
           if [ "$last" = success ]; then echo "kept=true" >> "$GITHUB_OUTPUT"; fi
 
   unica-ci:
     # Имя обязательной проверки ruleset. Пропуск по условию она считает пройденной,
     # поэтому без отметки владельца вливание блокирует `PR metadata`.
+    # Сорвавшийся «Допуск к тестам» (сбой API, нет раннера) — не отказ в допуске. Без
+    # `!cancelled()` задание было бы пропущено вслед за ним, и ruleset засчитал бы
+    # непроверенный код как зелёный. PR тогда краснеет, а запись очереди проверяется:
+    # ей допуск не нужен.
     name: Unica CI
     needs: admission
-    if: ${{ needs.admission.outputs.admitted == 'true' }}
+    if: ${{ !cancelled() && (needs.admission.result != 'success' || needs.admission.outputs.admitted == 'true') }}
     # Очередь и её повторы используют общий пул PVE, включая GPU-ВМ. PR — GitHub.
     # UNICA_SELF_HOSTED=false (или отсутствие переменной) возвращает новые прогоны на GitHub.
     runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.UNICA_SELF_HOSTED == 'true' && '["self-hosted","Linux","X64","unica-pve"]' || '["ubuntu-latest"]') }}
@@ -199,6 +204,14 @@ jobs:
     env:
       KEPT: ${{ needs.admission.outputs.kept }}
     steps:
+      - name: Допуск определён
+        id: admitted
+        if: ${{ env.KEPT != 'true' && github.event_name == 'pull_request' && needs.admission.result != 'success' }}
+        env:
+          ADMISSION: ${{ needs.admission.result }}
+        run: |
+          echo "::error::Допуск к тестам не определён: задание «Допуск к тестам» закончилось как $ADMISSION. Перезапустите упавшие задания"
+          exit 1
       # На PVE сохраняем сборку на время очистки checkout. При исполнении target
       # остаётся обычным каталогом: тесты ищут плагин относительно пути бинаря.
       - name: Сохранить локальную сборку перед очисткой
@@ -316,7 +329,7 @@ jobs:
       # кроме смоука продукта и снимков контрактов.
       - name: Node.js для проверок моста DeepSeek Harness
         if: ${{ !cancelled() && github.event_name == 'merge_group' && env.KEPT != 'true' }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -349,7 +362,8 @@ jobs:
   queue-acceptance:
     name: Приёмка
     needs: admission
-    if: ${{ github.event_name == 'merge_group' && needs.admission.outputs.admitted == 'true' && needs.admission.outputs.kept != 'true' }}
+    # Сорвавшийся допуск приёмку не пропускает: запись очереди допущена всегда.
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.admission.outputs.kept != 'true' }}
     runs-on: ${{ fromJSON(vars.UNICA_SELF_HOSTED == 'true' && '["self-hosted","Linux","X64","unica-pve"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     permissions:

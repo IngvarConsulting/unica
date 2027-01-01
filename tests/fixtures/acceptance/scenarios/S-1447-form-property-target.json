@@ -1,0 +1,205 @@
+{
+  "id": "S-1447-form-property-target",
+  "issue": 1447,
+  "area": "Формы",
+  "workspace": "tests/fixtures/acceptance/workspace-form-property-target",
+  "task": "На форме Display справочника Products измени высоту с 10 на 25, сохрани остальные настройки и проверь результат.",
+  "journey": {
+    "client": "agent",
+    "request": "На форме Display справочника Products измени высоту с 10 на 25, сохрани остальные настройки и проверь результат.",
+    "outcome": "После сохранения высота формы Display равна 25.",
+    "last": 4
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Products.Form.Display"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties/Height",
+          "eq": 10
+        }
+      ],
+      "captures": {
+        "before": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Products/Forms/Display/Ext/Form.xml"
+        },
+        "form": {
+          "pointer": "/data/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.form",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Height": 25
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Products/Forms/Display/Ext/Form.xml",
+          "eq": "$capture.before"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Products/Forms/Display/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Height",
+          "eq": [
+            "25"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Products/Forms/Display/Ext/Form.xml",
+          "select": "./{http://v8.1c.ru/8.3/xcf/logform}Width",
+          "eq": [
+            "30",
+            "45"
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Products/Forms/Display/Ext/Form.xml",
+          "select": "./{urn:vendor}AutoTitle",
+          "eq": [
+            "true"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.form"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/properties/Height",
+          "eq": 25
+        }
+      ],
+      "captures": {
+        "after": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Products/Forms/Display/Ext/Form.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.form",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "Height": 50,
+                "Width": 0
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Products/Forms/Display/Ext/Form.xml",
+          "eq": "$capture.after"
+        }
+      ],
+      "refusal": "bad_value: form property `Width` is duplicated",
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.form",
+        "ops": [
+          {
+            "op": "props.set",
+            "args": {
+              "values": {
+                "AutoTitle": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Products/Forms/Display/Ext/Form.xml",
+          "eq": "$capture.after"
+        }
+      ],
+      "refusal": "bad_value: form property `AutoTitle` has a foreign namespace",
+      "assertions": [
+        {
+          "pointer": "/data",
+          "absent": true
+        }
+      ]
+    }
+  ]
+}

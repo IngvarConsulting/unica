@@ -550,7 +550,7 @@ pub fn compatibility_wait_budget_for_test(
     deadline: FrontendInvocationDeadline,
     now: Instant,
 ) -> u64 {
-    crate::daemon_router::bounded_wait_ms(requested, daemon_wait_cutoff(requested, deadline), now)
+    crate::daemon_router::bounded_wait_ms(requested, deadline, now)
 }
 
 pub fn compatibility_wait_budget_case() {
@@ -561,15 +561,37 @@ pub fn compatibility_wait_budget_case() {
         0,
         "zero is an immediate probe"
     );
-    assert_eq!(
-        compatibility_wait_budget_for_test(7_000, deadline, received),
-        7_000
-    );
+    for (requested, expected) in [
+        (2_000, 2_000),
+        (4_000, 4_000),
+        (5_000, 5_000),
+        (7_000, 5_000),
+    ] {
+        assert_eq!(
+            compatibility_wait_budget_for_test(requested, deadline, received),
+            expected
+        );
+        assert_eq!(
+            compatibility_wait_budget_for_test(
+                requested,
+                deadline,
+                received + Duration::from_millis(100)
+            ),
+            expected - 100
+        );
+    }
+    for (host_ms, expected) in [(3_000, 775), (2_225, 0), (1_000, 0)] {
+        let host = FrontendInvocationDeadline::new(received, Some(Duration::from_millis(host_ms)));
+        assert_eq!(
+            compatibility_wait_budget_for_test(7_000, host, received + Duration::from_millis(100)),
+            expected
+        );
+    }
     assert_eq!(
         compatibility_wait_budget_for_test(
             7_000,
             deadline,
-            received + Duration::from_millis(6_999),
+            received + Duration::from_millis(4_999),
         ),
         1,
         "elapsed frontend time is never replenished"

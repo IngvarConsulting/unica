@@ -360,14 +360,18 @@ fn medium_every_metadata_write_keeps_the_owner_prefix() {
             "object.remove",
             json!({"at":"main:Catalog.Extra","ops":[{"op":"object.remove","args":{}}]}),
         ),
-        // Writer paths reached through other operations: a register adds a
-        // record to its registrar document and a form registration
-        // its owner.
+        // The document is changed only by the explicit relation.
         (
             "object.create",
             json!({"at":"main:Configuration","ops":[
                 {"op":"object.create","args":{"values":{"kind":"AccumulationRegister","name":"Turnover"}}},
                 {"op":"resource.add","args":{"at":"main:AccumulationRegister.Turnover","items":[{"name":"Amount"}]}}
+            ]}),
+        ),
+        (
+            "relation.add",
+            json!({"at":"main:Document.D","ops":[
+                {"op":"relation.add","args":{"values":{"relation":"registerRecords","targets":[{"metadataPath":"AccumulationRegister.Turnover"}]}}}
             ]}),
         ),
         (

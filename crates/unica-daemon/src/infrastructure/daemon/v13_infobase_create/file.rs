@@ -345,7 +345,7 @@ fn marker(target: &Path) -> Presence {
     }
 }
 
-fn origin_directory(root: &Path) -> Result<PathBuf, DomainResult> {
+pub(super) fn origin_directory(root: &Path) -> Result<PathBuf, DomainResult> {
     let origin = origin_section(root).ok().flatten();
     let connection = origin
         .as_ref()

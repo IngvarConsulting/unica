@@ -25,10 +25,12 @@ import unittest
 from unittest import mock
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/ci"))
+import cargo_target  # noqa: E402
 import ci_rust_lanes as lanes  # noqa: E402
 
 
@@ -529,7 +531,9 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
         self.assertEqual(needs(ci_gate), ["admission"])
         for admitted in ("true", "false"):
             with self.subTest(admitted=admitted):
-                self.assertEqual(evaluate(ci_gate["if"], {"needs.admission.outputs.admitted": admitted}), admitted == "true")
+                self.assertEqual(evaluate(ci_gate["if"], {
+                    "needs.admission.result": "success", "needs.admission.outputs.admitted": admitted,
+                }), admitted == "true")
         self.assertNotIn("if", gate)
         self.assertEqual(needs(gate), [])
         # Оценка — последний шаг и идёт всегда; она видит исходы всех шагов.
@@ -562,6 +566,25 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
             "publish-release-assets", "smoke-thin-plugin", "verify-published-assets", "p0-release-proof", "alpha-tag",
         })
         self.assertEqual(condition(delivery), "${{ always() }}")
+
+    def test_a_broken_admission_cannot_turn_the_required_check_into_a_pass(self) -> None:
+        """Задание с `needs` пропускается вслед за упавшим, а пропуск ruleset считает зелёным."""
+        ci = load(CI_WORKFLOW)
+        gate, acceptance = job(ci, "unica-ci"), job(ci, "queue-acceptance")
+        refusal = step_by_id(gate, "admitted")
+        self.assertIs(steps(gate)[0], refusal)
+        for found in (gate, acceptance):
+            # Без функции состояния GitHub добавляет к условию `success()`.
+            self.assertIn("!cancelled()", condition(found))
+        for result in ("failure", "cancelled", "skipped"):
+            for event in ("pull_request", "merge_group"):
+                values = {"needs.admission.result": result, "needs.admission.outputs.admitted": "",
+                          "needs.admission.outputs.kept": "", "env.KEPT": "", "github.event_name": event}
+                with self.subTest(result=result, event=event):
+                    self.assertTrue(evaluate(gate["if"], values))
+                    self.assertEqual(evaluate(refusal["if"], values), event == "pull_request")
+                    self.assertEqual(evaluate(acceptance["if"], values), event == "merge_group")
+        self.assertNotEqual(bash(refusal["run"], cwd=REPO_ROOT, env={"ADMISSION": "failure"}).returncode, 0)
 
     def test_build_workflow_does_not_subscribe_to_label_or_milestone_changes(self) -> None:
         # Проверяем все входы сборочного workflow: безопасный pull_request
@@ -963,8 +986,7 @@ class UnicaWorkflowGuardrailTests(unittest.TestCase):
             nextest = next(step for step in steps_using(found, "$/.github/actions/install-nextest"))
             self.assertLess(order.index(nextest), order.index(cache[0]))
         # CI sets no `CARGO_TARGET_DIR`: the archive goes to `<root>/target`.
-        with mock.patch.dict(os.environ):
-            os.environ.pop("CARGO_TARGET_DIR", None)
+        with mock.patch.object(cargo_target, "os", SimpleNamespace(environ={})):
             for lane in lanes.LANES:
                 archive = lanes.archive_command(lane, Path("tests.tar.zst"))
                 self.assertEqual(Path(archive[archive.index("--target-dir") + 1]), lanes.ROOT / "target")

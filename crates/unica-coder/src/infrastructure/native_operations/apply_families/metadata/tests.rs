@@ -1132,11 +1132,10 @@ fn object_create_stages_the_template_files_and_registers_the_child() {
     );
 }
 
-/// Registers of one batch share the registrar document. Each
-/// operation adds its record to the image the previous one staged
-/// instead of refusing because the disk preimage no longer matches.
+/// Register creation leaves the document alone. The platform formatter
+/// still orders explicitly assigned records by register UUID.
 #[test]
-fn object_create_places_each_register_record_on_its_line_in_register_uuid_order() {
+fn object_create_leaves_register_records_for_explicit_assignment() {
     // 8.3.27 lists a registrar's records one per line in the order of the
     // registers' UUIDs, whatever order they were created in.
     let order = ORDER_XML.replace(
@@ -1198,13 +1197,32 @@ fn object_create_places_each_register_record_on_its_line_in_register_uuid_order(
             format!("\t\t\t\t<xr:Item xsi:type=\"xr:MDObjectRef\">{reference}</xr:Item>\n")
         })
         .collect::<String>();
-    let document = String::from_utf8(
-        staged
-            .read(Path::new("Documents/Order.xml"))
-            .unwrap()
-            .unwrap(),
-    )
-    .unwrap();
+    let mut image = staged
+        .read(Path::new("Documents/Order.xml"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(image, order.as_bytes());
+    for (kind, _, name) in registers {
+        let reference = format!("{kind}.{name}");
+        image = unica_metadata_designer::template_catalog::add_document_register_record(
+            &image, &reference,
+        )
+        .unwrap();
+        let mut uuid_of = |item: &str| {
+            expected
+                .iter()
+                .find(|(_, r)| r == item)
+                .map(|(uuid, _)| uuid.clone())
+        };
+        if let Some(ordered) = unica_metadata_designer::template_catalog::place_register_record(
+            &image,
+            &reference,
+            &mut uuid_of,
+        ) {
+            image = ordered;
+        }
+    }
+    let document = String::from_utf8(image).unwrap();
     assert_eq!(
         document,
         order.replace(
@@ -1260,28 +1278,9 @@ fn object_create_batches_registers_that_share_one_registrar_document() {
 
     assert_eq!(effects.len(), registers.len());
     let changes = staged.planned_changes();
-    let document = changes
+    assert!(!changes
         .iter()
-        .find(|change| change.relative_path == Path::new("Documents/Order.xml"))
-        .expect("the registrar document is staged once");
-    assert_eq!(
-        document.original,
-        StagedFileState::Bytes(order.clone().into_bytes())
-    );
-    let StagedFileState::Bytes(bytes) = &document.current else {
-        panic!("registrar keeps bytes");
-    };
-    let records = registers
-        .iter()
-        .map(|(kind, name)| format!("<xr:Item xsi:type=\"xr:MDObjectRef\">{kind}.{name}</xr:Item>"))
-        .collect::<String>();
-    assert_eq!(
-        String::from_utf8(bytes.clone()).unwrap(),
-        order.replace(
-            "<RegisterRecords/>",
-            &format!("<RegisterRecords>{records}</RegisterRecords>")
-        )
-    );
+        .any(|change| change.relative_path == Path::new("Documents/Order.xml")));
     for (kind, name) in registers {
         let directory = if kind == "AccumulationRegister" {
             "AccumulationRegisters"
@@ -1300,10 +1299,9 @@ fn object_create_batches_registers_that_share_one_registrar_document() {
     assert_eq!(fixture.disk_bytes(), order.as_bytes());
 }
 
-/// A journal guards the registrar document that a register of the same
-/// batch has already changed; the order of the two must not matter.
+/// Only the journal guards the document, regardless of operation order.
 #[test]
-fn object_create_guards_a_registrar_changed_earlier_in_the_batch() {
+fn object_create_journal_and_register_leave_document_unchanged() {
     let order = ORDER_XML.replace(
         "<BasedOn/></Properties>",
         "<BasedOn/><RegisterRecords/></Properties>",
@@ -1356,17 +1354,9 @@ fn object_create_guards_a_registrar_changed_earlier_in_the_batch() {
                 "{objects:?}: {descriptor} is not staged"
             );
         }
-        let document = changes
+        assert!(!changes
             .iter()
-            .find(|change| change.relative_path == Path::new("Documents/Order.xml"))
-            .expect("the registrar document is staged");
-        let StagedFileState::Bytes(bytes) = &document.current else {
-            panic!("registrar keeps bytes");
-        };
-        assert!(
-            String::from_utf8_lossy(bytes).contains("AccumulationRegister.Продажи"),
-            "{objects:?}"
-        );
+            .any(|change| change.relative_path == Path::new("Documents/Order.xml")));
         assert_eq!(fixture.disk_bytes(), order.as_bytes());
     }
 }

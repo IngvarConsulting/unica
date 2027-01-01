@@ -125,6 +125,7 @@ pub(crate) fn analyze_cf_info(
             config_dir,
         )
         .map(|layout| CfHomePageData {
+            main_section_command_interface: layout.main_section_command_interface,
             template: layout.template,
             left: cf_home_page_item_data(&layout.left),
             right: cf_home_page_item_data(&layout.right),

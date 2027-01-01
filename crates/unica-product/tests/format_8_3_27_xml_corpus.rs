@@ -144,6 +144,7 @@ static MUTATOR_REGISTRY: &[MutatorRegistryEntry] = &[
             "dimension.add",
             "resource.add",
             "props.set",
+            "relation.add",
         ],
         impact: XmlImpactClass::CreateOrModify,
         case_ids: &[
@@ -1842,11 +1843,34 @@ fn object_create_ops(kind: &str, name: &str) -> Vec<Value> {
         "AccountingRegister" => {
             ops.push(member("resource.add", "Amount", number_type(15, 2)));
         }
+        "ScheduledJob" => {
+            ops[0]["args"]["values"]["method"] =
+                json!("main:CommonModule.EventHandlers.Method.RunJob");
+        }
+        "EventSubscription" => {
+            ops.push(json!({"op":"props.set","args":{"at":at,"values":{
+                "Event":"BeforeWrite","Handler":"main:CommonModule.EventHandlers.Method.OnBeforeWrite"
+            }}}));
+            ops.push(json!({"op":"relation.add","args":{"at":at,"values":{
+                "relation":"source","targets":[{"kind":"object","metadataPath":"Catalog.CorpusCatalog"}]
+            }}}));
+        }
         "WebService" => ops.push(json!({
             "op": "props.set",
             "args": {"at": at, "values": {"Namespace": "urn:corpus"}}
         })),
         _ => {}
+    }
+    if matches!(
+        kind,
+        "AccumulationRegister" | "AccountingRegister" | "CalculationRegister"
+    ) {
+        ops.push(json!({"op":"object.create","args":{"values":{"kind":"Document","name":"CorpusRecorder"}}}));
+        ops.push(
+            json!({"op":"relation.add","args":{"at":"main:Document.CorpusRecorder","values":{
+                "relation":"registerRecords","targets":[{"metadataPath":format!("{kind}.{name}")}]
+            }}}),
+        );
     }
     ops
 }
@@ -2067,19 +2091,13 @@ fn seed_case(case: &ExecutableCase, workspace: &Path) -> Result<(), String> {
         "role-edit-set-right" => seed_role_reader(workspace),
         _ if case.id.starts_with("meta-compile-") => match case.branch {
             "Catalog" => seed_metadata(workspace, "DefinedType", "CorpusDefinedType"),
-            "AccumulationRegister" => seed_metadata(workspace, "Document", "CorpusRecorder"),
-            "AccountingRegister" => {
-                seed_metadata(workspace, "ChartOfAccounts", "CorpusAccounts")?;
-                seed_metadata(workspace, "Document", "CorpusRecorder")
-            }
-            "CalculationRegister" => {
-                seed_metadata(
-                    workspace,
-                    "ChartOfCalculationTypes",
-                    "CorpusCalculationTypes",
-                )?;
-                seed_metadata(workspace, "Document", "CorpusRecorder")
-            }
+            "AccumulationRegister" => Ok(()),
+            "AccountingRegister" => seed_metadata(workspace, "ChartOfAccounts", "CorpusAccounts"),
+            "CalculationRegister" => seed_metadata(
+                workspace,
+                "ChartOfCalculationTypes",
+                "CorpusCalculationTypes",
+            ),
             "BusinessProcess" => seed_metadata(workspace, "Task", "CorpusTask"),
             "DocumentJournal" => seed_metadata(workspace, "Document", "CorpusDocument"),
             "ScheduledJob" => seed_event_handlers(workspace, false),
@@ -4487,6 +4505,25 @@ fn managed_form_cases_address_logform_content_and_spare_the_descriptor() {
         );
 
         remove_temp_tree(&root);
+    }
+}
+
+#[test]
+fn compiled_registers_have_an_explicit_recorder() {
+    let root = tempfile::tempdir().unwrap();
+    for case in EXECUTABLE_CASES.iter().filter(|case| {
+        matches!(
+            case.branch,
+            "AccumulationRegister" | "AccountingRegister" | "CalculationRegister"
+        ) && case.id.starts_with("meta-compile-")
+    }) {
+        let workspace = root.path().join(case.id);
+        fs::create_dir_all(&workspace).unwrap();
+        let args = prepare_target(case, &workspace).unwrap();
+        call_canonical_apply(&args).unwrap();
+        let doc = fs::read_to_string(workspace.join("src/Documents/CorpusRecorder.xml")).unwrap();
+        let reference = format!("{}.{}", case.branch, meta_object_name(case.branch).unwrap());
+        assert!(doc.contains(&reference), "{reference}");
     }
 }
 

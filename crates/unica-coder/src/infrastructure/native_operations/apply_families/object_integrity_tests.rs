@@ -591,11 +591,18 @@ impl Fixture {
         let fixture = Self::new(kind);
         fixture.put_named("Task", "Tasks", "Work", "", "");
         fixture.put_named("Catalog", "Catalogs", "Source", "", "");
+        let (catalog, _) =
+            unica_metadata_designer::template_catalog::minimal_metadata_xml_for_tests(
+                unica_metadata::MetadataKind::Catalog,
+                "Source",
+            )
+            .unwrap();
+        std::fs::write(fixture.source.join("Catalogs/Source.xml"), catalog).unwrap();
         fixture.put_named(
             "CommonModule",
             "CommonModules",
             "Handlers",
-            "<Server>true</Server>",
+            "<Global>false</Global><Server>true</Server>",
             "",
         );
         let module_path = fixture.source.join("CommonModules/Handlers/Ext/Module.bsl");
@@ -641,7 +648,11 @@ const CALLABLE_HANDLERS: &str = concat!(
 );
 
 fn create_named(kind: &str, name: &str) -> Value {
-    json!({"op":"object.create","args":{"values":{"kind":kind,"name":name}}})
+    let mut values = json!({"kind":kind,"name":name});
+    if kind == "ScheduledJob" {
+        values["method"] = json!("main:CommonModule.Handlers.Method.Run");
+    }
+    json!({"op":"object.create","args":{"values":values}})
 }
 
 /// The minimal same-batch completion a kind needs to be a valid final object;
@@ -655,6 +666,14 @@ fn completion(kind: &str, name: &str) -> Vec<Value> {
         "WebService" => {
             vec![json!({"op":"props.set","args":{"at":at,"values":{"Namespace":"urn:unica:test"}}})]
         }
+        "EventSubscription" => vec![
+            json!({"op":"props.set","args":{"at":at,"values":{
+                "Event":"BeforeWrite","Handler":"main:CommonModule.Handlers.Method.Handle"
+            }}}),
+            json!({"op":"relation.add","args":{"at":at,"values":{
+                "relation":"source","targets":[{"kind":"object","metadataPath":"Catalog.Source"}]
+            }}}),
+        ],
         _ => Vec::new(),
     }
 }
@@ -768,9 +787,10 @@ fn canonical_publish_of_every_creatable_kind_writes_its_descriptor_and_refuses_a
                     "{text}"
                 );
                 assert!(
-                    text.contains("<v8:Type>cfg:CatalogObject."),
-                    "the event source uses the object wire type: {text}"
+                    text.contains("<v8:Type>cfg:CatalogObject.Source</v8:Type>"),
+                    "the chosen source uses the object wire type: {text}"
                 );
+                assert_eq!(property("Event"), Some("BeforeWrite"), "{text}");
                 assert!(!text.contains("cfg:CatalogRef."), "{text}");
             }
             _ => {}
@@ -782,7 +802,7 @@ fn canonical_publish_of_every_creatable_kind_writes_its_descriptor_and_refuses_a
         );
 
         let before_duplicate = tree_snapshot(&fixture.source);
-        let duplicate = request("main:Configuration", json!([create_named(kind, &name)]));
+        let duplicate = request("main:Configuration", create_ops(kind, &name));
         let error =
             plan_hidden_v13_apply(&duplicate, &fixture.binding, &fixture.admission(&duplicate))
                 .err()
@@ -807,19 +827,21 @@ fn canonical_publish_of_every_creatable_kind_writes_its_descriptor_and_refuses_a
 
 #[test]
 fn canonical_preview_refuses_a_handler_kind_whose_common_module_method_is_missing() {
-    for (kind, reason) in [
+    for (kind, path, reason) in [
         (
             "ScheduledJob",
-            "exported common-module procedure callable without arguments",
+            "ops[0].args.values.method",
+            "procedure 'Run' not found as exported and callable without arguments",
         ),
         (
             "EventSubscription",
-            "exported common-module procedure with exactly 2 parameters",
+            "ops[0].args.values",
+            "procedure `Handle` was not found in CommonModule `Handlers`",
         ),
     ] {
         let fixture = Fixture::with_creation_prerequisites(SourceSetKind::Configuration, "");
         let before = tree_snapshot(&fixture.source);
-        let request = request("main:Configuration", json!([create_named(kind, "Denied")]));
+        let request = request("main:Configuration", create_ops(kind, "Denied"));
         let error = plan_hidden_v13_apply(&request, &fixture.binding, &fixture.admission(&request))
             .err()
             .unwrap_or_else(|| panic!("{kind}: a dangling handler dependency was accepted"));
@@ -828,9 +850,42 @@ fn canonical_preview_refuses_a_handler_kind_whose_common_module_method_is_missin
             ApplyPlanErrorKind::BadValue,
             "{kind}: {error:?}"
         );
-        assert_eq!(error.path(), Some("ops[0].args"), "{kind}");
+        assert_eq!(error.path(), Some(path), "{kind}");
         assert!(error.to_string().contains(reason), "{kind}: {error}");
         assert_eq!(tree_snapshot(&fixture.source), before, "{kind}");
+    }
+}
+
+#[test]
+fn canonical_preview_identifies_missing_handler_inputs_by_module_address() {
+    for kind in ["ScheduledJob", "EventSubscription"] {
+        for (relative, damaged) in [
+            ("CommonModules/Handlers.xml", false),
+            ("CommonModules/Handlers/Ext/Module.bsl", false),
+            ("CommonModules/Handlers.xml", true),
+        ] {
+            let fixture = Fixture::with_creation_prerequisites(
+                SourceSetKind::Configuration,
+                CALLABLE_HANDLERS,
+            );
+            let file = fixture.source.join(relative);
+            if damaged {
+                std::fs::write(file, "<broken").unwrap();
+            } else {
+                std::fs::remove_file(file).unwrap();
+            }
+            let before = tree_snapshot(&fixture.source);
+            let request = request("main:Configuration", create_ops(kind, "Denied"));
+            let error =
+                plan_hidden_v13_apply(&request, &fixture.binding, &fixture.admission(&request))
+                    .expect_err("incomplete handler must prevent the plan");
+            let message = error.to_string();
+            assert!(message.contains("main:CommonModule.Handlers"), "{message}");
+            assert!(!message.contains("CommonModules"));
+            assert!(!message.contains("Module.bsl"));
+            assert!(!message.contains("Handlers.xml"));
+            assert_eq!(tree_snapshot(&fixture.source), before);
+        }
     }
 }
 
