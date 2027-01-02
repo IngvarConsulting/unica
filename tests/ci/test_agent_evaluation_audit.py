@@ -13,6 +13,7 @@ import shlex
 from itertools import product
 
 from tests.agent_evaluation.dcs_driver import DCS_TEMPLATE, allowed_help_command, audit_cli, audit_mcp, audit_review, terminal_calls
+from tests.ci.symlink_fixture import symlink_or_skip
 
 
 def dcs_physical_fixture(root, *, keep_source=True, keep_variant=True, keep_group=True, keep_selection=True,
@@ -763,8 +764,17 @@ class AgentEvaluationAuditTests(unittest.TestCase):
             published = source_digest(source)
             layout.rename(source / "Other.xml")
             self.assertNotEqual(source_digest(source), published, "names are part of the source identity")
-            (source / "link").symlink_to(root / "missing")
-            with self.assertRaisesRegex(ValueError,"symlinks"):
+
+    def test_creation_recorder_rejects_dangling_symlink(self):
+        from tests.agent_evaluation.mcp_recorder import source_digest
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            source = root / "src"
+            source.mkdir()
+            symlink_or_skip(source / "link", root / "missing")
+
+            with self.assertRaisesRegex(ValueError, "symlinks"):
                 source_digest(source)
 
     def test_recorder_per_file_snapshot_binds_source_map_owner_and_new_templates(self):

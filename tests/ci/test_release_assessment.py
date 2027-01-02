@@ -13,8 +13,10 @@ from pathlib import Path
 
 if __package__:
     from .assessment_engine_fixture import run_windows_engine, windows_engine_bytes
+    from .symlink_fixture import symlink_or_skip
 else:
     from assessment_engine_fixture import run_windows_engine, windows_engine_bytes
+    from symlink_fixture import symlink_or_skip
 
 
 # Предохранитель call_mcp против зависшего фейка, а не проверяемый срок:
@@ -1929,15 +1931,22 @@ for raw in sys.stdin:
         with self.assertRaisesRegex(SystemExit, "not executable"):
             module.overlay_runtime_files(run_unica, overlay)
 
-    def test_runtime_overlay_guards_symlink_replacement_and_empty_input(self) -> None:
-        module = load_assessment_module()
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+    def make_overlay_candidate(self, root: Path) -> tuple[Path, Path]:
         runtime = root / "runtime"
         (runtime / "third-party").mkdir(parents=True)
         (runtime / "third-party/manifest.json").write_text("{}", encoding="utf-8")
+
         run_unica = runtime / "bin/linux-x64/unica"
         run_unica.parent.mkdir(parents=True)
         run_unica.write_bytes(b"unica")
+        candidate = run_unica.with_name("existing")
+        candidate.write_bytes(b"candidate")
+        return run_unica, candidate
+
+    def test_runtime_overlay_guards_replacement_and_empty_input(self) -> None:
+        module = load_assessment_module()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        run_unica, candidate = self.make_overlay_candidate(root)
 
         empty = root / "empty"
         empty.mkdir()
@@ -1945,20 +1954,23 @@ for raw in sys.stdin:
             module.overlay_runtime_files(run_unica, empty)
 
         replacement = root / "replacement"
-        candidate = runtime / "bin/linux-x64/existing"
-        candidate.write_bytes(b"candidate")
-        source = replacement / "bin/linux-x64/existing"
+        source = replacement / candidate.relative_to(root / "runtime")
         source.parent.mkdir(parents=True)
         source.write_bytes(b"overlay")
         with self.assertRaisesRegex(SystemExit, "replace candidate"):
             module.overlay_runtime_files(run_unica, replacement)
 
-        if hasattr(os, "symlink"):
-            symlinked = root / "symlinked"
-            symlinked.mkdir()
-            os.symlink(candidate, symlinked / "engine")
-            with self.assertRaisesRegex(SystemExit, "symlink"):
-                module.overlay_runtime_files(run_unica, symlinked)
+    def test_runtime_overlay_rejects_symlink(self) -> None:
+        module = load_assessment_module()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        run_unica, candidate = self.make_overlay_candidate(root)
+
+        overlay = root / "overlay"
+        overlay.mkdir()
+        symlink_or_skip(overlay / "engine", candidate)
+
+        with self.assertRaisesRegex(SystemExit, "contains a symlink"):
+            module.overlay_runtime_files(run_unica, overlay)
 
     def test_runtime_assessment_extracts_an_overlay_archive_with_executable_modes(self) -> None:
         module = load_assessment_module()
