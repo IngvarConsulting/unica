@@ -181,6 +181,7 @@
           "pointer": "/data/props/homePage",
           "eq": {
             "template": "TwoColumns",
+            "mainSectionCommandInterface": "DontUse",
             "left": [
               {
                 "form": "main:CommonForm.Start00",
