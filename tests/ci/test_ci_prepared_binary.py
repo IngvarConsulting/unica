@@ -6,15 +6,65 @@ import io
 import json
 import os
 from pathlib import Path
+import site
 import sys
 import subprocess
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/ci"))
 import prepared_binary as product
+
+
+def check_git_around_fixture():
+    # On Windows, restoring an empty setting through os.environ can drop it for children.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dev"))
+    expected = os.environ["GIT_CONFIG_VALUE_0"] + "\n"
+    command = ["git", "config", "--get", "demo.empty"]
+    before = subprocess.check_output(command, text=True)
+    writes = []
+
+    def observe(event, args):
+        if event in ("os.putenv", "os.unsetenv") and os.fsdecode(args[0]) == "GIT_CONFIG_VALUE_0":
+            writes.append(event)
+
+    sys.addaudithook(observe)
+    result = unittest.main(module=None, exit=False).result
+    after = subprocess.check_output(command, text=True)
+    if not result.wasSuccessful() or result.testsRun != 1 or result.skipped:
+        sys.exit("Expected one successful fixture")
+    if before != expected or after != expected or writes:
+        sys.exit(f"Expected {expected!r}, got {before!r} then {after!r}, writes: {writes}")
+
+
+class FixtureEnvironmentTests(unittest.TestCase):
+    def test_fixtures_preserve_inherited_git_settings(self):
+        probe = "from test_ci_prepared_binary import check_git_around_fixture; check_git_around_fixture()"
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        # Keep packages installed with pip --user visible under the temporary HOME.
+        env["PYTHONUSERBASE"] = site.getuserbase()
+        for name in (
+            "test_ci_prepared_binary.PreparedBinaryTests.test_ci_without_manifest_refuses_instead_of_building",
+            "test_queue_tests.ChoiceTests.test_a_lock_that_cannot_be_read_runs_everything",
+            "test_rust_inventory_baseline.InventoryBaselineTests.test_own_pull_request_comes_from_the_event_payload",
+            "test_codex_review.Worktree.test_review_runs_at_the_worktree_root",
+        ):
+            for value in ("", "ok"):
+                with self.subTest(test=name, value=value), tempfile.TemporaryDirectory() as home:
+                    child = dict(env, HOME=home, USERPROFILE=home, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                                 GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="demo.empty", GIT_CONFIG_VALUE_0=value)
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-X", "utf8", "-c", probe, name],
+                        cwd=Path(__file__).parent, env=child, capture_output=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+
+
+def binary_environment(values):
+    return patch.object(product, "os", SimpleNamespace(name=os.name, environ=values))
 
 
 class PreparedBinaryTests(unittest.TestCase):
@@ -38,32 +88,32 @@ class PreparedBinaryTests(unittest.TestCase):
         self.manifest.write_text(json.dumps(self.document))
 
     def test_verified_consumer_does_not_call_cargo_and_uses_immutable_path(self):
-        with patch.dict(os.environ, {product.MANIFEST_ENV: str(self.manifest)}), patch.object(product, "identity", return_value=self.identity), patch.object(product.subprocess, "run") as build:
+        with binary_environment({product.MANIFEST_ENV: str(self.manifest)}), \
+             patch.object(product, "identity", return_value=self.identity), patch.object(product.subprocess, "run") as build:
             self.assertEqual(product.ensure_binary(self.root), self.binary.resolve())
             self.assertEqual(product.binary_path(self.root), self.binary.resolve())
         build.assert_not_called()
 
     def test_missing_or_empty_manifest_never_falls_back_to_build(self):
         for path in ("", str(self.root / "missing.json")):
-            with self.subTest(path=path), patch.dict(os.environ, {product.MANIFEST_ENV: path}), patch.object(product.subprocess, "run") as build:
+            with self.subTest(path=path), binary_environment({product.MANIFEST_ENV: path}), \
+                 patch.object(product.subprocess, "run") as build:
                 with self.assertRaises((ValueError, FileNotFoundError)):
                     product.ensure_binary(self.root)
                 build.assert_not_called()
 
     def test_ci_without_manifest_refuses_instead_of_building(self):
-        environment = {key: value for key, value in os.environ.items() if key != product.MANIFEST_ENV}
-        with patch.dict(os.environ, {**environment, "GITHUB_ACTIONS": "true"}, clear=True), patch.object(product.subprocess, "run") as build:
+        with binary_environment({"GITHUB_ACTIONS": "true"}), patch.object(product.subprocess, "run") as build:
             with self.assertRaisesRegex(ValueError, product.MANIFEST_ENV):
                 product.ensure_binary(self.root)
         build.assert_not_called()
 
     def test_local_build_without_manifest_is_announced_and_uses_the_one_ordinary_command(self):
-        environment = {key: value for key, value in os.environ.items() if key not in (product.MANIFEST_ENV, "GITHUB_ACTIONS", "CARGO_TARGET_DIR")}
         binary = self.root / "target" / "debug" / ("unica.exe" if os.name == "nt" else "unica")
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b"local build")
         stderr = io.StringIO()
-        with patch.dict(os.environ, environment, clear=True), patch.dict(product._LOCAL_BUILDS, clear=True), \
+        with binary_environment({}), patch.dict(product._LOCAL_BUILDS, clear=True), \
              patch.object(product.subprocess, "run") as build, patch.object(sys, "stderr", stderr):
             self.assertEqual(product.ensure_binary(self.root), binary.resolve())
             self.assertEqual(product.ensure_binary(self.root), binary.resolve())
