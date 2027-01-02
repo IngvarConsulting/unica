@@ -121,6 +121,7 @@ class ChoiceTests(unittest.TestCase):
             self.assertFalse(queue.lock_keeps_external(revisions[1], revisions[2], {"unica-new"}, root))
 
     def test_a_lock_that_cannot_be_read_runs_everything(self) -> None:
+        self.enterContext(mock.patch.object(os, "environ", os.environ.copy()))
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(Path(directory) / "o")}):
             with mock.patch.object(queue, "workspace", return_value=(DIRS, DEPENDENTS)), mock.patch.object(queue.subprocess, "check_output", side_effect=["Cargo.lock\n", subprocess.CalledProcessError(128, "git")]):
                 self.assertEqual(queue.main(["--base", "a", "--head", "b", "--dry-run"]), 0)
@@ -228,6 +229,7 @@ class ChoiceTests(unittest.TestCase):
         self.assertTrue(queue.needs_acceptance([path for path in found if "acceptance" in path], DIRS, DEPENDENTS))
 
     def test_a_failed_diff_runs_everything(self) -> None:
+        self.enterContext(mock.patch.object(os, "environ", os.environ.copy()))
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(Path(directory) / "o")}):
             with mock.patch.object(queue.subprocess, "check_output", side_effect=OSError("no git")):
                 self.assertEqual(queue.main(["--base", "a", "--head", "b", "--dry-run"]), 0)
@@ -280,6 +282,7 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_a_resolved_choice_writes_the_acceptance_output(self) -> None:
         real = queue.workspace()
+        self.enterContext(mock.patch.object(os, "environ", os.environ.copy()))
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(Path(directory) / "o")}):
             with mock.patch.object(queue.subprocess, "check_output", return_value="\0".join(RECORD_2793) + "\0"), \
                     mock.patch.object(queue, "workspace", return_value=real):

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import contextlib
 import io
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -204,9 +205,11 @@ class InventoryBaselineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             event = Path(temporary) / "event.json"
             event.write_text(json.dumps({"pull_request": {"number": 1883}}))
-            with patch.dict(baseline.os.environ, {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event)}):
+            environment = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event)}
+            with patch.object(baseline, "os", SimpleNamespace(environ=environment)):
                 self.assertEqual(baseline.own_pull_request(), 1883)
-            with patch.dict(baseline.os.environ, {"GITHUB_EVENT_NAME": "merge_group", "GITHUB_EVENT_PATH": str(event)}):
+
+                environment["GITHUB_EVENT_NAME"] = "merge_group"
                 self.assertIsNone(baseline.own_pull_request())
 
     def run_baseline(self, listing, *, inventory=None, path=baseline.WORKFLOW, failure=None, profile="queue"):

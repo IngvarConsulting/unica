@@ -229,20 +229,25 @@ class Worktree(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.main = self.root / "clone"
         self.main.mkdir()
-        env = {
+        self.env = {
             **os.environ,
             "GIT_AUTHOR_NAME": "t",
             "GIT_AUTHOR_EMAIL": "t@example.com",
             "GIT_COMMITTER_NAME": "t",
             "GIT_COMMITTER_EMAIL": "t@example.com",
         }
-        self.env = env
         self.git("init", "--initial-branch=main")
         (self.main / "a.txt").write_text("one\n", encoding="utf-8")
         self.git("add", "a.txt")
         self.git("commit", "-m", "first")
         self.worktree = self.root / "wt"
         self.git("worktree", "add", "-b", "work", str(self.worktree))
+
+        home = self.root / "home"
+        home.mkdir()
+        (home / "auth.json").write_text("{}", encoding="utf-8")
+        self.env.update(CODEX_BIN=str(fake_codex(self.root)), CODEX_HOME=str(home))
+        self.enterContext(mock.patch.object(REVIEW, "os", wraps=os, environ=self.env))
 
     def git(self, *args: str) -> str:
         done = subprocess.run(
@@ -257,19 +262,13 @@ class Worktree(unittest.TestCase):
         return done.stdout
 
     def test_review_runs_at_the_worktree_root(self):
-        codex = fake_codex(self.root)
         (self.worktree / "b.txt").write_text("two\n", encoding="utf-8")
         inner = self.worktree / "deep"
         inner.mkdir()
-        home = self.root / "home"
-        home.mkdir()
-        (home / "auth.json").write_text("{}", encoding="utf-8")
         out = self.root / "review.md"
-        environ = {**self.env, "CODEX_BIN": str(codex), "CODEX_HOME": str(home)}
+
         # Скрипт зовут из подкаталога копии: корнем должен стать корень worktree.
-        with mock.patch.object(REVIEW, "REPO_ROOT", inner), mock.patch.dict(
-            os.environ, environ, clear=False
-        ):
+        with mock.patch.object(REVIEW, "REPO_ROOT", inner):
             captured = io.StringIO()
             with redirect_stdout(captured), redirect_stderr(io.StringIO()):
                 code = REVIEW.main(["--base", "main", "--out", str(out)])
@@ -282,15 +281,8 @@ class Worktree(unittest.TestCase):
         self.assertIn("git work", text)
 
     def test_unknown_base_refuses_before_codex(self):
-        codex = fake_codex(self.root)
-        home = self.root / "home"
-        home.mkdir()
-        (home / "auth.json").write_text("{}", encoding="utf-8")
         out = self.root / "never.md"
-        environ = {**self.env, "CODEX_BIN": str(codex), "CODEX_HOME": str(home)}
-        with mock.patch.object(REVIEW, "REPO_ROOT", self.worktree), mock.patch.dict(
-            os.environ, environ, clear=False
-        ):
+        with mock.patch.object(REVIEW, "REPO_ROOT", self.worktree):
             errors = io.StringIO()
             with redirect_stdout(io.StringIO()), redirect_stderr(errors):
                 code = REVIEW.main(["--base", "origin/main", "--out", str(out)])
@@ -299,19 +291,13 @@ class Worktree(unittest.TestCase):
         self.assertFalse(out.exists())
 
     def test_findings_do_not_fail_the_wrapper_but_a_crash_does(self):
-        codex = fake_codex(self.root)
-        home = self.root / "home"
-        home.mkdir()
-        (home / "auth.json").write_text("{}", encoding="utf-8")
-        environ = {**self.env, "CODEX_BIN": str(codex), "CODEX_HOME": str(home)}
-        with mock.patch.object(REVIEW, "REPO_ROOT", self.worktree), mock.patch.dict(
-            os.environ, environ, clear=False
-        ):
+        with mock.patch.object(REVIEW, "REPO_ROOT", self.worktree):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 clean = REVIEW.main(["--base", "main", "--out", str(self.root / "ok.md")])
-            with mock.patch.dict(os.environ, {"FAKE_CODEX_EXIT": "1"}, clear=False):
-                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                    broken = REVIEW.main(["--base", "main", "--out", str(self.root / "bad.md")])
+
+            self.env["FAKE_CODEX_EXIT"] = "1"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                broken = REVIEW.main(["--base", "main", "--out", str(self.root / "bad.md")])
         self.assertEqual(clean, 0)
         self.assertEqual(broken, 1)
 
