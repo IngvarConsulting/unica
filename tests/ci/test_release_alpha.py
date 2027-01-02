@@ -99,17 +99,21 @@ class PublishTests(unittest.TestCase):
             root = Path(directory)
             outputs = root / "output.txt"
             (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.15.0"\n', encoding="utf-8")
-            with mock.patch.dict(os.environ, {"GH_TOKEN": "t", "RELEASE_TAG_KEY": "-----KEY-----", "GITHUB_OUTPUT": str(outputs)}):
+            step_env = {"GH_TOKEN": "t", "RELEASE_TAG_KEY": "-----KEY-----", "GITHUB_OUTPUT": str(outputs)}
+            with mock.patch.object(os, "environ", step_env):
                 tag = self.module.publish(root, "o/r", force=False, dry_run=False, gh=lambda path, **_: [], runner=pushing)
             self.assertEqual(tag, "v0.15.0-alpha.1")
             self.assertEqual(outputs.read_text(encoding="utf-8"), "tag=v0.15.0-alpha.1\nsha=abc123\n")
+
         # Сборку делает этот же прогон: запуска другого workflow нет.
         self.assertFalse(any(command[0] == "gh" for command in commands))
+
         # Тег ставит ключ из секрета по SSH, не токен прогона.
         self.assertIn(["git", "push", "git@github.com:o/r.git", "refs/tags/v0.15.0-alpha.1"], commands)
-        self.assertIn("StrictHostKeyChecking=yes", environments[0]["GIT_SSH_COMMAND"])
-        self.assertNotIn("RELEASE_TAG_KEY", environments[0])
-        self.assertNotIn("GIT_CONFIG_VALUE_0", environments[0])
+        push_env = environments[0]
+        self.assertTrue("StrictHostKeyChecking=yes" in push_env["GIT_SSH_COMMAND"], "SSH должен проверять ключ хоста")
+        self.assertFalse("RELEASE_TAG_KEY" in push_env, "git push получил RELEASE_TAG_KEY")
+        self.assertFalse(any(name.startswith("GIT_CONFIG_") for name in push_env), "Публикация добавила настройки Git")
 
     def test_without_the_tag_key_nothing_is_pushed_and_the_error_names_the_secret(self) -> None:
         commands = []
