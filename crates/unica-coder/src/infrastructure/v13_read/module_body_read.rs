@@ -427,6 +427,34 @@ impl<'a> LogicalViewReadAuthority<'a> {
             }
         }
         let mut view = module_projection_view(route.at(), prefix_len, &projections, binding_items)?;
+        if let [segment] = suffix {
+            let kind = self.read.source_set_kind();
+            if segment.kind() == NodeKind::Method
+                && matches!(
+                    kind,
+                    SourceSetKind::Configuration | SourceSetKind::Extension
+                )
+                && unica_address::module_routes::module_route(&module_at).is_some()
+            {
+                if let Some(method) = segment
+                    .name()
+                    .and_then(|name| module_relations::unique_method(&projections, name))
+                {
+                    view =
+                        view.with_branch(BranchRef::uncounted(format!("{}.Relations", method.at)));
+                    if let Some(mut hook) = method
+                        .extension
+                        .clone()
+                        .filter(|_| kind == SourceSetKind::Extension)
+                    {
+                        hook.target_at =
+                            module_relations::hook_target(self, &module_at, &projections, method);
+                        self.read_checkpoint()?;
+                        view = view.with_prop("extension", json!(hook));
+                    }
+                }
+            }
+        }
         if capability.role() == ModuleRole::Common && route.at() == &module_at {
             let (synonym, limits) = self.object_synonym(&module_at)?;
             if let Some(synonym) = synonym {

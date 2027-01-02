@@ -114,6 +114,7 @@ pub struct LogicalViewReadAuthority<'a> {
     read: ProviderReadAuthority,
     profile: PlatformProfile,
     deadline: ProviderDeadline,
+    method_parent: Option<&'a module_relations::MethodParent<'a>>,
     module_projections: Mutex<BTreeMap<ModuleProjectionCacheKey, Arc<ModuleProjectionSet>>>,
     configuration_payloads: Mutex<BTreeMap<RevisionCacheKey, Arc<Value>>>,
     exchange_memberships:
@@ -365,6 +366,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
             read,
             profile,
             deadline,
+            method_parent: None,
             module_projections: Mutex::new(BTreeMap::new()),
             configuration_payloads: Mutex::new(BTreeMap::new()),
             exchange_memberships: Mutex::new(BTreeMap::new()),
@@ -375,6 +377,11 @@ impl<'a> LogicalViewReadAuthority<'a> {
             typed_payloads: Mutex::new(BTreeMap::new()),
             form_data: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    pub fn with_method_parent(mut self, parent: &'a module_relations::MethodParent<'a>) -> Self {
+        self.method_parent = Some(parent);
+        self
     }
 
     /// Only the path resolver supplies this placement; subsequent owner and

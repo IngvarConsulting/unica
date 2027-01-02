@@ -3,6 +3,109 @@ use crate::infrastructure::v13_large_configuration::RegistrationCache;
 
 const MODULE: &str = "main:CommonModule.РеактивныйСервер";
 
+/// A batch keeps the full overlay path and cannot prove an owner through
+/// a directory that was replaced during the scan.
+/// rule: INV.SOURCE.RETAINED-LOGICAL-PUBLICATION
+#[test]
+fn descriptor_batch_checks_the_original_directory_and_open_buffers() {
+    use unica_workspace::documents::{DocumentOverlay, DocumentText};
+
+    let fixture = RealReaderFixture::new();
+    let artifacts = Arc::new(RegistrationCache::default());
+    let overlay = DocumentOverlay::default();
+    overlay
+        .put(
+            "editor",
+            "main",
+            std::path::Path::new("Catalogs/Draft.xml"),
+            DocumentText {
+                version: 1,
+                text: Arc::from("editor"),
+            },
+        )
+        .unwrap();
+    let read = operation(&fixture, &artifacts)
+        .with_documents(overlay.session_documents("editor", "main").unwrap());
+    let batch = read.descriptor_batch();
+    let slot = std::sync::Mutex::new(());
+    let get = |at| {
+        let xml = batch
+            .inspect(
+                &MetadataAddress::parse_logical(at).unwrap(),
+                &slot,
+                || Ok(()),
+                |bytes| {
+                    assert!(matches!(
+                        slot.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                    bytes.to_vec()
+                },
+            )
+            .unwrap();
+        assert!(slot.try_lock().is_ok());
+        xml
+    };
+    for at in ["Catalog.Items", "Catalog.Draft"] {
+        let error = batch
+            .inspect(
+                &MetadataAddress::parse_logical(at).unwrap(),
+                &slot,
+                || {
+                    if slot.try_lock().is_err() {
+                        return Err(ViewError::new(
+                            RefusalCode::Cancelled,
+                            "cancelled after waiting",
+                        ));
+                    }
+                    Ok(())
+                },
+                |_| (),
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), RefusalCode::Cancelled);
+        assert!(slot.try_lock().is_ok());
+    }
+    let catalogs = fixture.source.join("Catalogs");
+    assert_eq!(
+        get("Catalog.Items"),
+        fs::read(catalogs.join("Items.xml")).unwrap()
+    );
+    assert_eq!(get("Catalog.Draft"), b"editor");
+    assert_eq!(
+        get("CommonModule.РеактивныйСервер"),
+        fs::read(fixture.source.join("CommonModules/РеактивныйСервер.xml")).unwrap()
+    );
+    batch.validate().unwrap();
+    fs::rename(&catalogs, fixture.source.join("OriginalCatalogs")).unwrap();
+    fs::create_dir(&catalogs).unwrap();
+    assert!(batch.validate().is_err());
+}
+
+/// Reading a file from the root after a transient failure does not prove
+/// that the entire pass saw one directory.
+/// rule: INV.SOURCE.RETAINED-LOGICAL-PUBLICATION
+#[test]
+fn descriptor_batch_cannot_validate_a_failed_directory_binding() {
+    let fixture = RealReaderFixture::new();
+    let artifacts = Arc::new(RegistrationCache::default());
+    let read = operation(&fixture, &artifacts);
+    let at = MetadataAddress::parse_logical("Catalog.Items").unwrap();
+    let slot = std::sync::Mutex::new(());
+    let batch = read.descriptor_batch();
+    let catalogs = fixture.source.join("Catalogs");
+    let saved = fixture.source.join("OriginalCatalogs");
+    fs::rename(&catalogs, &saved).unwrap();
+    assert!(batch.inspect(&at, &slot, || Ok(()), |_| ()).is_err());
+    fs::rename(&saved, &catalogs).unwrap();
+    batch.inspect(&at, &slot, || Ok(()), |_| ()).unwrap();
+    assert!(batch.validate().is_err());
+
+    let fresh = read.descriptor_batch();
+    fresh.inspect(&at, &slot, || Ok(()), |_| ()).unwrap();
+    fresh.validate().unwrap();
+}
+
 /// A filtered batch is an optimization, never proof of an absent file.
 /// rule: INV.SOURCE.CONFIGURATION-ROOT-CACHE-REUSE
 #[test]

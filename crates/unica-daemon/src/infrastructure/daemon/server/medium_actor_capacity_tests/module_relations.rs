@@ -175,6 +175,111 @@ fn module_relations_no_guess_for_duplicate_target_or_missing_dependency() {
     assert_eq!(data["props"]["sourceCoverage"]["complete"], false);
 }
 
+/// rule: INV.SOURCE.MODULE-EXTENSION-BINDING
+#[test]
+fn module_relations_method_cards_follow_the_current_hook() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let runtime = v13_runtime_for_borrowing_test();
+    let view = |at: &str| {
+        submit_canonical(&runtime, root, ToolIdentity::View, json!({"at":at}))
+            .data
+            .unwrap()
+    };
+    let file = root.join(CODE);
+    let base = format!("{BASE}.Method.Расчет");
+    let ext = format!("{EXT}.Method.Своя");
+    let branch = |at: &str| {
+        let card = view(at);
+        let edge = card["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["at"] == format!("{at}.Relations"))
+            .unwrap();
+        assert!(edge.get("count").is_none());
+        view(edge["at"].as_str().unwrap())
+    };
+    for (annotation, kind) in [
+        ("Before", "before"),
+        ("After", "after"),
+        ("Around", "instead"),
+        ("ChangeAndValidate", "changeAndValidate"),
+    ] {
+        let code = format!("&{annotation}(\"Расчет\")\nProcedure Своя()\nEndProcedure\n");
+        fs::write(&file, &code).unwrap();
+        let card = view(&ext);
+        let hook = &card["props"]["extension"];
+        assert_eq!(hook["kind"], kind);
+        assert_eq!(hook["targetAt"], base);
+        assert_eq!(view(hook["targetAt"].as_str().unwrap())["at"], base);
+        for at in [&base, &ext] {
+            let links = branch(at);
+            assert_eq!(links["total"], 1);
+            let edge = &links["items"][0];
+            assert_eq!(edge["declaration"]["at"], ext);
+            assert_eq!(edge["target"]["at"], base);
+            assert_eq!(edge["kind"], kind);
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), code);
+    }
+    fs::write(
+        &file,
+        "&Before(\"Удален\")\nProcedure Своя()\nEndProcedure\n",
+    )
+    .unwrap();
+    let changed = view(&ext);
+    let hook = &changed["props"]["extension"];
+    assert_eq!(hook["directive"], r#"&Before("Удален")"#);
+    assert!(hook.get("targetAt").is_none());
+    assert_eq!(branch(&ext)["props"]["sourceCoverage"]["complete"], false);
+}
+
+/// rule: INV.SOURCE.MODULE-EXTENSION-BINDING
+#[test]
+fn module_relations_card_omits_ambiguous_owner_or_unproved_target() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let runtime = v13_runtime_for_borrowing_test();
+    let view = |at: &str| {
+        submit_canonical(&runtime, root, ToolIdentity::View, json!({"at":at}))
+            .data
+            .unwrap()
+    };
+    let file = root.join("src/CommonModules/Calc/Ext/Module.bsl");
+    let body = fs::read_to_string(&file).unwrap();
+    let base = format!("{BASE}.Method.Расчет");
+    let ext = format!("{EXT}.Method.Своя");
+    let without_target = || {
+        let card = view(&ext);
+        let hook = &card["props"]["extension"];
+        assert_eq!(hook["kind"], "before");
+        assert!(hook.get("targetAt").is_none());
+        assert!(card["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["at"] == format!("{ext}.Relations")));
+    };
+    fs::write(&file, format!("{body}{}", body.replace("Расчет", "РАСЧЕТ"))).unwrap();
+    without_target();
+    assert!(!view(&base)["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["at"] == format!("{base}.Relations")));
+    fs::write(file, body).unwrap();
+    assert_eq!(view(&ext)["props"]["extension"]["targetAt"], base);
+    let project = root.join("v8project.yaml");
+    let config = fs::read_to_string(&project).unwrap();
+    fs::write(
+        &project,
+        config.replace("dependsOn: [parent]", "dependsOn: []"),
+    )
+    .unwrap();
+    without_target();
+}
+
 fn subscription_fixture() -> tempfile::TempDir {
     let fixture = fixture();
     let root = fixture.path();
@@ -287,12 +392,32 @@ fn module_relations_uuid_requires_unique_readable_owner() {
     let duplicate = fs::read_to_string(root.join("src/CommonModules/Calc.xml"))
         .unwrap()
         .replace(">Calc<", ">Other<");
-    for contents in ["broken", &duplicate] {
-        fs::write(root.join("src/CommonModules/Other.xml"), contents).unwrap();
+    let hook = || {
+        let card = submit_canonical(
+            &runtime,
+            root,
+            ToolIdentity::View,
+            json!({"at":format!("{EXT}.Method.Своя")}),
+        )
+        .data
+        .unwrap();
+        assert_eq!(card["props"]["extension"]["kind"], "before");
+        card["props"]["extension"].clone()
+    };
+    let other = root.join("src/CommonModules/Other.xml");
+    let distinct = duplicate.replace("451122334455", "451122334457");
+    fs::write(&other, &distinct).unwrap();
+    assert_eq!(hook()["targetAt"], format!("{BASE}.Method.Расчет"));
+    let wrong_name = distinct.replace(">Other<", ">Elsewhere<");
+    for contents in ["broken", &duplicate, &wrong_name] {
+        fs::write(&other, contents).unwrap();
+        assert!(hook().get("targetAt").is_none());
         let data = ask();
         assert_eq!(data["total"], 0, "{data}");
         assert_eq!(data["props"]["sourceCoverage"]["complete"], false);
     }
+    fs::write(other, distinct).unwrap();
+    assert_eq!(hook()["targetAt"], format!("{BASE}.Method.Расчет"));
 }
 
 #[test]
