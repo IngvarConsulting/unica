@@ -10,8 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
+from ci_shell import shell_path  # noqa: E402
+
 INSTALLER = REPO_ROOT / "scripts/dev/install-local-unica.sh"
 
 
@@ -25,7 +27,7 @@ class LocalDevInstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             return subprocess.run(
                 [
-                    "bash",
+                    shell_path("bash"),
                     "-c",
                     (
                         'installer="$1"; system="$2"; machine="$3"; tmp="$4"; '
@@ -69,17 +71,8 @@ class LocalDevInstallerTests(unittest.TestCase):
     def run_installer(
         self, tmp: Path, *, python: Path | None = None
     ) -> subprocess.CompletedProcess[str]:
-        if os.name == "nt":
-            git = shutil.which("git")
-            self.assertIsNotNone(git, "Git for Windows is required")
-            root = Path(git).resolve().parents[1]
-            if root.name.lower() in ("mingw64", "ucrt64"):
-                root = root.parent
-            bash = root / "bin" / "bash.exe"
-            self.assertTrue(bash.is_file(), f"Git Bash not found at {bash}")
-        else:
-            bash = shutil.which("bash")
-            self.assertIsNotNone(bash, "Bash is required")
+        bash = shutil.which(shell_path("bash"))
+        self.assertIsNotNone(bash, "Bash is required")
 
         env = os.environ.copy()
         env.pop("PYTHON", None)
@@ -229,7 +222,7 @@ class LocalDevInstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             return subprocess.run(
                 [
-                    "bash",
+                    shell_path("bash"),
                     "-c",
                     (
                         'installer="$1"; skills_root="$2"; tmp="$3"; '

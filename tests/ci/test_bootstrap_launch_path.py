@@ -15,11 +15,15 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
+from ci_shell import shell_path  # noqa: E402
+
 MAIN_RS = REPO_ROOT / "crates" / "unica-bootstrap" / "src" / "main.rs"
 VERIFICATION_RS = REPO_ROOT / "crates" / "unica-bootstrap" / "src" / "verification.rs"
 LAUNCHER = REPO_ROOT / "plugins" / "unica" / "bootstrap" / "launch.sh"
@@ -93,7 +97,7 @@ class LauncherExitCodeTests(unittest.TestCase):
         environment = dict(os.environ)
         environment.update(env or {})
         return subprocess.run(
-            ["sh", str(LAUNCHER), *args],
+            [shell_path("sh"), str(LAUNCHER), *args],
             capture_output=True,
             text=True,
             env=environment,

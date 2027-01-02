@@ -31,7 +31,7 @@ class BackgroundStepTests(unittest.TestCase):
             return process
 
         with redirect_stdout(io.StringIO()), patch.object(background.subprocess, "Popen", launch):
-            background.start(name, ["bash", "-c", script], state=self.state, cwd=self.cwd)
+            background.start(name, [background.shell_path("bash"), "-c", script], state=self.state, cwd=self.cwd)
 
     def run_and_wait(self, name, script):
         self.start_tracked(name, script)
@@ -66,7 +66,7 @@ class BackgroundStepTests(unittest.TestCase):
 
         script = "for i in {1..100}; do test -f release && exit 0; sleep 0.05; done; exit 2"
         with redirect_stdout(io.StringIO()), patch.object(background.subprocess, "Popen", start_tracked):
-            background.start("hang", ["bash", "-c", script], state=self.state, cwd=self.cwd)
+            background.start("hang", [background.shell_path("bash"), "-c", script], state=self.state, cwd=self.cwd)
 
         output = io.StringIO()
         try:

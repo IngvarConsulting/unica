@@ -32,6 +32,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/ci"))
 import cargo_target  # noqa: E402
 import ci_rust_lanes as lanes  # noqa: E402
+from ci_shell import shell_path  # noqa: E402
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -269,7 +270,7 @@ def bash(text: str, *, cwd: Path, env: dict[str, str] | None = None, prelude: st
     """Исполняет скрипт шага так, как GitHub: `bash --noprofile --norc -eo pipefail`."""
     assert "${{" not in text, "шаг с выражением в теле исполняется только после подстановки"
     return subprocess.run(
-        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", prelude + text],
+        [shell_path("bash"), "--noprofile", "--norc", "-eo", "pipefail", "-c", prelude + text],
         cwd=cwd, env={**os.environ, **(env or {})}, capture_output=True, text=True, check=False,
     )
 
@@ -422,7 +423,7 @@ class PersistentRunnerCacheTests(unittest.TestCase):
 
     def run_cache_step(self, workspace: Path, step_id: str, *, check: bool = True):
         step = step_by_id(job(load(CI_WORKFLOW), "unica-ci"), step_id)
-        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+        return subprocess.run([shell_path("bash"), "-e", "-o", "pipefail", "-c", step["run"]],
                               cwd=workspace, env={**os.environ, "GITHUB_WORKSPACE": str(workspace)},
                               check=check, capture_output=True)
 
