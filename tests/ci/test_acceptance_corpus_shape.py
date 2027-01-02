@@ -5,7 +5,7 @@ Split out of `test_acceptance_scenarios.py`, whose helpers it uses.
 
 # The helpers stay in `test_acceptance_scenarios`: tests elsewhere patch them
 # there by module path, so they keep one home.
-from tests.ci.acceptance_profiles import DBGS_PROFILE, WEB_DEBUG_PROFILE
+from tests.ci.acceptance_profiles import DBGS_PROFILE, UNREADABLE_BSL_WORKSPACE, WEB_DEBUG_PROFILE
 from tests.ci.test_acceptance_scenarios import *  # noqa: F401,F403
 # Their own tests run in their own module, not again here.
 del AcceptanceCorpusRunTests, AcceptanceCorpusScheduleTests  # noqa: F821
@@ -113,7 +113,12 @@ class AcceptanceCorpusShapeTests(unittest.TestCase):
             workspace = scenario.get("workspace", self.corpus["workspace"])
             self.assertIn(
                 workspace,
-                SOURCE_WORKSPACES | {SYMBOL_WORKSPACE, DIAGNOSTICS_WORKSPACE, FORM_RUNTIME_WORKSPACE},
+                SOURCE_WORKSPACES | {
+                    SYMBOL_WORKSPACE,
+                    DIAGNOSTICS_WORKSPACE,
+                    FORM_RUNTIME_WORKSPACE,
+                    UNREADABLE_BSL_WORKSPACE,
+                },
                 f"{scenario['id']}: a scenario runs on one of the registered fixture workspaces",
             )
             for index, step in enumerate(scenario["wire"]):

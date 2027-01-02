@@ -3,7 +3,7 @@ use serde_json::{Map, Value};
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, LazyLock, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use unica_address::source_target::{MetadataAddress, TargetKind};
@@ -652,6 +652,13 @@ fn sanitize_provider_outcome(outcome: &mut DiagnosticProviderOutcome, context: &
     }
 }
 
+pub const PROVIDER_EXITED_CAUSE: &str =
+    "analysis engine exited with an error before producing a result.";
+
+static PROVIDER_EXITED_MESSAGE: LazyLock<String> = LazyLock::new(|| {
+    format!("{PROVIDER_EXITED_CAUSE} Repeat the call; if the problem persists, report this reason.")
+});
+
 /// The public wording of a provider error code: fixed per code, never the
 /// provider's own text. `check` names the cause of an incomplete analysis with
 /// the same wording, so one table owns it.
@@ -692,9 +699,7 @@ pub fn public_diagnostic_error_message(code: &str) -> &'static str {
         "provider_start_failed" => {
             "analysis engine could not be started. Check that security software and file permissions allow Unica's bundled engines to run, then repeat the call."
         }
-        "provider_exited" => {
-            "analysis engine exited with an error before producing a result. Repeat the call; if the problem persists, report this reason."
-        }
+        "provider_exited" => &PROVIDER_EXITED_MESSAGE,
         "provider_unavailable" => {
             "diagnostic provider did not produce a result for an unclassified reason. Repeat the call; if the problem persists, report this reason."
         }
