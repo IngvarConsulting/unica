@@ -377,6 +377,7 @@ mod tests {
     use std::path::Path;
     use unica_source_contract::proposal::ApplyPlanErrorKind;
     use unica_source_contract::proposal::IndexedPlanOperation;
+    use unica_source_contract::SourceSetKind;
 
     const RIGHTS: &str = concat!(
         "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
@@ -2137,7 +2138,11 @@ mod tests {
         let operations = [
             parse(
                 "content.add",
-                json!({"items": [{"object": "Document.First"}]}),
+                json!({"items": [
+                    {"object": "Document.First"},
+                    {"object": "Документ.Второй"},
+                    {"object": "urn:uuid:66666666-6666-4666-8666-666666666666"},
+                ]}),
                 0,
             ),
             parse(
@@ -2164,7 +2169,15 @@ mod tests {
         let expected = format!("\u{feff}{stub}")
             .replace(
                 "<Content/>",
-                &format!("<Content>\n{content}\t<xr:Item xsi:type=\"xr:MDObjectRef\">Document.First</xr:Item>\n{content}</Content>"),
+                &format!(
+                    concat!(
+                        "<Content>\n{indent}\t<xr:Item xsi:type=\"xr:MDObjectRef\">Document.First</xr:Item>\n",
+                        "{indent}\t<xr:Item xsi:type=\"xr:MDObjectRef\">Документ.Второй</xr:Item>\n",
+                        "{indent}\t<xr:Item xsi:type=\"xr:MDObjectRef\">urn:uuid:66666666-6666-4666-8666-666666666666</xr:Item>\n",
+                        "{indent}</Content>"
+                    ),
+                    indent = content,
+                ),
             )
             .replace(
                 "<ChildObjects/>",
@@ -2185,8 +2198,14 @@ mod tests {
 
     #[test]
     fn subsystem_membership_batch_noop_keeps_the_exact_original_image() {
-        for empty in ["<Content/>", "<Content></Content>", "<Content > </Content>"] {
-            let fixture = ApplySeamFixture::new();
+        for (source_set, empty) in [
+            ("main", "<Content/>"),
+            ("main", "<Content></Content>"),
+            ("main", "<Content > </Content>"),
+            ("urn", "<Content/>"),
+        ] {
+            let fixture =
+                ApplySeamFixture::with_source_set(SourceSetKind::Configuration, source_set);
             std::fs::create_dir_all(fixture.source_dir().join("Subsystems")).unwrap();
             let original =
                 unica_metadata_designer::resource_planner::test_support::subsystem_stub_xml(
@@ -2203,13 +2222,25 @@ mod tests {
             let authority = admission
                 .form_resource_planning_authority(&fixture.binding)
                 .unwrap();
-            let operations: Vec<_> = ["content.add", "content.remove"].into_iter().enumerate().map(|(index, op)| {
-                let args = json!({"at": "main:Subsystem.Sales", "items": [{"object": "Document.First"}]});
-                IndexedPlanOperation::new(index, parse_form_resource_plan_operation(op, &args, index, &fixture.binding).unwrap())
-            }).collect();
+            let operations: Vec<_> = ["content.add", "content.remove"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, op)| {
+                    let args = json!({"at": format!("{source_set}:Subsystem.Sales"), "items": [
+                        {"object": "Document.First"},
+                        {"object": "Документ.Второй"},
+                        {"object": "urn:uuid:66666666-6666-4666-8666-666666666666"},
+                    ]});
+                    IndexedPlanOperation::new(
+                        index,
+                        parse_form_resource_plan_operation(op, &args, index, &fixture.binding)
+                            .unwrap(),
+                    )
+                })
+                .collect();
             let (mut staged, _) =
                 plan_form_resource_batch_owned_for_test(staged, authority, &operations).unwrap();
-            assert!(staged.planned_changes().is_empty(), "{empty}");
+            assert!(staged.planned_changes().is_empty(), "{source_set}: {empty}");
             assert_eq!(
                 staged
                     .read(std::path::Path::new("Subsystems/Sales.xml"))
@@ -2219,6 +2250,109 @@ mod tests {
             );
             assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
         }
+    }
+
+    #[test]
+    fn subsystem_content_operations_refuse_unusable_metadata_references() {
+        let fixture = ApplySeamFixture::new();
+        let at = "main:Subsystem.Sales";
+        for operation in ["content.add", "content.remove"] {
+            for (args, path) in [
+                (
+                    json!({"at": at, "items": [{"object": "ext:FunctionalOption.ByRegister"}]}),
+                    "ops[0].args.items[0].object",
+                ),
+                (
+                    json!({"at": at, "values": {"object": "branch.ext:FunctionalOption.ByRegister"}}),
+                    "ops[0].args.values.object",
+                ),
+                (
+                    json!({"at": at, "items": ["main:Document.Probe.Module.Object.Body#L1"]}),
+                    "ops[0].args.items[0]",
+                ),
+                (
+                    json!({"at": at, "items": ["main:Catalog.Probe\\.Name"]}),
+                    "ops[0].args.items[0]",
+                ),
+                (
+                    json!({"at": at, "items": ["main:Subsystem.Sales.Can.content.add"]}),
+                    "ops[0].args.items[0]",
+                ),
+                (
+                    json!({"at": at, "items": ["Document.Probe.ObjectModule"]}),
+                    "ops[0].args.items[0]",
+                ),
+            ] {
+                let error =
+                    parse_form_resource_plan_operation(operation, &args, 0, &fixture.binding)
+                        .unwrap_err();
+                assert_eq!(error.kind(), ApplyPlanErrorKind::BadValue, "{args}");
+                assert_eq!(error.path(), Some(path), "{args}");
+            }
+        }
+    }
+
+    #[test]
+    fn subsystem_content_remove_cleans_only_the_requested_local_reference() {
+        let fixture = ApplySeamFixture::new();
+        std::fs::create_dir_all(fixture.source_dir().join("Subsystems")).unwrap();
+        let stub = unica_metadata_designer::resource_planner::test_support::subsystem_stub_xml(
+            "Sales",
+            "2.20",
+            "55555555-5555-4555-8555-555555555555",
+        );
+        let item =
+            |value| format!("\t\t\t\t<xr:Item xsi:type=\"xr:MDObjectRef\">{value}</xr:Item>\n");
+        let physical = item("FunctionalOption.ByRegister");
+        let legacy = item("main:FunctionalOption.ByRegister");
+        let neighbors = [
+            item("ext:FunctionalOption.ByRegister"),
+            item("Subsystem.Sales.Subsystem.Orders"),
+            item("66666666-6666-4666-8666-666666666666"),
+        ]
+        .concat();
+        let original = stub.replace(
+            "<Content/>",
+            &format!("<Content>\n{physical}{legacy}{neighbors}\t\t\t</Content>"),
+        );
+        let path = fixture.source_dir().join("Subsystems/Sales.xml");
+        std::fs::write(&path, &original).unwrap();
+        let admission = fixture.admission();
+        let staged = admission.staged_state().unwrap();
+        let authority = admission
+            .form_resource_planning_authority(&fixture.binding)
+            .unwrap();
+        let operations = [
+            (
+                "content.add",
+                json!({"at": "main:Subsystem.Sales", "values": {
+                    "object": "main:FunctionalOption.ByRegister"
+                }}),
+            ),
+            (
+                "content.remove",
+                json!({"at": "main:Subsystem.Sales", "items": ["main:FunctionalOption.ByRegister"]}),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (op, args))| {
+            IndexedPlanOperation::new(
+                index,
+                parse_form_resource_plan_operation(op, &args, index, &fixture.binding).unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+        let (staged, _) =
+            plan_form_resource_batch_owned_for_test(staged, authority, &operations).unwrap();
+        assert_eq!(
+            staged_text(&staged, "Subsystems/Sales.xml"),
+            stub.replace(
+                "<Content/>",
+                &format!("<Content>\n{neighbors}\t\t\t</Content>")
+            )
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
     }
 
     #[test]

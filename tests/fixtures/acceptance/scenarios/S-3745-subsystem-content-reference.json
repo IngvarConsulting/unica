@@ -1,0 +1,345 @@
+{
+  "id": "S-3745-subsystem-content-reference",
+  "issue": 3745,
+  "area": "Подсистемы",
+  "task": "Добавить функциональную опцию в подсистему по её логическому адресу и удалить тем же адресом.",
+  "workspace": "tests/fixtures/acceptance/workspace-functional-option",
+  "journey": {
+    "client": "agent",
+    "request": "Добавь опцию ByRegister в состав подсистемы Sales. Проверь связь и затем удали опцию из состава.",
+    "outcome": "Опция ByRegister появилась в связи состава Sales. После удаления состав снова пуст.",
+    "first": 3,
+    "last": 10
+  },
+  "wire": [
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Configuration",
+        "ops": [
+          {
+            "op": "subsystem.create",
+            "args": {
+              "values": {
+                "name": "Sales"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/validated",
+          "eq": true
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/data/validated",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Sales.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Subsystem/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Content/{http://v8.1c.ru/8.3/xcf/readable}Item",
+          "eq": []
+        }
+      ],
+      "captures": {
+        "empty": {
+          "file": "src/Subsystems/Sales.xml",
+          "kind": "sha256"
+        },
+        "configuration": {
+          "file": "src/Configuration.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Subsystem.Sales"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/0",
+          "eq": {
+            "at": "main:Subsystem.Sales.Relation",
+            "count": 0
+          }
+        }
+      ],
+      "captures": {
+        "subsystem": {
+          "pointer": "/at"
+        },
+        "relation": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "query": "ByRegister",
+        "corpus": "names",
+        "kind": "FunctionalOption",
+        "limit": 1
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches/0/at",
+          "eq": "main:FunctionalOption.ByRegister"
+        }
+      ],
+      "captures": {
+        "option": {
+          "pointer": "/data/matches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.subsystem",
+        "ops": [
+          {
+            "op": "content.add",
+            "args": {
+              "items": [
+                {
+                  "object": "$capture.option"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/validated",
+          "eq": true
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Sales.xml",
+          "kind": "sha256",
+          "eq": "$capture.empty"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/data/validated",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Sales.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Subsystem/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Content/{http://v8.1c.ru/8.3/xcf/readable}Item",
+          "eq": [
+            "FunctionalOption.ByRegister"
+          ]
+        },
+        {
+          "path": "src/Subsystems/Sales.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Subsystem/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Content/{http://v8.1c.ru/8.3/xcf/readable}Item[@{http://www.w3.org/2001/XMLSchema-instance}type='xr:MDObjectRef']",
+          "eq": [
+            "FunctionalOption.ByRegister"
+          ]
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        }
+      ],
+      "captures": {
+        "populated": {
+          "file": "src/Subsystems/Sales.xml",
+          "kind": "sha256"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:FunctionalOption.ByRegister",
+              "kind": "FunctionalOption"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.subsystem",
+        "ops": [
+          {
+            "op": "content.remove",
+            "args": {
+              "items": [
+                {
+                  "object": "$capture.option"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/validated",
+          "eq": true
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Sales.xml",
+          "kind": "sha256",
+          "eq": "$capture.populated"
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        },
+        {
+          "pointer": "/data/validated",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Subsystems/Sales.xml",
+          "kind": "xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Subsystem/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}Content/{http://v8.1c.ru/8.3/xcf/readable}Item",
+          "eq": []
+        },
+        {
+          "path": "src/Configuration.xml",
+          "kind": "sha256",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": []
+        }
+      ]
+    }
+  ]
+}

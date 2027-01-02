@@ -32,6 +32,10 @@ impl ApplySeamFixture {
     }
 
     pub(super) fn with_kind(kind: SourceSetKind) -> Self {
+        Self::with_source_set(kind, "main")
+    }
+
+    pub(super) fn with_source_set(kind: SourceSetKind, source_set: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("src");
         std::fs::create_dir_all(source.join("Documents")).unwrap();
@@ -42,7 +46,7 @@ impl ApplySeamFixture {
         };
         std::fs::write(
                 root.path().join("v8project.yaml"),
-                format!("format: DESIGNER\nsource-set:\n  - name: main\n    type: {project_kind}\n    path: src\n"),
+                format!("format: DESIGNER\nsource-set:\n  - name: {source_set}\n    type: {project_kind}\n    path: src\n"),
             )
             .unwrap();
         std::fs::write(
@@ -76,7 +80,7 @@ impl ApplySeamFixture {
         let identity = WorkspaceIdentity::new(
             &context,
             [WorkspaceSourceSetInput::new(
-                "main",
+                source_set,
                 &source,
                 kind,
                 SourceFormat::PlatformXml,
@@ -88,7 +92,7 @@ impl ApplySeamFixture {
         let actor = Arc::new(
             crate::infrastructure::source_workspace::new_actor(identity, context).unwrap(),
         );
-        let binding = actor.bind_provider_root("main", &source).unwrap();
+        let binding = actor.bind_provider_root(source_set, &source).unwrap();
         Self {
             _root: root,
             actor,

@@ -497,7 +497,7 @@ fn reject_non_whitespace_direct_text(
     Ok(())
 }
 
-fn parse_content_reference(
+pub(crate) fn parse_content_reference(
     raw: &str,
     logical_path: &str,
 ) -> Result<ContentReference, SubsystemTopologyError> {
