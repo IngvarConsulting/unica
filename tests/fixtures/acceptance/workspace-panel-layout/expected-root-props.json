@@ -113,6 +113,7 @@
   },
   "homePage": {
     "template": "TwoColumns",
+    "mainSectionCommandInterface": "DontUse",
     "left": [
       {
         "form": "main:CommonForm.Start00",
