@@ -537,6 +537,37 @@ pub(crate) fn calls(option: &HumanChoiceOption) -> Vec<(&str, &Map<String, Value
         .collect()
 }
 
+/// On an InputRequired retry the daemon sees the original call before we
+/// can compare question states. A different destination might need no
+/// question at all. Require the question even in that case.
+pub(crate) fn guard_target_retry(
+    channel: ChoiceChannel,
+    name: &str,
+    arguments: &mut Map<String, Value>,
+    state: Option<&str>,
+    responses: Option<&InputResponses>,
+) {
+    if channel != ChoiceChannel::InputRequired
+        || name != "unica.run"
+        || arguments.get("dryRun") != Some(&Value::Bool(false))
+        || (state.is_none()
+            && !responses.is_some_and(|answers| answers.contains_key(CHOICE_INPUT_KEY)))
+    {
+        return;
+    }
+    let Some(args) = arguments.get("args").and_then(Value::as_object) else {
+        return;
+    };
+    let bound = match arguments.get("op").and_then(Value::as_str) {
+        Some("pull") => args.get("force") == Some(&Value::Bool(true)),
+        Some("infobase.create") => args.is_empty(),
+        _ => false,
+    };
+    if bound {
+        HumanChoice::mark_target_retry(arguments);
+    }
+}
+
 /// The argument only the door may set from a person's answer — the
 /// confirmation or the re-export before an edit — that a call names.
 pub(crate) fn carried_answer_key(arguments: Option<&Map<String, Value>>) -> Option<&'static str> {

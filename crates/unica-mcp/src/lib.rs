@@ -1119,12 +1119,24 @@ impl ServerHandler for UnicaServer {
             None
         };
         let request_state = request.request_state.as_deref();
+        let channel = human_choice::choice_channel(
+            context.client_capabilities().as_ref(),
+            modern_peer(&context),
+        );
+        let mut arguments = request.arguments.unwrap_or_default();
+        human_choice::guard_target_retry(
+            channel,
+            &name,
+            &mut arguments,
+            request_state,
+            input_responses.as_ref(),
+        );
         let outcome = invoke_surface_tool(
             self,
             SurfaceInvocation {
                 from_task: None,
                 name: name.clone(),
-                arguments: request.arguments.unwrap_or_default(),
+                arguments,
                 host: host.clone(),
                 progress_token: progress_token.clone(),
                 received_at,
@@ -1173,10 +1185,6 @@ impl ServerHandler for UnicaServer {
         // An answer that runs into a new question about the same call asks it
         // too, up to MAX_QUESTIONS_PER_CALL; the answers accumulate and the
         // call runs once.
-        let channel = human_choice::choice_channel(
-            context.client_capabilities().as_ref(),
-            modern_peer(&context),
-        );
         use human_choice::ChoiceFailure;
         let protocol = context
             .protocol_version()

@@ -2047,6 +2047,50 @@ pub(crate) mod tests {
         );
     }
 
+    // rule: INV.WIRE.ROUTABLE-ARGUMENTS
+    #[test]
+    fn typed_register_field_add_keeps_explicit_indexing() {
+        for (kind, collection) in [
+            ("InformationRegister", MetaCollection::Dimensions),
+            ("InformationRegister", MetaCollection::Resources),
+            ("AccumulationRegister", MetaCollection::Dimensions),
+        ] {
+            for (first, second) in [("DontIndex", "Index"), ("Index", "DontIndex")] {
+                let mut xml = object_xml(kind, "Sample", "");
+                for (name, indexing) in [("First", first), ("Second", second)] {
+                    let mut field = MetaElementInput::named(name);
+                    field.indexing = Some(indexing.into());
+                    apply_typed_operations(
+                        &mut xml,
+                        &[MetaEditOperation::add(collection, None, vec![field]).unwrap()],
+                    )
+                    .unwrap();
+                    if name == "First" {
+                        xml = xml
+                            .replace(
+                                "<FullTextSearch>Use</FullTextSearch>",
+                                "<FullTextSearch>DontUse</FullTextSearch>",
+                            )
+                            .replace(
+                                "<DataHistory>Use</DataHistory>",
+                                "<DataHistory>DontUse</DataHistory>",
+                            );
+                    }
+                }
+                let (before, after) = xml.split_once("<Name>Second</Name>").unwrap();
+                assert!(before.contains(&format!("<Indexing>{first}</Indexing>")));
+                assert!(
+                    after.contains(&format!("<Indexing>{second}</Indexing>")),
+                    "{kind} {collection:?} must keep {second}"
+                );
+                if kind == "InformationRegister" {
+                    assert!(after.contains("<FullTextSearch>DontUse</FullTextSearch>"));
+                    assert!(after.contains("<DataHistory>DontUse</DataHistory>"));
+                }
+            }
+        }
+    }
+
     /// The change covers three settings and two collections,
     /// so the regression has to prove `Indexing` and the `Dimension` branch as
     /// well — otherwise either could break with the suite still green.

@@ -120,6 +120,15 @@ def job_conclusions(jobs: Path | None) -> dict[str, str]:
     return {job["name"].rsplit(" / ", 1)[-1]: (job.get("conclusion") or job.get("status") or "unknown") for job in listed.get("jobs", [])}
 
 
+# Задание, исход которого красит прогон. `skipped` прогон не красит, а
+# незавершённое в момент сборки сайта задание (сам сайт) исхода ещё не имеет.
+RED_CONCLUSIONS = frozenset({"failure", "timed_out", "cancelled", "startup_failure", "action_required"})
+
+
+def red_jobs(conclusions: dict[str, str]) -> list[str]:
+    return sorted(name for name, conclusion in conclusions.items() if conclusion in RED_CONCLUSIONS)
+
+
 def rust_lane(run: dict) -> str | None:
     if "scope_skip" in run:
         if "configuration" in run:
@@ -653,6 +662,7 @@ def collect(artifacts: Path, out_root: Path, jobs: Path | None, fallback_line: s
         if routing:
             run["routing_skips"] = routing
             run.pop("scope_skip", None)
+        run["failed_jobs"] = red_jobs(conclusions)
         write_metadata(out_root / line, run, line, stats["runners"], site)
     return by_line
 

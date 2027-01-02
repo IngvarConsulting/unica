@@ -861,10 +861,10 @@ pub fn cf_read_home_page(
 
 pub fn parse_cf_home_page_xml(text: &str) -> Option<CfHomePageLayout> {
     let doc = Document::parse(text.trim_start_matches('\u{feff}')).ok()?;
-    Some(cf_home_page_layout(doc.root_element()))
+    cf_home_page_layout(doc.root_element()).ok()
 }
 
-pub fn parse_cf_home_page_xml_strict(text: &str) -> Result<CfHomePageLayout, String> {
+fn home_page_document(text: &str) -> Result<Document<'_>, String> {
     let doc = Document::parse(text.trim_start_matches('\u{feff}'))
         .map_err(|error| format!("HomePageWorkArea.xml is malformed: {error}"))?;
     let root = doc.root_element();
@@ -872,10 +872,55 @@ pub fn parse_cf_home_page_xml_strict(text: &str) -> Result<CfHomePageLayout, Str
     {
         return Err("HomePageWorkArea.xml has a wrong root element".to_string());
     }
-    Ok(cf_home_page_layout(root))
+    Ok(doc)
 }
 
-pub fn cf_home_page_layout(root: roxmltree::Node<'_, '_>) -> CfHomePageLayout {
+pub fn parse_cf_home_page_xml_strict(text: &str) -> Result<CfHomePageLayout, String> {
+    cf_home_page_layout(home_page_document(text)?.root_element())
+}
+
+pub(crate) fn parse_cf_home_page_for_replacement(text: &str) -> Result<CfHomePageLayout, String> {
+    let doc = home_page_document(text)?;
+    let root = doc.root_element();
+    // A full replacement cannot reproduce foreign settings or extra attributes.
+    for node in root
+        .children()
+        .filter(|node| node.has_tag_name("MACommandInterfaceDisplays"))
+    {
+        if node.tag_name().namespace() != Some(CF_HP_NS) {
+            return Err("Cannot preserve MACommandInterfaceDisplays in another namespace".into());
+        }
+        if node.attributes().len() != 0 {
+            return Err("Cannot preserve attributes of MACommandInterfaceDisplays".into());
+        }
+    }
+    cf_home_page_layout(root)
+}
+
+fn cf_home_page_layout(root: roxmltree::Node<'_, '_>) -> Result<CfHomePageLayout, String> {
+    let mut displays = root
+        .children()
+        .filter(|node| node.has_tag_name((CF_HP_NS, "MACommandInterfaceDisplays")));
+    let main_section_command_interface = match displays.next() {
+        None => MainSectionCommandInterface::DontUse,
+        Some(node) => {
+            if node.children().any(|child| child.is_element()) {
+                return Err(
+                    "Nested element in MACommandInterfaceDisplays in HomePageWorkArea.xml".into(),
+                );
+            }
+            match unica_xml_format::read::direct_text(node).trim() {
+                "Top" => MainSectionCommandInterface::Top,
+                "Bottom" => MainSectionCommandInterface::Bottom,
+                _ => {
+                    return Err("Invalid MACommandInterfaceDisplays in HomePageWorkArea.xml".into())
+                }
+            }
+        }
+    };
+    if displays.next().is_some() {
+        return Err("Duplicate MACommandInterfaceDisplays in HomePageWorkArea.xml".into());
+    }
     let template = unica_xml_format::read::child_text(root, "WorkingAreaTemplate", Some(CF_HP_NS))
         .trim()
         .to_string();
@@ -896,11 +941,12 @@ pub fn cf_home_page_layout(root: roxmltree::Node<'_, '_>) -> CfHomePageLayout {
             cf_home_page_items(columns.get(1).copied()),
         )
     };
-    CfHomePageLayout {
+    Ok(CfHomePageLayout {
+        main_section_command_interface,
         template,
         left,
         right,
-    }
+    })
 }
 
 pub fn cf_home_page_named_column(
@@ -2017,6 +2063,7 @@ pub struct CfHomePageItem {
 }
 
 pub struct CfHomePageLayout {
+    pub main_section_command_interface: MainSectionCommandInterface,
     pub template: String,
     pub left: Vec<CfHomePageItem>,
     pub right: Vec<CfHomePageItem>,

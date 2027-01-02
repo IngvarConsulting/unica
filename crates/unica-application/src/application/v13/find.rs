@@ -63,10 +63,32 @@ impl FindRequest {
     }
 
     pub fn with_kind(mut self, kind: &str) -> Result<Self, FindError> {
-        let kind = NodeKind::parse(kind).map_err(|_| {
+        let parsed = NodeKind::parse(kind).map_err(|_| {
             FindError::new(RefusalCode::BadValue, format!("unknown node kind `{kind}`"))
         })?;
-        self.kind = Some(kind.as_str().to_string());
+        // A known kind outside the names corpus cannot prove an empty result.
+        // The layout supplies root objects. The walk also offers the configuration,
+        // external owners, nested families and fields.
+        if parsed.declaration().layout.is_none()
+            && !matches!(
+                parsed,
+                NodeKind::Configuration
+                    | NodeKind::ExternalDataProcessor
+                    | NodeKind::ExternalReport
+                    | NodeKind::Form
+                    | NodeKind::Template
+                    | NodeKind::Command
+                    | NodeKind::Attribute
+                    | NodeKind::Dimension
+                    | NodeKind::TabularSection
+            )
+        {
+            return Err(FindError::new(
+                RefusalCode::UnsupportedScope,
+                format!("name search does not cover node kind `{kind}`"),
+            ));
+        }
+        self.kind = Some(parsed.as_str().to_string());
         Ok(self)
     }
 
@@ -941,6 +963,39 @@ mod tests {
         assert!(nearest.is_nearest());
         assert_eq!(nearest.candidates()[0].at(), "main:Catalog.Валюты");
         assert!(nearest.candidates()[0].reason().starts_with("nearest:"));
+    }
+
+    /// rule: INV.WIRE.V13-REFUSAL-CHANNEL
+    /// rule: INV.WIRE.SEARCH-CORPUS
+    #[test]
+    fn name_filter_distinguishes_uncovered_kinds_from_unknown_and_empty_ones() {
+        let request = || FindRequest::new("SampleWidget").unwrap();
+        for kind in ["PredefinedItem", "ПредопределённыйЭлемент", "Method"] {
+            let error = request().with_kind(kind).unwrap_err();
+            assert_eq!(error.code(), RefusalCode::UnsupportedScope, "{kind}");
+            assert!(error.to_string().contains(kind), "{error}");
+        }
+        assert_eq!(
+            request().with_kind("UnknownKind").unwrap_err().code(),
+            RefusalCode::BadValue
+        );
+        for kind in [
+            "Configuration",
+            "Справочник",
+            "ExternalDataProcessor",
+            "ExternalReport",
+            "Form",
+            "Template",
+            "Command",
+            "Attribute",
+            "Dimension",
+            "TabularSection",
+        ] {
+            assert!(request().with_kind(kind).is_ok(), "{kind}");
+        }
+        let empty = index().find(request().with_kind("Role").unwrap());
+        assert!(empty.candidates().is_empty());
+        assert!(!empty.is_nearest());
     }
 
     #[test]

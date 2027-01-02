@@ -281,6 +281,10 @@ elif "contents/CONTRIBUTORS.md?ref=" in args:
     if ref not in fixture["registry"]:
         sys.exit(1)
     print(fixture["registry"][ref], end="")
+elif "/compare/" in args:
+    if fixture["merge_base"] is None:
+        sys.exit(1)
+    print(fixture["merge_base"])
 elif "/git/commits/" in args:
     ref = args.split("/git/commits/", 1)[1].split()[0]
     parents = fixture["parents"].get(ref)
@@ -309,6 +313,7 @@ HEAD = "c" * 40
 RESULT = "d" * 40
 QUEUE_PARENT = "e" * 40
 QUEUE_RESULT = "f" * 40
+FORK = "a" * 40
 
 
 class StepTests(unittest.TestCase):
@@ -318,7 +323,7 @@ class StepTests(unittest.TestCase):
         self.step = next(step for step in yaml.safe_load(METADATA.read_text(encoding="utf-8"))["jobs"]["metadata"]["steps"]
                          if step["name"] == "Права на вклад")
 
-    def run_step(self, *, commits, merged_registry=None, preview_parents=None, request=None, coherent_commits=True, queue_head=None, script=True, strict=True, base_after=BASE, **variables):
+    def run_step(self, *, commits, merged_registry=None, preview_parents=None, request=None, coherent_commits=True, queue_head=None, script=True, strict=True, base_after=BASE, merge_base=None, own_registry=None, mergeable=True, **variables):
         bash = shutil.which("bash")
         if bash is None:
             self.skipTest("bash is not available")
@@ -335,16 +340,18 @@ class StepTests(unittest.TestCase):
             shim.chmod(0o755)
             fixture = root / "fixture.json"
             fixture.write_text(json.dumps({
-                "pr": {**(pr("bob", 202, "") if request is None else request), "mergeable": True, "state": "open",
+                "pr": {**(pr("bob", 202, "") if request is None else request), "mergeable": mergeable, "state": "open",
                        "base": {"sha": QUEUE_PARENT, "ref": "main"}, "head": {"sha": HEAD}, "merge_commit_sha": RESULT},
                 "base_now": BASE,
                 "base_after": base_after,
+                "merge_base": merge_base,
                 "commits": [*commits, commit("bob@example.com", sha=HEAD)] if coherent_commits else commits,
                 "queue_head": QUEUE_RESULT if queue_head is None else queue_head,
                 "parents": {RESULT: [BASE, HEAD] if preview_parents is None else preview_parents,
                             QUEUE_RESULT: [QUEUE_PARENT]},
                 "registry": {
-                    HEAD: registry(),
+                    HEAD: registry() if own_registry is None else own_registry,
+                    FORK: registry(ALICE),
                     BASE: registry(BOB),
                     **({} if merged_registry == "" else {
                         RESULT: registry(BOB) if merged_registry is None else merged_registry,
@@ -396,6 +403,35 @@ class StepTests(unittest.TestCase):
                 self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
                 self.assertIn("Не удалось определить дерево слияния PR", completed.stdout)
                 self.assertNotIn("contents/CONTRIBUTORS.md", calls)
+
+    def test_a_moved_target_does_not_fail_a_pr_that_leaves_the_registry_alone(self) -> None:
+        """GitHub не обновляет слияние вслед за целевой веткой: проверка берёт реестр из её вершины."""
+        stale = {"preview_parents": [QUEUE_PARENT, HEAD], "merge_base": FORK, "own_registry": registry(ALICE)}
+        completed, calls = self.run_step(commits=[commit("bob@example.com")], **stale)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn(f"repos/o/r/compare/{BASE}...{HEAD}", calls)
+        self.assertNotIn(f"contents/CONTRIBUTORS.md?ref={RESULT}", calls)
+        # Действует реестр целевой ветки: @alice в нём уже нет, её строка в ветке PR ничего не даёт.
+        completed, _ = self.run_step(commits=[commit("alice@example.com")], **stale)
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertIn("::error::Коммит abcdef1: почта автора alice@example.com не указана", completed.stdout)
+        # Ветка снова ушла вперёд, пока проверка шла.
+        completed, _ = self.run_step(commits=[commit("bob@example.com")], base_after=QUEUE_PARENT, **stale)
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertIn("целевая ветка изменилась", completed.stdout)
+
+    def test_a_moved_target_still_needs_a_fresh_merge_when_the_pr_edits_the_registry(self) -> None:
+        completed, calls = self.run_step(commits=[commit("bob@example.com")], preview_parents=[QUEUE_PARENT, HEAD],
+                                         merge_base=FORK, own_registry=registry(ALICE, BOB))
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertIn("не подтверждено, что PR не меняет CONTRIBUTORS.md. Влейте main в ветку PR", completed.stdout)
+        self.assertNotIn(f"contents/CONTRIBUTORS.md?ref={RESULT}", calls)
+
+    def test_a_conflict_is_named_and_refused(self) -> None:
+        completed, calls = self.run_step(commits=[commit("bob@example.com")], mergeable=False)
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertIn("он конфликтует с целевой веткой", completed.stdout)
+        self.assertNotIn("contents/CONTRIBUTORS.md", calls)
 
     def test_commits_for_another_head_are_not_checked_with_the_preview(self) -> None:
         completed, _ = self.run_step(commits=[commit("bob@example.com")], coherent_commits=False)

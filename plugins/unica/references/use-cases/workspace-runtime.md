@@ -35,11 +35,17 @@ Before loading a set, the runner checks the infobase generation.
 `untracked_base` means this working copy lacks the required exchange history.
 An upgrade can preserve that history. A skipped step does not verify the generation.
 
-Preview both recovery options. A full `pull` with `force:true` replaces local
-sources and can discard local changes. A `push` with `force:true` requires
+Preview both recovery options. A `push` with `force:true` requires
 explicit confirmation and loads every selected configuration and extension
 in full, including dependencies. It bypasses the generation check and can
 discard changes made in the infobase.
+
+For `pull`, omit `force` or set it to `false` to let the runner choose
+a partial or full export. `force:true` requires a full export and replaces
+the whole set, including uncommitted changes and untracked files. Unica
+keeps no copy of the previous sources. The
+[project reference](../tooling/v8project.md#command-mapping) explains when
+Unica asks for confirmation.
 
 For source readiness independently of runtime availability, first
 call `unica.check {}`. It returns `status`, `ready`, `repositoryReady`,
@@ -65,7 +71,7 @@ provide a verifiable `ibcmd` from 1C 8.3.27. The same provider can export the
 main configuration or an installed extension.
 
 Read the `unica.run {}` dictionary first. For an extension source set named
-`Sales` containing the installed extension `Sales`, preview:
+`Sales` containing the installed extension `Sales`, preview a full replacement.
 
 ```json
 {"op":"pull","args":{"sourceSet":"Sales","extension":"Sales","force":true},"dryRun":true}
@@ -74,8 +80,8 @@ Read the `unica.run {}` dictionary first. For an extension source set named
 The source-set name must match `extension`; its directory may have a different
 name. Check the returned target and replacement plan, then repeat with
 `dryRun:false`. For the main configuration, use its source-set name and omit
-`extension`. `force:true` replaces the entire target, including local and
-untracked files; this interface does not provide incremental `--sync` export.
+`extension`. Omit `force` or set it to `false` to let the runner choose the
+export mode.
 A preview does not write sources or read the current extension contents.
 
 ### Work the call must not wait for
@@ -170,7 +176,7 @@ source-set path itself has no stronger structural evidence.
 | Check access to the selected infobase | `infobase.check` with empty args. Set `dryRun: false` for a read-only login to `origin`. Success returns the exact version of the Designer client in `data.platformVersion`. Use `dryRun: true` to preview without logging in. |
 | Create an absent infobase | `infobase.create`, empty args; a file infobase is created with the main configuration of the `CONFIGURATION` source set (`initializesSources: true`), and the first `push` loads that set only if it changed and the other sets in full; a cluster infobase is created empty, and the first `push` loads every set in full |
 | Send sources / delete an extension | `push`, optional `sourceSet`, `full` and `force`; applies the database configuration after the generation check, `force:true` overwrites the infobase. Deletion uses only `delete: "InstalledName"` |
-| Export one source set from the working configuration | `pull`, optional `sourceSet`, `extension` and `force`; without `force` the runner chooses a partial or full export, `force:true` replaces the whole set; no copy of the previous sources is kept |
+| Export one source set from the working configuration | `pull` with optional `sourceSet`, `extension` and `force`. Omit `force` or set it to `false` to let the runner choose a partial or full export. Set `force:true` to replace the whole set. |
 | Re-export one source set in a writable export format | `source.reexport`, `sourceSet` and `format` (`2.20`, `2.21` or `2.22`); the set is loaded into a temporary file infobase with the platform line of the format (8.3.27, 8.5.1, 8.5.4) and exported back in full, replacing the files of the set; the project infobase and files stay unchanged. An edit refused for an older or mixed export format asks the person to re-export |
 | Fetch a separate infobase snapshot for comparison | `fetch`, optional `sourceSet` and `extension`; the runner exports the set in full into `.build/unica/fetch/<snapshotId>`. The answer names `snapshotId`, `snapshot`, `sourceFingerprint` and any additional paths in `sourceFingerprintExcludes`, the provider-confirmed `generation` or `null`, and `baseSnapshot` when the previous raw snapshot still matches the runner's exchange baseline. |
 | Check or accept a snapshot during a local merge | `fetch.accept` with `snapshotId`; `dryRun:true` checks the current generation. After the client writes the selected local changes, `dryRun:false` records the raw infobase snapshot as the runner's exchange baseline. A compatible runner and a provider-confirmed generation are required. |

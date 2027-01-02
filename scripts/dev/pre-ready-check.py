@@ -995,6 +995,7 @@ PR_GATES: Dict[str, Optional[str]] = {
     "python -m pip install -r tests/ci/requirements.txt": None,
     "Веха от владельца": None,
     "Зелёный итог этой вершины": None,
+    "Допуск определён": None,
     "Статические проверки Python (запуск)": "python",
     "Статические проверки Python": "python",
     "Удалённые тесты (запуск)": "removed-tests",

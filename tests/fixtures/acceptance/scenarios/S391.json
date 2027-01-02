@@ -3,7 +3,7 @@
   "name": "batched-register-creation",
   "issue": 1332,
   "area": "Создание и удаление объектов",
-  "task": "Создать одним пакетом три регистра накопления, затем два регистра расчёта, затем регистр вместе с журналом документов при общем документе-регистраторе; каждый пакет проходит предпросмотр и публикацию, документ перечисляет все регистры в движениях",
+  "task": "Создать пакетами регистры накопления и расчёта и журнал документов. Проверить, что движения появляются в документе только после явного назначения.",
   "workspace": "tests/fixtures/acceptance/workspace-metadata-values",
   "wire": [
     {
@@ -243,10 +243,14 @@
           "kind": "xml",
           "path": "src/Documents/Реализация.xml",
           "select": ".//{*}Document/{*}Properties/{*}RegisterRecords/{*}Item",
-          "sameItems": [
-            "AccumulationRegister.Продажи",
-            "AccumulationRegister.Остатки",
-            "AccumulationRegister.Обороты"
+          "eq": []
+        },
+        {
+          "kind": "xml",
+          "path": "src/Documents/Реализация.xml",
+          "select": ".//{*}Document/{*}Properties/{*}Name",
+          "eq": [
+            "Реализация"
           ]
         },
         {
@@ -346,13 +350,7 @@
           "kind": "xml",
           "path": "src/Documents/Реализация.xml",
           "select": ".//{*}Document/{*}Properties/{*}RegisterRecords/{*}Item",
-          "sameItems": [
-            "AccumulationRegister.Продажи",
-            "AccumulationRegister.Остатки",
-            "AccumulationRegister.Обороты",
-            "CalculationRegister.Начисления",
-            "CalculationRegister.Премии"
-          ]
+          "eq": []
         },
         {
           "kind": "xml",
@@ -461,6 +459,75 @@
           "kind": "xml",
           "path": "src/Documents/Реализация.xml",
           "select": ".//{*}Document/{*}Properties/{*}RegisterRecords/{*}Item",
+          "eq": []
+        },
+        {
+          "kind": "exists",
+          "path": "src/DocumentJournals/ЖурналПродаж.xml",
+          "eq": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:Document.Реализация",
+        "ops": [
+          {
+            "op": "relation.add",
+            "args": {
+              "values": {
+                "relation": "registerRecords",
+                "targets": [
+                  {
+                    "metadataPath": "AccumulationRegister.Продажи"
+                  },
+                  {
+                    "metadataPath": "AccumulationRegister.Остатки"
+                  },
+                  {
+                    "metadataPath": "AccumulationRegister.Обороты"
+                  },
+                  {
+                    "metadataPath": "CalculationRegister.Начисления"
+                  },
+                  {
+                    "metadataPath": "CalculationRegister.Премии"
+                  },
+                  {
+                    "metadataPath": "AccumulationRegister.Резервы"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Documents/Реализация.xml",
+          "select": ".//{*}Document/{*}Properties/{*}RegisterRecords/{*}Item",
+          "eq": []
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Documents/Реализация.xml",
+          "select": ".//{*}Document/{*}Properties/{*}RegisterRecords/{*}Item",
           "sameItems": [
             "AccumulationRegister.Продажи",
             "AccumulationRegister.Остатки",
@@ -469,11 +536,6 @@
             "CalculationRegister.Премии",
             "AccumulationRegister.Резервы"
           ]
-        },
-        {
-          "kind": "exists",
-          "path": "src/DocumentJournals/ЖурналПродаж.xml",
-          "eq": true
         }
       ]
     }

@@ -25,7 +25,7 @@ impl ParsedModule<'_> {
                 let name = new_expr_type_name_token(node)?;
                 if !matches!(
                     name.text().to_lowercase().as_str(),
-                    "описаниеоповещения" | "notifydescription"
+                    "описаниеоповещения" | "notifydescription" | "callbackdescription"
                 ) {
                     return None;
                 }
@@ -187,6 +187,32 @@ EndProcedure
         let second = lines.position(sites[2].range.start);
         assert_eq!(first.0, second.0);
         assert!(first.1 < second.1);
+    }
+
+    #[test]
+    fn callback_description_names_the_same_type() {
+        let source = r#"Procedure Start(Name)
+// New CallbackDescription("Comment", ThisObject)
+    Text = "New CallbackDescription(""Text"", ThisObject)";
+    First = New CallbackDescription("Done", ThisObject);
+    Second = New NotifyDescription("Done", ThisObject);
+    Third = Новый ОписаниеОповещения("Done", ThisObject);
+    Fourth = New CALLBACKDESCRIPTION(Name, Receiver());
+EndProcedure
+"#;
+        let sites = crate::parse(source).notification_descriptions();
+        assert_eq!(
+            sites
+                .iter()
+                .map(|site| (site.handler.as_deref(), site.receiver.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some("Done"), Some("ThisObject")),
+                (Some("Done"), Some("ThisObject")),
+                (Some("Done"), Some("ThisObject")),
+                (None, None),
+            ]
+        );
     }
 
     #[test]

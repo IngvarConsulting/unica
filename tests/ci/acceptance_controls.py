@@ -291,8 +291,8 @@ def validate_controls(step, declared=None):
         raise ValueError("unknown acceptance step field")
     if "awaitTask" in step and (type(step["awaitTask"]) is not bool
                                 or step.get("tool") != "unica.apply"
-                                or step.get("expect") != ["ok"]):
-        raise ValueError("awaitTask requires a boolean on an apply step expecting terminal ok")
+                                or step.get("expect") not in (["ok"], ["provider"])):
+        raise ValueError("awaitTask requires a boolean on an apply step expecting terminal ok or provider")
     # References are to earlier successful steps, never to this step itself.
     available = {"captures": {name: None for name in declared}}
     for key in ("args", "assertions", "fileAssertions"):

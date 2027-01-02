@@ -324,6 +324,15 @@ fn execute_with_resolved_runner(
         Ok(inputs) => inputs,
         Err(result) => return result,
     };
+    if let Err(message) = before
+        .selection
+        .check_registrars(&prepared.context.workspace_root, &cancellation)
+    {
+        if cancellation.is_cancelled() {
+            return reject(RefusalCode::Cancelled, "push cancelled during preflight");
+        }
+        return reject(RefusalCode::InvalidState, message);
+    }
     if !prepared.dry_run {
         return apply(prepared, &before, tool, runner, &cancellation);
     }
@@ -1584,6 +1593,101 @@ pub(in super::super) mod tests {
                 .collect::<Vec<_>>(),
             ["main", "ext-sales"]
         );
+    }
+
+    #[test]
+    fn push_requires_explicit_document_records_in_the_selected_dependency() {
+        let root = dependency_project();
+        let src = root.path().join("main");
+        fs::create_dir_all(src.join("Documents")).unwrap();
+        let descriptor = |content: &str| {
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable">{content}</MetaDataObject>"#
+            )
+        };
+        fs::write(src.join("Configuration.xml"),descriptor("<Configuration><ChildObjects><Document>Sale</Document><AccumulationRegister>Stock</AccumulationRegister></ChildObjects></Configuration>")).unwrap();
+        let document = |name: &str, records: &str| {
+            descriptor(&format!("<Document><Properties><Name>{name}</Name><Comment>AccumulationRegister.Stock</Comment><RegisterRecords>{records}</RegisterRecords></Properties></Document>"))
+        };
+        let item = "<xr:Item>AccumulationRegister.Stock</xr:Item>";
+        fs::write(src.join("Documents/Other.xml"), document("Other", item)).unwrap();
+        fs::write(src.join("Documents/Sale.xml"), document("Sale", "")).unwrap();
+        let runner = SequenceRunner::new(vec![]);
+        for target in [None, Some("report"), Some("main")] {
+            for dry in [false, true] {
+                let result = run(
+                    root.path(),
+                    &prepared(root.path(), target, false, dry),
+                    &runner,
+                );
+                assert!(!result.ok);
+                assert!(
+                    result.summary.contains("AccumulationRegister.Stock"),
+                    "{result:?}"
+                );
+                assert!(result.changed.is_empty());
+            }
+        }
+        assert_eq!(runner.call_count(), 0);
+        let check = |target| {
+            capture_inputs(&prepared(root.path(), target, false, true))
+                .unwrap()
+                .selection
+                .check_registrars(root.path(), &CancellationToken::new())
+        };
+        assert!(check(Some("other")).is_ok());
+        fs::write(src.join("Documents/Sale.xml"), document("Sale", item)).unwrap();
+        assert!(check(None).is_ok());
+    }
+
+    #[test]
+    fn registrar_applicability_uses_full_mode_and_extension_ownership() {
+        let root = dependency_project();
+        let ext = root.path().join("ext");
+        fs::create_dir_all(ext.join("InformationRegisters")).unwrap();
+        let descriptor = |content: &str| {
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses">{content}</MetaDataObject>"#
+            )
+        };
+        fs::write(ext.join("Configuration.xml"),descriptor("<Configuration><ChildObjects><InformationRegister>Prices</InformationRegister></ChildObjects></Configuration>")).unwrap();
+        for (fields, valid) in [
+            ("<WriteMode>Independent</WriteMode>", true),
+            (
+                r#"<WriteMode>Independent</WriteMode><WriteMode xmlns="urn:other">RecorderSubordinate</WriteMode>"#,
+                false,
+            ),
+            (
+                "<WriteMode>Independent</WriteMode><WriteMode>RecorderSubordinate</WriteMode>",
+                false,
+            ),
+            (
+                "<ObjectBelonging>Adopted</ObjectBelonging><ObjectBelonging>Own</ObjectBelonging>",
+                false,
+            ),
+            (
+                "<WriteMode> Recorder<!--x-->Subordinate </WriteMode>",
+                false,
+            ),
+            ("<ObjectBelonging>Adopted</ObjectBelonging>", true),
+            (
+                "<ObjectBelonging>Own</ObjectBelonging><WriteMode>RecorderSubordinate</WriteMode>",
+                false,
+            ),
+            ("", false),
+        ] {
+            fs::write(ext.join("InformationRegisters/Prices.xml"),descriptor(&format!("<InformationRegister><Properties><Name>Prices</Name>{fields}</Properties></InformationRegister>"))).unwrap();
+            let selection = capture_inputs(&prepared(root.path(), Some("ext"), false, true))
+                .unwrap()
+                .selection;
+            assert_eq!(
+                selection
+                    .check_registrars(root.path(), &CancellationToken::new())
+                    .is_ok(),
+                valid,
+                "{fields}"
+            );
+        }
     }
 
     fn dependency_project() -> tempfile::TempDir {

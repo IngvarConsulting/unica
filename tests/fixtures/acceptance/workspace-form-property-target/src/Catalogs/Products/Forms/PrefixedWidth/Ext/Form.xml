@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<f:Form xmlns:f="http://v8.1c.ru/8.3/xcf/logform" version="2.20">
+	<f:AutoTitle>false</f:AutoTitle>
+	<f:Width>30</f:Width>
+	<f:Height>10</f:Height>
+	<f:AutoCommandBar name="FormCommandBar" id="-1"/>
+	<f:ChildItems/>
+</f:Form>
