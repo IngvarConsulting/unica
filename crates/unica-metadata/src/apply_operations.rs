@@ -417,13 +417,18 @@ impl unica_operations::FamilyOperation for MetadataOperation {
             .any(|segment| segment.kind() == unica_address::address::NodeKind::TabularSection);
         let mut contract = self
             .contract_at(owner.map(|owner| crate::contracts::MetadataSite { owner, in_section }));
-        if self == Self::AttributeSet
-            && !OperationApplicability::CatalogTabularAttribute.matches(site)
+        if self.member_collection().is_some()
+            && site.source().kind() != unica_source_contract::SourceSetKind::Configuration
         {
-            contract.schema["properties"]["values"]["properties"]
-                .as_object_mut()
-                .expect("attribute.set values schema")
-                .remove("toolTip");
+            let properties = &mut contract.schema["properties"];
+            let member_fields = match self.skeleton() {
+                OperationSkeleton::Items => properties.pointer_mut("/items/items/properties"),
+                OperationSkeleton::Values => properties.pointer_mut("/values/properties"),
+                _ => None,
+            };
+            if let Some(fields) = member_fields.and_then(|value| value.as_object_mut()) {
+                fields.remove("toolTip");
+            }
         }
         if self == Self::EnumValueSet {
             let line = site.source().classification_profile().semantic_line();
@@ -1054,10 +1059,12 @@ mod tests {
     }
 
     #[test]
-    fn tool_tip_has_an_nstr_setter_only_on_catalog_tabular_attributes() {
+    fn attribute_tool_tip_uses_the_nstr_schema_on_supported_owners() {
         for (owner, in_section, allowed) in [
             (MetadataKind::Catalog, true, true),
-            (MetadataKind::Catalog, false, false),
+            (MetadataKind::Catalog, false, true),
+            (MetadataKind::InformationRegister, false, true),
+            (MetadataKind::Document, false, false),
             (MetadataKind::Document, true, false),
         ] {
             let contract = MetadataOperation::AttributeSet

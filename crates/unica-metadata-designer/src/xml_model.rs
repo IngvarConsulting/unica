@@ -1489,7 +1489,9 @@ pub fn emit_meta_typed_fill_value(
     fill_value: Option<&MetaFillValue>,
 ) {
     match fill_value {
-        None => lines.push(format!("{indent}<FillValue xsi:nil=\"true\"/>")),
+        None | Some(MetaFillValue::Empty) => {
+            lines.push(format!("{indent}<FillValue xsi:nil=\"true\"/>"));
+        }
         Some(MetaFillValue::String(value)) => lines.push(format!(
             "{indent}<FillValue xsi:type=\"xs:string\">{}</FillValue>",
             unica_xml_format::text::escape_xml(value)

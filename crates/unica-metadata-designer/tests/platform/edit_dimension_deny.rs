@@ -216,6 +216,7 @@ fn adding_information_dimension_emits_requested_flags_and_false_defaults() {
     for value in [None, Some(false), Some(true)] {
         let element = MetaElementDefinition {
             name: "NewDimension".into(),
+            tool_tip: None,
             synonym: None,
             comment: None,
             r#type: Some(MetadataType {

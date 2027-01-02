@@ -1,0 +1,563 @@
+{
+  "id": "S-3721-metadata-tooltip-fill",
+  "issue": 3721,
+  "area": "Метаданные",
+  "task": "Изменить подсказку и значение заполнения реквизита справочника и добавить ресурс регистра сведений с подсказкой и явно пустым заполнением.",
+  "workspace": "tests/fixtures/acceptance/workspace-object-data-lock",
+  "journey": {
+    "client": "agent",
+    "request": "У реквизита Key справочника Codes задайте подсказки «Номер» и «Number & code», затем сбросьте значение заполнения.",
+    "outcome": "Подсказки читаются по адресу реквизита, XML содержит xsi:nil. Пустая строка отличима от сброса.",
+    "last": 11
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Codes.Attribute"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Codes.Attribute.Key"
+        }
+      ],
+      "captures": {
+        "member": {
+          "pointer": "/data/items/0/at"
+        },
+        "legacy": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Codes.xml"
+        },
+        "configuration": {
+          "kind": "sha256",
+          "file": "src/Configuration.xml"
+        },
+        "infoBefore": {
+          "kind": "sha256",
+          "file": "src/InformationRegisters/Цены.xml"
+        },
+        "accBefore": {
+          "kind": "sha256",
+          "file": "src/AccumulationRegisters/Остатки.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.member",
+        "ops": [
+          {
+            "op": "attribute.set",
+            "args": {
+              "values": {
+                "fillValue": {
+                  "kind": "string",
+                  "value": ""
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Codes.xml",
+          "eq": "$capture.legacy"
+        }
+      ],
+      "captures": {
+        "typed": {
+          "pointer": "/data/executionToken"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.member"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/fillValue",
+          "eq": {
+            "kind": "string",
+            "value": ""
+          }
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Codes.xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Attribute/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}FillValue[@{http://www.w3.org/2001/XMLSchema-instance}type='xs:string']",
+          "eq": [
+            ""
+          ]
+        }
+      ],
+      "captures": {
+        "typedFile": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Codes.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.member",
+        "ops": [
+          {
+            "op": "attribute.set",
+            "args": {
+              "values": {
+                "toolTip": "ru = 'Номер'; en = 'Number & code'"
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Codes.xml",
+          "eq": "$capture.typedFile"
+        }
+      ],
+      "captures": {
+        "tooltip": {
+          "pointer": "/data/executionToken"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.member"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/fillValue",
+          "eq": {
+            "kind": "string",
+            "value": ""
+          }
+        },
+        {
+          "pointer": "/data/props/ToolTip",
+          "eq": "ru = 'Номер'; en = 'Number & code'"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Codes.xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Attribute/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}ToolTip/{http://v8.1c.ru/8.1/data/core}item/{http://v8.1c.ru/8.1/data/core}content",
+          "eq": [
+            "Номер",
+            "Number & code"
+          ]
+        }
+      ],
+      "captures": {
+        "tooltipFile": {
+          "kind": "sha256",
+          "file": "src/Catalogs/Codes.xml"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.member",
+        "ops": [
+          {
+            "op": "attribute.set",
+            "args": {
+              "values": {
+                "fillValue": {
+                  "kind": "empty"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Codes.xml",
+          "eq": "$capture.tooltipFile"
+        }
+      ],
+      "captures": {
+        "clear": {
+          "pointer": "/data/executionToken"
+        }
+      }
+    },
+    {
+      "tool": "unica.diff",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Catalogs/Codes.xml",
+          "eq": "$capture.tooltipFile"
+        }
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/chunks/0/path",
+          "eq": "Catalogs/Codes.xml"
+        },
+        {
+          "pointer": "/data/chunks/0/content",
+          "contains": "<FillValue xsi:type=\"xs:string\"></FillValue>"
+        },
+        {
+          "pointer": "/data/chunks/1/content",
+          "contains": "<FillValue xsi:nil=\"true\"/>"
+        },
+        {
+          "pointer": "/data/truncated",
+          "eq": false
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Codes.xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Attribute/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}FillValue[@{http://www.w3.org/2001/XMLSchema-instance}nil='true']",
+          "eq": [
+            ""
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.member"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/fillValue",
+          "absent": true
+        },
+        {
+          "pointer": "/data/props/ToolTip",
+          "eq": "ru = 'Номер'; en = 'Number & code'"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Codes.xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Attribute/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}FillValue[@{http://www.w3.org/2001/XMLSchema-instance}nil='true']",
+          "eq": [
+            ""
+          ]
+        },
+        {
+          "kind": "xml",
+          "path": "src/Catalogs/Codes.xml",
+          "select": "./{http://v8.1c.ru/8.3/MDClasses}Catalog/{http://v8.1c.ru/8.3/MDClasses}ChildObjects/{http://v8.1c.ru/8.3/MDClasses}Attribute/{http://v8.1c.ru/8.3/MDClasses}Properties/{http://v8.1c.ru/8.3/MDClasses}FillValue[@{http://www.w3.org/2001/XMLSchema-instance}type='xs:string']",
+          "eq": []
+        },
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Codes.Attribute.Key.Can.attribute.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/toolTip/type",
+          "eq": "string"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Цены.Can.resource.add"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/items/items/properties/toolTip/type",
+          "eq": "string"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:InformationRegister.Цены",
+        "ops": [
+          {
+            "op": "resource.add",
+            "args": {
+              "items": [
+                {
+                  "name": "TooltipProbe",
+                  "type": {
+                    "variants": [
+                      {
+                        "kind": "number",
+                        "digits": 8,
+                        "fraction": 0,
+                        "sign": "any"
+                      }
+                    ]
+                  },
+                  "fillValue": {
+                    "kind": "empty"
+                  },
+                  "toolTip": "ru = 'Номер'; en = 'Number & code'"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        },
+        {
+          "pointer": "/data/executable",
+          "eq": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/InformationRegisters/Цены.xml",
+          "eq": "$capture.infoBefore"
+        }
+      ],
+      "captures": {
+        "add": {
+          "pointer": "/data/executionToken"
+        }
+      }
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$capture.add"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:InformationRegister.Цены.Resource.TooltipProbe"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/ToolTip",
+          "eq": "ru = 'Номер'; en = 'Number & code'"
+        },
+        {
+          "pointer": "/data/props/fillValue",
+          "absent": true
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/Configuration.xml",
+          "eq": "$capture.configuration"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:AccumulationRegister.Остатки.Dimension.Товар.Can.dimension.set"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/toolTip/type",
+          "eq": "string"
+        },
+        {
+          "pointer": "/data/props/contract/argsSchema/properties/values/properties/fillValue",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "main:AccumulationRegister.Остатки.Dimension.Товар",
+        "ops": [
+          {
+            "op": "dimension.set",
+            "args": {
+              "values": {
+                "fillValue": {
+                  "kind": "empty"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expect": [
+        "refused"
+      ],
+      "assertions": [
+        {
+          "pointer": "/diagnostics/0/code",
+          "eq": "bad_value"
+        }
+      ],
+      "fileAssertions": [
+        {
+          "kind": "sha256",
+          "path": "src/AccumulationRegisters/Остатки.xml",
+          "eq": "$capture.accBefore"
+        }
+      ],
+      "refusal": "bad_value: fillValue is not available for this metadata field context"
+    }
+  ]
+}

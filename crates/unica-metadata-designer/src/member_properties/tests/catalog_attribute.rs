@@ -281,7 +281,7 @@ fn catalog_attribute_native_damage_is_local_and_names_its_exact_field() {
 }
 
 #[test]
-fn catalog_attribute_native_properties_stay_out_of_section_and_header_contexts() {
+fn catalog_attribute_native_properties_respect_section_and_header_contexts() {
     let info = read_catalog(CATALOG);
     for section in &info.collections.tabular_sections {
         assert_eq!(section.properties.len(), 2);
@@ -294,8 +294,17 @@ fn catalog_attribute_native_properties_stay_out_of_section_and_header_contexts()
         for (name, _, _) in ENUMS {
             assert!(observed(attribute, name).is_none());
         }
-        assert!(observed(attribute, "ToolTip").is_none());
     }
+    let header = info.collections.attributes.iter()
+        .find(|attribute| attribute.name == "ЗагружаетсяИзИнтернета")
+        .unwrap();
+    assert_eq!(
+        observed(header, "ToolTip"),
+        Some(json!({
+            "kind": "localizedString",
+            "values": [{"language":"ru","content":"Курс валюты загружается из сети Интернет"}],
+        })),
+    );
     for name in ["LineNumberLength", "Use"] {
         assert!(observed(column(&info), name).is_none());
     }

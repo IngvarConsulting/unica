@@ -602,6 +602,25 @@ pub fn parse_metadata_plan_operation_in(
                 parse_exchange_content(object, op_index, binding)?
             }
         };
+        if binding.source_kind != unica_source_contract::SourceSetKind::Configuration {
+            if let MetadataPlanKind::Edit {
+                operation,
+                addressed: Some(addressed),
+                ..
+            } = &kind
+            {
+                if let Some(field) = operation
+                    .tool_tip_field()
+                    .and_then(|field| addressed.caller_field(&field))
+                {
+                    return Err(ApplyPlanError::new(
+                        ApplyPlanErrorKind::BadValue,
+                        "toolTip requires an ordinary configuration",
+                    )
+                    .at_path(format!("ops[{op_index}].args.{field}")));
+                }
+            }
+        }
         // Convert the target and payload first to retain their diagnostics.
         // Only the shared envelope's requiredness and container types remain;
         // nested fields were visited by the staged Metadata argument reader.

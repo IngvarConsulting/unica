@@ -194,6 +194,7 @@ fn metadata_element_base_fields() -> &'static Map<String, Value> {
         ("mainFilter".into(), json!({"type":"boolean"})),
         ("denyIncompleteValues".into(), json!({"type":"boolean"})),
         ("fillValue".into(), fill_value_schema()),
+        ("toolTip".into(), crate::localized_value_schema()),
         ("position".into(), position_schema()),
         (
             "indexing".into(),
@@ -246,7 +247,6 @@ pub fn metadata_element_input_schema(update: bool, attributes: bool) -> &'static
             }
         } else {
             fields.remove("templateType");
-            fields.insert("toolTip".into(), crate::localized_value_schema());
             fields.insert("typeReductionMode".into(), json!({"type":"string", "enum":["Deny", "TransformValues"]}));
             fields.insert("color".into(), enum_value_color_schema());
         }
@@ -294,6 +294,13 @@ fn metadata_element_schema(
             "type" => spec.allows_type,
             "required" => spec.allows_required,
             "fillValue" => fill_value_allowed(collection, site),
+            "toolTip" => site.is_some_and(|site| {
+                crate::operations::metadata_tool_tip_is_allowed(
+                    site.owner,
+                    collection,
+                    site.in_section,
+                )
+            }),
             "position" => spec.allows_position,
             "indexing" => spec.allows_indexing,
             "templateType" => false,
@@ -330,13 +337,6 @@ fn metadata_element_schema(
             json!({"type":"string", "enum":["Deny", "TransformValues"]}),
         );
     }
-    if update
-        && site.is_some_and(|site| {
-            crate::operations::metadata_tool_tip_is_allowed(site.owner, collection, site.in_section)
-        })
-    {
-        fields.insert("toolTip".into(), crate::localized_value_schema());
-    }
     let selector = if update { "newName" } else { "name" };
     fields[selector]
         .as_object_mut()
@@ -344,16 +344,21 @@ fn metadata_element_schema(
         .remove("minLength");
     fields[selector]["pattern"] = json!(IDENTIFIER_PATTERN);
     if spec.allows_nested_attributes && !update {
+        let mut attributes = metadata_element_schema(
+            MetaCollection::Attributes,
+            false,
+            site.map(|site| MetadataSite {
+                in_section: true,
+                ..site
+            }),
+        );
+        attributes["properties"]
+            .as_object_mut()
+            .expect("nested attribute properties")
+            .remove("toolTip");
         fields.insert(
             "attributes".into(),
-            metadata_element_attributes_schema(metadata_element_schema(
-                MetaCollection::Attributes,
-                false,
-                site.map(|site| MetadataSite {
-                    in_section: true,
-                    ..site
-                }),
-            )),
+            metadata_element_attributes_schema(attributes),
         );
     }
     let mut schema = json!({"type":"object","additionalProperties":false,"properties":fields});
