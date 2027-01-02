@@ -2175,9 +2175,47 @@ fn startup_materializes_and_terminalizes_actor_bound_promised_task() {
     }
 }
 
+// A sibling test can fork while a store is open and keep its lock until exec.
+// Open every store after exec, outside the parallel test process (#3110).
+fn run_isolated_startup_handoff(name: &str, scenario: fn()) {
+    const CHILD: &str = "UNICA_STARTUP_HANDOFF_CHILD";
+    const EVIDENCE: &str = "UNICA_STARTUP_HANDOFF_EVIDENCE";
+    let test = format!("infrastructure::daemon::medium_receipt_runtime_tests::{name}");
+
+    if std::env::var_os(CHILD).is_some() {
+        let evidence = std::env::var_os(EVIDENCE).expect("handoff evidence path");
+        scenario();
+        std::fs::write(evidence, test).expect("record completed handoff scenario");
+        return;
+    }
+
+    let root = tempfile::tempdir().expect("handoff evidence directory");
+    let evidence = root.path().join("completed");
+    let status = unica_process::test_support::run_exact_test_in_owned_process_for_test(
+        &test,
+        CHILD,
+        &[(EVIDENCE, evidence.as_os_str())],
+    )
+    .expect("run isolated startup handoff");
+    assert!(status.success(), "isolated {test} failed with {status}");
+
+    // libtest also exits successfully when --exact selects zero tests.
+    assert_eq!(
+        std::fs::read_to_string(evidence).expect("missing handoff scenario evidence"),
+        test
+    );
+}
+
 /// rule: INV.APP.DAEMON-TASK-RECOVERY
 #[test]
 fn startup_materializes_handoff_without_replaying_begun_work() {
+    run_isolated_startup_handoff(
+        "startup_materializes_handoff_without_replaying_begun_work",
+        assert_handoff_materialized_without_replay,
+    );
+}
+
+fn assert_handoff_materialized_without_replay() {
     for (phase, cancel_requested) in [
         (AttemptPhase::NotBegun, false),
         (AttemptPhase::NotBegun, true),
@@ -2311,6 +2349,13 @@ fn startup_materializes_handoff_without_replaying_begun_work() {
 /// rule: INV.APP.DAEMON-TASK-RECOVERY
 #[test]
 fn startup_completes_handoff_whose_link_is_already_task_bound() {
+    run_isolated_startup_handoff(
+        "startup_completes_handoff_whose_link_is_already_task_bound",
+        assert_task_bound_handoff_completed,
+    );
+}
+
+fn assert_task_bound_handoff_completed() {
     for (phase, cancel_requested, receipt_completed_before_crash) in [
         (AttemptPhase::NotBegun, false, false),
         (AttemptPhase::NotBegun, true, false),
@@ -2497,6 +2542,13 @@ fn startup_completes_handoff_whose_link_is_already_task_bound() {
 /// refuses it by name and changes nothing.
 #[test]
 fn startup_refuses_not_begun_handoff_whose_bound_task_is_working() {
+    run_isolated_startup_handoff(
+        "startup_refuses_not_begun_handoff_whose_bound_task_is_working",
+        assert_working_task_contradicts_not_begun_handoff,
+    );
+}
+
+fn assert_working_task_contradicts_not_begun_handoff() {
     let root = tempfile::tempdir().expect("temporary contradictory bound handoff root");
     let state_root = std::fs::canonicalize(root.path()).expect("physical state root");
     let identity = CoreIdentity::production_v5();
