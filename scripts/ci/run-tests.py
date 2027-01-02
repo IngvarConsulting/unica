@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import allure_results  # noqa: E402
+import workflow_commands  # noqa: E402
 from cargo_target import cargo_target_dir  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -257,7 +258,9 @@ def run(planned: list[list[str]]) -> int:
     """
     for command in planned:
         print("+ " + " ".join(command), flush=True)
-        completed = subprocess.run(command, cwd=REPO_ROOT)
+        # Команды раннеру даёт этот скрипт и шаги, а не печать тестов.
+        with workflow_commands.stopped():
+            completed = subprocess.run(command, cwd=REPO_ROOT)
         if completed.returncode != 0:
             return completed.returncode
     return 0

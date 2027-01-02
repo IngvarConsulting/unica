@@ -223,6 +223,21 @@ class RunTestsSeamTests(unittest.TestCase):
         self.assertFalse(stale.exists(), "старый отчёт обязан быть снят до прогона")
         self.assertEqual(list(out.glob("*-result.json")), [])
 
+    def test_a_suite_prints_workflow_commands_as_text_and_keeps_its_exit_code(self) -> None:
+        module = load_module()
+        program = "import sys; print('::error::из теста', end=''); sys.exit(3)"
+        script = ("import importlib.util, sys; "
+                  f"spec = importlib.util.spec_from_file_location('run_tests', {str(module.__file__)!r}); "
+                  "module = importlib.util.module_from_spec(spec); sys.modules['run_tests'] = module; "
+                  f"spec.loader.exec_module(module); sys.exit(module.run([[sys.executable, '-c', {program!r}]]))")
+        environment = {**os.environ, "GITHUB_ACTIONS": "true", "PYTHONUTF8": "1"}
+        completed = subprocess.run([sys.executable, "-c", script], env=environment, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(completed.returncode, 3, completed.stderr)
+        lines = completed.stdout.splitlines()
+        stop = next(line for line in lines if line.startswith("::stop-commands::"))
+        self.assertLess(lines.index(stop), lines.index("::error::из теста"))
+        self.assertEqual(lines[-1], f"::{stop.removeprefix('::stop-commands::')}::")
+
     def test_unknown_profile_or_ecosystem_is_a_refusal_not_an_empty_run(self) -> None:
         """Пустой прогон зелёный по устройству; отказ — единственный честный ответ."""
         module = load_module()
