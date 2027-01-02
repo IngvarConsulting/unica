@@ -3515,3 +3515,143 @@ fn references_search_distinguishes_own_declarations_from_other_owners() {
     assert!(refused["data"].get("executionToken").is_none());
     mcp.finish();
 }
+
+/// rule: INV.WIRE.SEARCH-CORPUS
+/// rule: INV.SOURCE.SUBSYSTEM-REGISTRATION
+/// rule: INV.SEARCH.NAMES-PARTIAL-RESULTS
+#[test]
+fn nested_subsystem_names_keep_registered_paths_across_pages() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path();
+    std::fs::write(
+        workspace.join("v8project.yaml"),
+        "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: .\n",
+    )
+    .unwrap();
+    let write = |path: &str, kind: &str, name: &str, children: &[&str]| {
+        let path = workspace.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let children: String = children
+            .iter()
+            .map(|n| format!("<Subsystem>{n}</Subsystem>"))
+            .collect();
+        std::fs::write(path, format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><{kind}><Properties><Name>{name}</Name></Properties><ChildObjects>{children}</ChildObjects></{kind}></MetaDataObject>"#)).unwrap();
+    };
+    write("Configuration.xml", "Configuration", "Demo", &["A", "B"]);
+    for parent in ["A", "B", "Unlisted"] {
+        write(
+            &format!("Subsystems/{parent}.xml"),
+            "Subsystem",
+            parent,
+            &["Line"],
+        );
+        write(
+            &format!("Subsystems/{parent}/Subsystems/Line.xml"),
+            "Subsystem",
+            "Line",
+            if parent == "A" { &["Line"] } else { &[] },
+        );
+    }
+    write(
+        "Subsystems/A/Subsystems/Line/Subsystems/Line.xml",
+        "Subsystem",
+        "Line",
+        &[],
+    );
+    write(
+        "Subsystems/A/Subsystems/OtherLine.xml",
+        "Subsystem",
+        "OtherLine",
+        &[],
+    );
+    let mut mcp = McpProcess::start(workspace);
+    initialize_body_mcp_as(&mut mcp, "nested-subsystem-names");
+    let mut id = 1;
+    let mut call = |tool: &str, args| {
+        id += 1;
+        mcp.completed_tool_call(call_tool(id, tool, args))
+    };
+    let expected = [
+        "main:Subsystem.A.Subsystem.Line",
+        "main:Subsystem.A.Subsystem.Line.Subsystem.Line",
+        "main:Subsystem.B.Subsystem.Line",
+    ];
+    for live in [true, false] {
+        let mut args = json!({"corpus":"names","query":"Line","limit":1});
+        if live {
+            args["match"] = json!("nameContains");
+            args["kind"] = json!("Subsystem");
+        }
+        let mut found = Vec::new();
+        for _ in 0..expected.len() {
+            let result = call("unica.search", args.clone());
+            assert_eq!(
+                result["data"]["sourceCoverage"]["complete"], true,
+                "{result}"
+            );
+            assert_eq!(result["data"]["approximate"], false);
+            let hits = result["data"]["matches"].as_array().unwrap();
+            assert_eq!(hits.len(), 1, "{result}");
+            assert_eq!(hits[0]["reason"], "name");
+            let at = hits[0]["at"].as_str().unwrap();
+            if live {
+                let paths = &result["data"]["pathNodes"];
+                let (owner, _) = at.rsplit_once(".Subsystem.").unwrap();
+                assert_eq!(paths[at]["parent"], format!("{owner}.Subsystem"));
+                assert_eq!(paths[format!("{owner}.Subsystem")]["parent"], owner);
+            }
+            assert_eq!(call("unica.view", json!({"at":at}))["data"]["at"], at);
+            found.push(at.to_owned());
+            args["cursor"] = result["cursor"].clone();
+            if found.len() < expected.len() {
+                assert!(args["cursor"].is_string());
+            }
+        }
+        // A full live page carries an optimistic cursor, including the last hit.
+        if args["cursor"].is_string() {
+            let end = call("unica.search", args);
+            assert_eq!(end["data"]["matches"], json!([]));
+            assert!(end["cursor"].is_null());
+        }
+        found.sort();
+        assert_eq!(found, expected);
+    }
+    write(
+        "Subsystems/A.xml",
+        "Subsystem",
+        "A",
+        &["MissingLine", "WrongLine", "Line", "PaddedLine"],
+    );
+    write(
+        "Subsystems/A/Subsystems/WrongLine.xml",
+        "Subsystem",
+        "Different",
+        &[],
+    );
+    write(
+        "Subsystems/A/Subsystems/PaddedLine.xml",
+        "Subsystem",
+        " PaddedLine ",
+        &[],
+    );
+    let invalid = call(
+        "unica.view",
+        json!({"at":"main:Subsystem.A.Subsystem.PaddedLine"}),
+    );
+    assert_eq!(invalid["ok"], false, "{invalid}");
+    std::fs::write(
+        workspace.join("Subsystems/A/Subsystems/Line.xml"),
+        "<broken",
+    )
+    .unwrap();
+    let partial = call(
+        "unica.search",
+        json!({"corpus":"names","query":"Line","match":"nameContains"}),
+    );
+    assert_eq!(partial["data"]["sourceCoverage"]["complete"], false);
+    assert_eq!(partial["data"]["sourceCoverage"]["omitted"], 4);
+    let hits = partial["data"]["matches"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["at"], expected[2]);
+    mcp.finish();
+}
