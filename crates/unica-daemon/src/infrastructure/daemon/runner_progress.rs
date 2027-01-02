@@ -408,28 +408,47 @@ pub(super) fn run(
     let mut progress = RunnerProgress::default();
     let mut terminal = String::new();
     let mut invalid = false;
-    let output = runner.run_streaming_staged(
-        &command,
-        super::v13_infobase_exports::RUNNER_OUTPUT_LIMIT,
-        &mut |_, line| {
-            if !terminal.is_empty() {
-                invalid = true;
-                return StreamControl::Continue;
-            }
-            let Ok(frame) = serde_json::from_slice::<Value>(line) else {
-                invalid = true;
-                return StreamControl::Continue;
-            };
-            if let Some(snapshot) = progress.observe(&frame) {
-                command.cancellation.publish_task_progress(snapshot.clone());
-            } else if frame.get("event").is_none() {
-                if let Ok(line) = std::str::from_utf8(line) {
-                    terminal = line.to_owned();
-                }
-            }
-            StreamControl::Continue
-        },
-    )?;
+    let mut invalid_utf8 = false;
+    let max_line_bytes = command
+        .capture_limits
+        .map_or(super::v13_infobase_exports::RUNNER_OUTPUT_LIMIT, |limits| {
+            limits.0
+        });
+    let output = runner.run_streaming_staged(&command, max_line_bytes, &mut |_, line| {
+        if !terminal.is_empty() {
+            invalid = true;
+            return StreamControl::Continue;
+        }
+        let Ok(line) = std::str::from_utf8(line) else {
+            invalid_utf8 = true;
+            invalid = true;
+            return StreamControl::Continue;
+        };
+        let Ok(frame) = serde_json::from_str::<Value>(line) else {
+            invalid = true;
+            return StreamControl::Continue;
+        };
+
+        if let Some(snapshot) = progress.observe(&frame) {
+            command.cancellation.publish_task_progress(snapshot.clone());
+        } else if frame.get("event").is_none() {
+            terminal.push_str(line);
+        }
+        StreamControl::Continue
+    })?;
+
+    // Source export treats a damaged stream as incomplete. YAxUnit distinguishes
+    // malformed JSON and encoding errors from actual capture failures.
+    if invalid
+        && command
+            .args
+            .windows(3)
+            .any(|args| args == ["--json-message", "test", "yaxunit"])
+    {
+        let mut result = as_output(output, Some(String::new()));
+        result.stdout_had_invalid_utf8 = invalid_utf8;
+        return Ok(result);
+    }
     Ok(as_output(output, (!invalid).then_some(terminal)))
 }
 

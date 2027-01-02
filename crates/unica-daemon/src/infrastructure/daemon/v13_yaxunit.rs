@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use unica_coder::infrastructure::daemon_adapters::runtime::{yaxunit_argv, YaxunitScope};
 use unica_execution::invocation_store::ToolIdentity;
 use unica_execution_contract::invocation::{DomainResult, SafeIdentityHash};
+use unica_execution_contract::result_size::MAX_CANONICAL_RESULT_BYTES;
 use unica_process::runner::{ProcessCommand, ProcessOutput};
 use unica_refusal::RefusalCode;
 use unica_source_contract::debug_source::DebugServerUrl;
@@ -183,7 +184,9 @@ impl PreparedYaxunit {
             cwd: self.root.clone(),
             env: vec![],
             env_remove: vec![],
-            capture_limits: Some((RUNNER_OUTPUT_LIMIT, RUNNER_OUTPUT_LIMIT)),
+            // The full report occurs twice on stdout. Use the existing result budget
+            // as a temporary input bound, not a measure of memory or final wire size.
+            capture_limits: Some((MAX_CANONICAL_RESULT_BYTES, RUNNER_OUTPUT_LIMIT)),
             timeout: None,
             cancellation,
         }
@@ -202,41 +205,59 @@ impl PreparedYaxunit {
                 "the YAxUnit invocation exceeded its deadline",
             );
         }
-        let invalid = || {
-            refuse(
-                RefusalCode::InvalidResult,
-                "v8-runner did not return a valid YAxUnit result",
-            )
-        };
-        if output.stdout_truncated || output.stdout_had_invalid_utf8 {
-            return invalid();
+
+        let invalid = |reason| refuse(RefusalCode::InvalidResult, reason);
+        if output.stdout_truncated {
+            return invalid("YAxUnit JSON capture was truncated or interrupted");
         }
+        if output.stdout_had_invalid_utf8 {
+            return invalid("YAxUnit JSON output is not UTF-8");
+        }
+
         let Ok(mut envelope) = serde_json::from_str::<Value>(&output.stdout) else {
-            return invalid();
+            return invalid("YAxUnit output lacks a single valid terminal JSON result");
         };
-        if envelope["command"] != "test" || envelope["ok"].as_bool() != Some(output.status_success)
-        {
-            return invalid();
+        if envelope["command"] != "test" {
+            return invalid("YAxUnit JSON result does not identify the test command");
         }
+        if envelope["ok"].as_bool() != Some(output.status_success) {
+            return invalid("YAxUnit JSON result does not match the process status");
+        }
+
         let report = &envelope["data"]["report"];
         let has_report = report["suites"].is_array();
-        if output.status_success && !complete_successful_report(report) {
-            return invalid();
+        let failed_tests = envelope["data"]["error_kind"] == "test_failures";
+        let invalid_report = |reason| {
+            let mut result = invalid(reason);
+            result.data = Some(junit_failure_diagnostics(&envelope));
+            result
+        };
+        if output.status_success && failed_tests {
+            return invalid_report("YAxUnit test failures contradict the process status");
         }
+        if (output.status_success || failed_tests) && !complete_report(report, failed_tests) {
+            return invalid_report("YAxUnit JSON report is incomplete or inconsistent");
+        }
+
         // The runner removes successful run artifacts. A failed run with a
         // report still needs its bounded diagnostic JUnit from this run.
         let junit = if !output.status_success && has_report {
-            let Some(xml) = self.read_junit(&envelope["data"]["retained_paths"]) else {
-                return invalid();
+            let xml = match self.read_junit(&envelope["data"]["retained_paths"]) {
+                Ok(xml) => xml,
+                Err(reason) => return invalid_report(reason),
             };
+            if failed_tests {
+                if let Err(reason) = compare_junit(report, &xml) {
+                    return invalid_report(reason);
+                }
+            }
             Some(xml)
         } else {
             None
         };
+
         redact(&mut envelope);
-        let completed_with_failures =
-            envelope["data"]["error_kind"] == "test_failures" && has_report;
-        let mut result = if completed_with_failures {
+        let mut result = if failed_tests {
             DomainResult::success("YAxUnit completed with failing tests")
         } else if output.status_success {
             DomainResult::success("YAxUnit completed")
@@ -246,75 +267,134 @@ impl PreparedYaxunit {
                 "v8-runner reported an unsuccessful YAxUnit invocation",
             )
         };
-        result.data = Some(json!({
+
+        let mut data = json!({
             "op": OP,
             "dryRun": false,
             "infobase": self.infobase,
             "sourceSet": self.source_set,
             "runnerCode": envelope["error"]["code"],
-            "steps": envelope["steps"],
-            "result": envelope["data"],
-            "warnings": envelope["warnings"],
-            "junit": junit,
-        }));
+        });
+        data["steps"] = envelope["steps"].take();
+        data["result"] = envelope["data"].take();
+        data["warnings"] = envelope["warnings"].take();
+        data["junit"] = junit.map(Value::String).unwrap_or_default();
+        result.data = Some(data);
         result
     }
 
     // Read only the report of this run inside the runner's project-local artifact directory.
-    fn read_junit(&self, paths: &Value) -> Option<String> {
-        let root = self.root.canonicalize().ok()?;
+    fn read_junit(&self, paths: &Value) -> Result<String, &'static str> {
+        let config_error = "YAxUnit JUnit workPath configuration is invalid";
+        let unavailable = "YAxUnit JUnit artifact is unavailable";
+        let wrong_run = "YAxUnit JUnit path does not belong to this run";
+        let root = self.root.canonicalize().map_err(|_| unavailable)?;
+
         // Only failing runs need the retained artifact. The local layer takes precedence.
         let mut work = PathBuf::from(".build/v8-runner");
         for name in [LOCAL_CONFIG_NAME, CONFIG_NAME] {
-            if let Some(layer) =
-                super::v13_workspace_bootstrap::read_yaml_config(&root, name).ok()?
+            if let Some(layer) = super::v13_workspace_bootstrap::read_yaml_config(&root, name)
+                .map_err(|_| config_error)?
             {
                 if let Some(path) = layer.get("workPath") {
-                    work = PathBuf::from(path.as_str()?);
+                    work = PathBuf::from(path.as_str().ok_or(config_error)?);
                     break;
                 }
             }
         }
-        let work = root.join(work).canonicalize().ok()?;
+        let work = root.join(work).canonicalize().map_err(|_| unavailable)?;
         if !work.starts_with(&root) {
-            return None;
+            return Err(wrong_run);
         }
+
         let artifact_root = work.join("temp/yaxunit/runs");
-        let run_dir = PathBuf::from(paths["run_dir"].as_str()?)
+        let run_dir = PathBuf::from(paths["run_dir"].as_str().ok_or(wrong_run)?)
             .canonicalize()
-            .ok()?;
-        let report = PathBuf::from(paths["junit_xml"].as_str()?)
+            .map_err(|_| unavailable)?;
+        let report = PathBuf::from(paths["junit_xml"].as_str().ok_or(wrong_run)?)
             .canonicalize()
-            .ok()?;
-        if run_dir.parent()? != artifact_root || report != run_dir.join("report.xml") {
-            return None;
+            .map_err(|_| unavailable)?;
+        if run_dir.parent() != Some(artifact_root.as_path()) || report != run_dir.join("report.xml")
+        {
+            return Err(wrong_run);
         }
-        let mut xml = String::new();
-        File::open(&report)
-            .ok()?
-            .take((RUNNER_OUTPUT_LIMIT + 1) as u64)
-            .read_to_string(&mut xml)
-            .ok()?;
-        (!xml.trim().is_empty() && xml.len() <= RUNNER_OUTPUT_LIMIT)
-            .then(|| xml.trim_start_matches('\u{feff}').to_owned())
+
+        let mut bytes = Vec::new();
+        File::open(report)
+            .map_err(|_| unavailable)?
+            .take((MAX_CANONICAL_RESULT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "YAxUnit JUnit artifact could not be read")?;
+        if bytes.len() > MAX_CANONICAL_RESULT_BYTES {
+            return Err("YAxUnit JUnit artifact exceeds the read limit");
+        }
+
+        let mut xml =
+            String::from_utf8(bytes).map_err(|_| "YAxUnit JUnit artifact is not UTF-8")?;
+        let bom_bytes = xml.len() - xml.trim_start_matches('\u{feff}').len();
+        xml.drain(..bom_bytes);
+        if xml.trim().is_empty() {
+            return Err("YAxUnit JUnit artifact is empty");
+        }
+        Ok(xml)
     }
 }
 
+// A rejected path or unreadable file must not publish the runner's paths,
+// raw logs or arbitrary metadata alongside the refusal.
+fn junit_failure_diagnostics(envelope: &Value) -> Value {
+    let text = |value: &Value| {
+        value.as_str().map(|message| {
+            if message.contains(['/', '\\']) {
+                "<redacted>".to_owned()
+            } else {
+                unica_redaction::redactor(message)
+            }
+        })
+    };
+    let messages = |items: &Value| {
+        let values = items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(text)
+            .map(Value::String);
+        Value::Array(values.collect())
+    };
+    let steps = envelope["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|step| {
+            let name = text(&step["name"])?;
+            let status = text(&step["status"])?;
+            Some(json!({"name":name, "status":status}))
+        });
+
+    let mut data = json!({
+        "op": OP, "dryRun":false, "junit":null,
+        "runnerCode":text(&envelope["error"]["code"]),
+        "result":{"error_kind":text(&envelope["data"]["error_kind"])}
+    });
+    data["steps"] = Value::Array(steps.collect());
+    data["warnings"] = messages(&envelope["warnings"]);
+    data["result"]["diagnostics"] = messages(&envelope["data"]["diagnostics"]);
+    data
+}
+
 /// A full report contains one named case per count in the runner's summary.
-/// Run success permits passed and skipped cases, and at least one selected case.
-fn complete_successful_report(report: &Value) -> bool {
+fn complete_report(report: &Value, failed_tests: bool) -> bool {
     let summary = &report["summary"];
     let Some(total) = summary["total"].as_u64().filter(|count| *count > 0) else {
         return false;
     };
-    if summary["failed"].as_u64() != Some(0) || summary["errors"].as_u64() != Some(0) {
-        return false;
-    }
     let Some(suites) = report["suites"].as_array() else {
         return false;
     };
     let mut passed = 0;
     let mut skipped = 0;
+    let mut failed = 0;
+    let mut errors = 0;
     for suite in suites {
         let Some(cases) = suite["cases"].as_array() else {
             return false;
@@ -329,13 +409,80 @@ fn complete_successful_report(report: &Value) -> bool {
             match case["status"].as_str() {
                 Some("PASSED") => passed += 1,
                 Some("SKIPPED") => skipped += 1,
+                Some("FAILED") => failed += 1,
+                Some("ERROR") => errors += 1,
                 _ => return false,
             }
         }
     }
-    passed + skipped == total
+    passed + skipped + failed + errors == total
+        && failed_tests == (failed + errors > 0)
+        && summary["failed"].as_u64() == Some(failed)
+        && summary["errors"].as_u64() == Some(errors)
         && summary["passed"].as_u64() == Some(passed)
         && summary["skipped"].as_u64() == Some(skipped)
+}
+
+/// Compare cases, including duplicates, before redaction. The runner flattens
+/// nested suites, and diagnostics on a suite do not count as test cases.
+fn compare_junit(report: &Value, xml: &str) -> Result<(), &'static str> {
+    const MISMATCH: &str = "YAxUnit JUnit cases disagree with the JSON report";
+    let doc = roxmltree::Document::parse(xml).map_err(|_| "YAxUnit JUnit XML is malformed")?;
+    let root = doc.root_element();
+    if !matches!(root.tag_name().name(), "testsuite" | "testsuites") {
+        return Err("YAxUnit JUnit root is invalid");
+    }
+    let mut remaining = std::collections::HashMap::new();
+    for suite in report["suites"].as_array().ok_or(MISMATCH)? {
+        let group = suite["name"].as_str().unwrap_or_default();
+        for case in suite["cases"].as_array().ok_or(MISMATCH)? {
+            let key = (
+                group,
+                case["name"].as_str().ok_or(MISMATCH)?,
+                case["status"].as_str().ok_or(MISMATCH)?,
+            );
+            *remaining.entry(key).or_insert(0usize) += 1;
+        }
+    }
+    let mut pending = vec![root];
+    while let Some(suite) = pending.pop() {
+        for node in suite.children().filter(roxmltree::Node::is_element) {
+            match node.tag_name().name() {
+                "testsuite" => pending.push(node),
+                "testcase" if suite.has_tag_name("testsuite") => {
+                    let key = (
+                        suite.attribute("name").unwrap_or_default(),
+                        node.attribute("name").ok_or(MISMATCH)?,
+                        junit_status(node),
+                    );
+                    let count = remaining.get_mut(&key).ok_or(MISMATCH)?;
+                    *count -= 1;
+                    if *count == 0 {
+                        remaining.remove(&key);
+                    }
+                }
+                "testcase" => return Err(MISMATCH),
+                _ => {}
+            }
+        }
+    }
+    if !remaining.is_empty() {
+        return Err(MISMATCH);
+    }
+    Ok(())
+}
+
+fn junit_status(case: roxmltree::Node<'_, '_>) -> &'static str {
+    let mut status = "PASSED";
+    for child in case.children().filter(roxmltree::Node::is_element) {
+        match child.tag_name().name() {
+            "error" => return "ERROR",
+            "failure" => status = "FAILED",
+            "skipped" if status == "PASSED" => status = "SKIPPED",
+            _ => {}
+        }
+    }
+    status
 }
 
 fn redact(value: &mut Value) {
@@ -554,8 +701,8 @@ mod tests {
         let local = retained(&root.join("local work"), "override");
         let other = retained(&root.join("local work"), "other");
         std::fs::write(root.join(CONFIG_NAME), "workPath: .build\n").unwrap();
-        assert_eq!(invocation.read_junit(&base).as_deref(), Some("base"));
-        assert!(invocation.read_junit(&local).is_none());
+        assert_eq!(invocation.read_junit(&base).as_deref(), Ok("base"));
+        assert!(invocation.read_junit(&local).is_err());
         let configure = |path: &std::path::Path| {
             std::fs::write(
                 root.join(LOCAL_CONFIG_NAME),
@@ -564,17 +711,17 @@ mod tests {
             .unwrap()
         };
         configure(&root.join("local work"));
-        assert_eq!(invocation.read_junit(&local).as_deref(), Some("override"));
-        assert!(invocation.read_junit(&base).is_none());
+        assert_eq!(invocation.read_junit(&local).as_deref(), Ok("override"));
+        assert!(invocation.read_junit(&base).is_err());
         assert!(invocation
             .read_junit(&json!({
                 "run_dir":local["run_dir"], "junit_xml":other["junit_xml"]
             }))
-            .is_none());
+            .is_err());
         let outside = tempfile::tempdir().unwrap();
         let foreign = retained(outside.path(), "foreign");
         configure(outside.path());
-        assert!(invocation.read_junit(&foreign).is_none());
+        assert!(invocation.read_junit(&foreign).is_err());
     }
 
     #[test]
@@ -596,8 +743,8 @@ mod tests {
             argv: vec![],
         };
         let report = json!({
-            "summary": {"passed":1, "failed":1, "errors":1},
-            "suites": [{"cases":[{"status":"PASSED"},{"status":"FAILED"},{"status":"ERROR"}]}],
+            "summary": {"total":3, "passed":1, "failed":1, "errors":1, "skipped":0},
+            "suites": [{"cases":[{"name":"pass","status":"PASSED"},{"name":"fail","status":"FAILED"},{"name":"error","status":"ERROR"}]}],
         });
         let result = invocation.result(&ProcessOutput {
             status_success: false,
@@ -636,5 +783,188 @@ mod tests {
         ));
         assert!(!result.ok);
         assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+    }
+
+    fn one_failure() -> Value {
+        json!({"summary":{"total":1,"passed":0,"skipped":0,"failed":1,"errors":0},
+               "suites":[{"cases":[{"name":"X","status":"FAILED"}]}]})
+    }
+
+    #[test]
+    fn mixed_reports_require_named_cases_matching_all_counts_and_exit_status() {
+        let report = one_failure();
+        assert!(complete_report(&report, true));
+        assert!(!complete_report(&report, false));
+        for field in ["total", "passed", "skipped", "failed", "errors"] {
+            let mut bad = report.clone();
+            bad["summary"][field] = json!(2);
+            assert!(!complete_report(&bad, true));
+        }
+        for (field, value) in [("name", " "), ("status", "UNKNOWN")] {
+            let mut bad = report.clone();
+            bad["suites"][0]["cases"][0][field] = json!(value);
+            assert!(!complete_report(&bad, true));
+        }
+        let project = tempfile::tempdir().unwrap();
+        let invocation = prepare_call(project.path(), json!({"mode":"all"}));
+        for success in [true, false] {
+            let result = invocation.result(&runner_output(
+                success,
+                json!({
+                    "error_kind":"test_failures", "report":passing_report(&["X"])
+                }),
+            ));
+            assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+        }
+    }
+
+    #[test]
+    fn junit_matches_duplicate_cases_per_suite_regardless_of_order() {
+        let report = json!({"suites":[
+            {"name":"A","cases":[{"name":"X","status":"ERROR"},{"name":"X","status":"ERROR"}]},
+            {"name":"B","cases":[{"name":"X","status":"FAILED"}]}
+        ]});
+        let xml = r#"<testsuites><testsuite name="B"><testcase name="X"><failure><error/></failure></testcase>
+            <testsuite name="A"><testcase name="X"><error/><failure/><skipped/></testcase>
+            <testcase name="X"><error/></testcase></testsuite></testsuite></testsuites>"#;
+        assert!(compare_junit(&report, xml).is_ok());
+        for bad in [
+            xml.replace("name=\"B\"", "name=\"A\""),
+            xml.replace("<testcase name=\"X\"><error/></testcase>", ""),
+            xml.replace("<error/>", "<skipped/>"),
+            "<testsuite>".into(),
+            "<testsuite/>".into(),
+        ] {
+            assert!(compare_junit(&report, &bad).is_err());
+        }
+    }
+
+    #[test]
+    fn large_full_output_uses_the_result_budget_only_for_stdout_and_junit() {
+        let project = tempfile::tempdir().unwrap();
+        let invocation = prepare_call(project.path(), json!({"mode":"all"}));
+        let cmd = invocation.command("runner".into(), CancellationToken::new());
+        assert_eq!(
+            cmd.capture_limits,
+            Some((MAX_CANONICAL_RESULT_BYTES, RUNNER_OUTPUT_LIMIT))
+        );
+
+        let run = project
+            .path()
+            .join(".build/v8-runner/temp/yaxunit/runs/one");
+        std::fs::create_dir_all(&run).unwrap();
+        let file = run.join("report.xml");
+        let output = runner_output(
+            false,
+            json!({
+                "error_kind":"test_failures","report":one_failure(),
+                "retained_paths":{"run_dir":run,"junit_xml":file}
+            }),
+        );
+        let mut xml =
+            r#"<testsuite><testcase name="X"><failure/></testcase></testsuite>"#.to_owned();
+        xml.push_str(&" ".repeat(MAX_CANONICAL_RESULT_BYTES - xml.len()));
+        assert_eq!(xml.len(), MAX_CANONICAL_RESULT_BYTES);
+        std::fs::write(&file, &xml).unwrap();
+        let result = invocation.result(&output);
+        assert!(result.ok, "{}", result.summary);
+        assert_eq!(result.data.unwrap()["junit"], xml);
+
+        let oversized = format!("{}я", &xml[..xml.len() - 1]);
+        std::fs::write(&file, oversized).unwrap();
+        let result = invocation.result(&output);
+        assert!(!result.ok);
+        assert!(result.summary.contains("JUnit") && result.summary.contains("exceeds"));
+    }
+
+    #[test]
+    fn unreadable_junit_keeps_safe_diagnostics_without_exposing_process_data() {
+        let project = tempfile::tempdir().unwrap();
+        let invocation = prepare_call(project.path(), json!({"mode":"all"}));
+        let run = project
+            .path()
+            .join(".build/v8-runner/temp/yaxunit/runs/private-path");
+        std::fs::create_dir_all(&run).unwrap();
+        let file = run.join("report.xml");
+        let mut output = runner_output(false, json!({}));
+        output.stdout = json!({
+            "command":"test","ok":false,"error":{"code":"runtime_failure"},
+            "steps":[0, null, {}, {"name":"test","status":"succeeded","token":"hidden-step","artifacts":{"path":file}}],
+            "warnings":["mixed run", "password=hidden-warning", file],
+            "data":{"error_kind":"test_failures","diagnostics":["test failed","secret=hidden-note",file],
+                    "execution":{"artifacts":{"root_dir":run}},"report":one_failure(),
+                    "retained_paths":{"run_dir":run,"junit_xml":file}}
+        }).to_string();
+        output.stderr = "hidden-stderr".into();
+
+        for (content, cause) in [
+            (None, "unavailable"),
+            (Some("\u{feff}  ".as_bytes()), "empty"),
+            (Some(&[0xff][..]), "UTF-8"),
+        ] {
+            if let Some(bytes) = content {
+                std::fs::write(&file, bytes).unwrap();
+            }
+            let result = invocation.result(&output);
+            assert!(!result.ok);
+            assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+            assert!(
+                result.summary.contains("JUnit") && result.summary.contains(cause),
+                "{}",
+                result.summary
+            );
+            let wire = serde_json::to_string(&result).unwrap();
+            assert!(!wire.contains("hidden-") && !wire.contains("private-path"));
+            let data = result.data.unwrap();
+            assert_eq!(data["steps"].as_array().unwrap().len(), 1);
+            assert_eq!(data["steps"][0]["name"], "test");
+            assert_eq!(data["warnings"][0], "mixed run");
+            assert_eq!(data["result"]["diagnostics"][0], "test failed");
+            assert_eq!(data["runnerCode"], "runtime_failure");
+            assert!(data["junit"].is_null());
+        }
+    }
+
+    #[test]
+    fn capture_json_and_envelope_refusals_identify_the_failing_stage() {
+        let project = tempfile::tempdir().unwrap();
+        let invocation = prepare_call(project.path(), json!({"mode":"all"}));
+        let mut output = runner_output(false, json!({"error_kind":"test_setup_failed"}));
+        assert_eq!(
+            invocation.result(&output).diagnostics[0]["code"],
+            "provider_failed"
+        );
+        let check = |out: &ProcessOutput, cause: &str| {
+            let result = invocation.result(out);
+            assert!(!result.ok);
+            assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+            assert!(result.summary.contains(cause), "{}", result.summary);
+            assert!(result.diagnostics[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(cause));
+        };
+
+        output.status_success = true;
+        check(&output, "status");
+        output.stdout = r#"{"command":"push","ok":true}"#.into();
+        check(&output, "command");
+        output.stdout = "{".into();
+        check(&output, "JSON");
+        output.stdout_had_invalid_utf8 = true;
+        check(&output, "UTF-8");
+        output.stdout_truncated = true;
+        check(&output, "truncated");
+
+        output.timed_out = true;
+        assert_eq!(
+            invocation.result(&output).diagnostics[0]["code"],
+            "deadline_exceeded"
+        );
+        output.cancelled = true;
+        assert_eq!(
+            invocation.result(&output).diagnostics[0]["code"],
+            "cancelled"
+        );
     }
 }
