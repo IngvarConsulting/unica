@@ -133,6 +133,93 @@ class UnittestAllureTests(unittest.TestCase):
             with self.subTest(hook=hook):
                 self.check_fixture(hook, unittest.SkipTest)
 
+    def test_subtest_skips_match_the_planned_methods_and_reasons(self):
+        class Demo(unittest.TestCase):
+            def test_a(self):
+                with self.subTest(case="alpha"):
+                    self.skipTest("reason a")
+
+            def test_b(self):
+                with self.subTest(case="beta"), self.subTest(part=1):
+                    self.skipTest("reason b")
+
+            @unittest.skip("whole method")
+            def test_whole(self):
+                pass
+
+        suite = unittest.TestLoader().loadTestsFromTestCase(Demo)
+        sizes = self.runner.Sizes([Demo("test_b").id()])
+        self.runner.AllureResult.sizes = sizes
+        plan = self.runner.write_python_plan(self.out, suite, "tests/fixture", sizes)
+        planned = json.loads(plan.read_text(encoding="utf-8"))
+        result = unittest.TextTestRunner(
+            stream=io.StringIO(), resultclass=self.runner.AllureResult,
+        ).run(suite)
+
+        self.assertTrue(result.wasSuccessful())
+        self.assertEqual((result.testsRun, len(result.skipped)), (3, 3))
+        self.assertEqual(len(list(self.out.glob("*-result.json"))), 3)
+        records = self.records()
+        self.assertCountEqual(records, [case["id"] for case in planned])
+        reasons = {"test_a": "reason a", "test_b": "reason b", "test_whole": "whole method"}
+        for case in planned:
+            entry = records[case["id"]]
+            self.assertEqual(entry["name"], case["name"])
+            self.assertEqual(entry["status"], "skipped")
+            self.assertEqual(entry["statusDetails"]["message"], reasons[case["name"]])
+            for label in ("subSuite", "size"):
+                self.assertIn({"name": label, "value": case[label]}, entry["labels"])
+
+    def test_subtest_skips_keep_all_reasons_without_hiding_a_method_failure(self):
+        class Mixed(unittest.TestCase):
+            def skip_in_cleanup(self):
+                with self.subTest(part="cleanup"):
+                    self.skipTest("cleanup skip")
+
+            def test_skipped(self):
+                self.addCleanup(self.skip_in_cleanup)
+                for part in ("first", "second"):
+                    with self.subTest(part=part):
+                        self.skipTest(part)
+                self.skipTest("final")
+
+            def test_failed(self):
+                self.addCleanup(self.skip_in_cleanup)
+                with self.subTest(part=1):
+                    self.skipTest("unavailable")
+                self.fail("method failure")
+
+            def test_broken(self):
+                with self.subTest(part=1):
+                    self.skipTest("before error")
+                with self.subTest(part=2):
+                    raise ValueError("subtest error")
+                with self.subTest(part=3):
+                    self.skipTest("after error")
+
+        result = unittest.TextTestRunner(
+            stream=io.StringIO(), resultclass=self.runner.AllureResult,
+        ).run(unittest.TestLoader().loadTestsFromTestCase(Mixed))
+        self.assertEqual((result.testsRun, len(result.skipped), len(result.failures)), (3, 8, 1))
+        self.assertEqual(len(result.errors), 1)
+        self.assertEqual(len(list(self.out.glob("*-result.json"))), 3)
+        records = self.records()
+        skipped = records[Mixed("test_skipped").id()]
+        self.assertEqual(skipped["status"], "skipped")
+        self.assertCountEqual(
+            skipped["statusDetails"]["message"].splitlines(), ["first", "second", "final", "cleanup skip"],
+        )
+        failed = records[Mixed("test_failed").id()]
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("method failure", failed["statusDetails"]["message"])
+        self.assertIn("unavailable", failed["statusDetails"]["message"])
+        self.assertIn("cleanup skip", failed["statusDetails"]["message"])
+        broken = records[Mixed("test_broken").id()]
+        self.assertEqual(broken["status"], "broken")
+        self.assertIn("subtest error", broken["statusDetails"]["trace"])
+        for cause in ("before error", "subtest error", "after error"):
+            self.assertIn(cause, broken["statusDetails"]["message"])
+
     def test_ordinary_results_keep_names_statuses_and_labels(self):
         class Ordinary(unittest.TestCase):
             def test_passed(self):
