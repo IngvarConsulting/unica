@@ -66,6 +66,28 @@ class YaxunitResultsTests(unittest.TestCase):
                     with self.subTest(scope=scope):
                         self.check_selection(server, workspace, scope, total)
 
+                for module in ("Counts", "Mismatch", "TooLarge"):
+                    with self.subTest(module=module):
+                        self.check_refusal(server, module)
+
+    def check_refusal(self, server, module):
+        scope = {"mode": "module", "module": module}
+        call = {"op": "test.yaxunit", "dryRun": False,
+                "args": {"infobase": "qa", "sourceSet": "Tests", "scope": scope}}
+        response = completed_delivery_call(server, "unica.run", call, "test.yaxunit",
+                                           retry_pending_index=False)
+        result = tool_result(response)
+        self.assertIsNotNone(result)
+        self.assertFalse(result["ok"])
+        if module == "TooLarge":
+            self.assertEqual(result["diagnostics"][0]["code"], "result_too_large")
+            self.assertEqual(result["data"]["limitBytes"], 8 * 1024 * 1024)
+            self.assertGreater(result["data"]["resultBytes"], result["data"]["limitBytes"])
+        else:
+            self.assertEqual(result["diagnostics"][0]["code"], "invalid_result")
+            self.assertIsNone(result["data"]["junit"])
+            self.assertNotIn("report", result["data"]["result"])
+
     def run_operation(self, server, arguments):
         response = completed_delivery_call(server, "unica.run", arguments, "test.yaxunit",
                                            retry_pending_index=False)

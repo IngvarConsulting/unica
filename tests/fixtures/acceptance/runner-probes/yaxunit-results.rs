@@ -21,17 +21,26 @@ fn main() {
             "Tests"
         ]
     );
-    let (target, total) = match &args[10..] {
-        [mode, name] if mode == "module" && name == "Suite" => {
-            (r#"{"module":{"name":"Suite"}}"#, 86)
+    let (target, total, sample) = match &args[10..] {
+        [mode, name] if mode == "module" => {
+            assert!(matches!(
+                name.as_str(),
+                "Suite" | "Counts" | "Mismatch" | "TooLarge"
+            ));
+            let count = if name == "TooLarge" { 1100 } else { 86 };
+            (
+                format!(r#"{{"module":{{"name":"{name}"}}}}"#),
+                count,
+                name.as_str(),
+            )
         }
-        [mode] if mode == "all" => (r#""all""#, 1100),
+        [mode] if mode == "all" => (r#""all""#.to_owned(), 1100, "all"),
         _ => panic!("unexpected YAxUnit selection"),
     };
 
     let run = root
         .join(".build/runner-tests/temp/yaxunit/runs")
-        .join(&args[10]);
+        .join(if sample == "Suite" { "module" } else { sample });
     fs::create_dir_all(run.parent().unwrap()).unwrap();
     fs::create_dir(&run).unwrap();
     let file = run.join("report.xml");
@@ -62,13 +71,28 @@ fn main() {
 
     if total == 1100 {
         // Only the retained JUnit exceeds 1 MiB in this run.
-        write!(xml, "<system-out>{}</system-out>", "log ".repeat(264_000)).unwrap();
+        write!(
+            xml,
+            "<system-out>{}</system-out>",
+            "log ".repeat(if sample == "TooLarge" {
+                2_080_000
+            } else {
+                264_000
+            })
+        )
+        .unwrap();
     }
     xml.push_str("</testsuite>");
+    if sample == "Mismatch" {
+        xml = xml.replacen("Test1\"", "Other\"", 1);
+    }
+    assert!(xml.len() < 8 * 1024 * 1024);
     fs::write(&file, xml).unwrap();
+    let errors = if sample == "Counts" { 0 } else { 64 };
 
-    let summary =
-        format!(r#"{{"total":{total},"passed":{passed},"failed":0,"errors":64,"skipped":3}}"#);
+    let summary = format!(
+        r#"{{"total":{total},"passed":{passed},"failed":0,"errors":{errors},"skipped":3}}"#
+    );
     let cases = cases.join(",");
     let report = format!(
         r#"{{"summary":{summary},"suites":[{{"name":"Suite","cases":[{cases}],"duration_ms":0}}],"extracted_errors":[]}}"#

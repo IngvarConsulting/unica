@@ -226,29 +226,38 @@ impl PreparedYaxunit {
 
         let report = &envelope["data"]["report"];
         let has_report = report["suites"].is_array();
-        if output.status_success && !complete_successful_report(report) {
-            return invalid("YAxUnit successful JSON report is incomplete or inconsistent");
+        let failed_tests = envelope["data"]["error_kind"] == "test_failures";
+        let invalid_report = |reason| {
+            let mut result = invalid(reason);
+            result.data = Some(junit_failure_diagnostics(&envelope));
+            result
+        };
+        if output.status_success && failed_tests {
+            return invalid_report("YAxUnit test failures contradict the process status");
+        }
+        if (output.status_success || failed_tests) && !complete_report(report, failed_tests) {
+            return invalid_report("YAxUnit JSON report is incomplete or inconsistent");
         }
 
         // The runner removes successful run artifacts. A failed run with a
         // report still needs its bounded diagnostic JUnit from this run.
         let junit = if !output.status_success && has_report {
-            match self.read_junit(&envelope["data"]["retained_paths"]) {
-                Ok(xml) => Some(xml),
-                Err(reason) => {
-                    let mut result = invalid(reason);
-                    result.data = Some(junit_failure_diagnostics(&envelope));
-                    return result;
+            let xml = match self.read_junit(&envelope["data"]["retained_paths"]) {
+                Ok(xml) => xml,
+                Err(reason) => return invalid_report(reason),
+            };
+            if failed_tests {
+                if let Err(reason) = compare_junit(report, &xml) {
+                    return invalid_report(reason);
                 }
             }
+            Some(xml)
         } else {
             None
         };
 
         redact(&mut envelope);
-        let completed_with_failures =
-            envelope["data"]["error_kind"] == "test_failures" && has_report;
-        let mut result = if completed_with_failures {
+        let mut result = if failed_tests {
             DomainResult::success("YAxUnit completed with failing tests")
         } else if output.status_success {
             DomainResult::success("YAxUnit completed")
@@ -374,20 +383,18 @@ fn junit_failure_diagnostics(envelope: &Value) -> Value {
 }
 
 /// A full report contains one named case per count in the runner's summary.
-/// Run success permits passed and skipped cases, and at least one selected case.
-fn complete_successful_report(report: &Value) -> bool {
+fn complete_report(report: &Value, failed_tests: bool) -> bool {
     let summary = &report["summary"];
     let Some(total) = summary["total"].as_u64().filter(|count| *count > 0) else {
         return false;
     };
-    if summary["failed"].as_u64() != Some(0) || summary["errors"].as_u64() != Some(0) {
-        return false;
-    }
     let Some(suites) = report["suites"].as_array() else {
         return false;
     };
     let mut passed = 0;
     let mut skipped = 0;
+    let mut failed = 0;
+    let mut errors = 0;
     for suite in suites {
         let Some(cases) = suite["cases"].as_array() else {
             return false;
@@ -402,13 +409,80 @@ fn complete_successful_report(report: &Value) -> bool {
             match case["status"].as_str() {
                 Some("PASSED") => passed += 1,
                 Some("SKIPPED") => skipped += 1,
+                Some("FAILED") => failed += 1,
+                Some("ERROR") => errors += 1,
                 _ => return false,
             }
         }
     }
-    passed + skipped == total
+    passed + skipped + failed + errors == total
+        && failed_tests == (failed + errors > 0)
+        && summary["failed"].as_u64() == Some(failed)
+        && summary["errors"].as_u64() == Some(errors)
         && summary["passed"].as_u64() == Some(passed)
         && summary["skipped"].as_u64() == Some(skipped)
+}
+
+/// Compare cases, including duplicates, before redaction. The runner flattens
+/// nested suites, and diagnostics on a suite do not count as test cases.
+fn compare_junit(report: &Value, xml: &str) -> Result<(), &'static str> {
+    const MISMATCH: &str = "YAxUnit JUnit cases disagree with the JSON report";
+    let doc = roxmltree::Document::parse(xml).map_err(|_| "YAxUnit JUnit XML is malformed")?;
+    let root = doc.root_element();
+    if !matches!(root.tag_name().name(), "testsuite" | "testsuites") {
+        return Err("YAxUnit JUnit root is invalid");
+    }
+    let mut remaining = std::collections::HashMap::new();
+    for suite in report["suites"].as_array().ok_or(MISMATCH)? {
+        let group = suite["name"].as_str().unwrap_or_default();
+        for case in suite["cases"].as_array().ok_or(MISMATCH)? {
+            let key = (
+                group,
+                case["name"].as_str().ok_or(MISMATCH)?,
+                case["status"].as_str().ok_or(MISMATCH)?,
+            );
+            *remaining.entry(key).or_insert(0usize) += 1;
+        }
+    }
+    let mut pending = vec![root];
+    while let Some(suite) = pending.pop() {
+        for node in suite.children().filter(roxmltree::Node::is_element) {
+            match node.tag_name().name() {
+                "testsuite" => pending.push(node),
+                "testcase" if suite.has_tag_name("testsuite") => {
+                    let key = (
+                        suite.attribute("name").unwrap_or_default(),
+                        node.attribute("name").ok_or(MISMATCH)?,
+                        junit_status(node),
+                    );
+                    let count = remaining.get_mut(&key).ok_or(MISMATCH)?;
+                    *count -= 1;
+                    if *count == 0 {
+                        remaining.remove(&key);
+                    }
+                }
+                "testcase" => return Err(MISMATCH),
+                _ => {}
+            }
+        }
+    }
+    if !remaining.is_empty() {
+        return Err(MISMATCH);
+    }
+    Ok(())
+}
+
+fn junit_status(case: roxmltree::Node<'_, '_>) -> &'static str {
+    let mut status = "PASSED";
+    for child in case.children().filter(roxmltree::Node::is_element) {
+        match child.tag_name().name() {
+            "error" => return "ERROR",
+            "failure" => status = "FAILED",
+            "skipped" if status == "PASSED" => status = "SKIPPED",
+            _ => {}
+        }
+    }
+    status
 }
 
 fn redact(value: &mut Value) {
@@ -669,8 +743,8 @@ mod tests {
             argv: vec![],
         };
         let report = json!({
-            "summary": {"passed":1, "failed":1, "errors":1},
-            "suites": [{"cases":[{"status":"PASSED"},{"status":"FAILED"},{"status":"ERROR"}]}],
+            "summary": {"total":3, "passed":1, "failed":1, "errors":1, "skipped":0},
+            "suites": [{"cases":[{"name":"pass","status":"PASSED"},{"name":"fail","status":"FAILED"},{"name":"error","status":"ERROR"}]}],
         });
         let result = invocation.result(&ProcessOutput {
             status_success: false,
@@ -711,6 +785,60 @@ mod tests {
         assert_eq!(result.diagnostics[0]["code"], "invalid_result");
     }
 
+    fn one_failure() -> Value {
+        json!({"summary":{"total":1,"passed":0,"skipped":0,"failed":1,"errors":0},
+               "suites":[{"cases":[{"name":"X","status":"FAILED"}]}]})
+    }
+
+    #[test]
+    fn mixed_reports_require_named_cases_matching_all_counts_and_exit_status() {
+        let report = one_failure();
+        assert!(complete_report(&report, true));
+        assert!(!complete_report(&report, false));
+        for field in ["total", "passed", "skipped", "failed", "errors"] {
+            let mut bad = report.clone();
+            bad["summary"][field] = json!(2);
+            assert!(!complete_report(&bad, true));
+        }
+        for (field, value) in [("name", " "), ("status", "UNKNOWN")] {
+            let mut bad = report.clone();
+            bad["suites"][0]["cases"][0][field] = json!(value);
+            assert!(!complete_report(&bad, true));
+        }
+        let project = tempfile::tempdir().unwrap();
+        let invocation = prepare_call(project.path(), json!({"mode":"all"}));
+        for success in [true, false] {
+            let result = invocation.result(&runner_output(
+                success,
+                json!({
+                    "error_kind":"test_failures", "report":passing_report(&["X"])
+                }),
+            ));
+            assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+        }
+    }
+
+    #[test]
+    fn junit_matches_duplicate_cases_per_suite_regardless_of_order() {
+        let report = json!({"suites":[
+            {"name":"A","cases":[{"name":"X","status":"ERROR"},{"name":"X","status":"ERROR"}]},
+            {"name":"B","cases":[{"name":"X","status":"FAILED"}]}
+        ]});
+        let xml = r#"<testsuites><testsuite name="B"><testcase name="X"><failure><error/></failure></testcase>
+            <testsuite name="A"><testcase name="X"><error/><failure/><skipped/></testcase>
+            <testcase name="X"><error/></testcase></testsuite></testsuite></testsuites>"#;
+        assert!(compare_junit(&report, xml).is_ok());
+        for bad in [
+            xml.replace("name=\"B\"", "name=\"A\""),
+            xml.replace("<testcase name=\"X\"><error/></testcase>", ""),
+            xml.replace("<error/>", "<skipped/>"),
+            "<testsuite>".into(),
+            "<testsuite/>".into(),
+        ] {
+            assert!(compare_junit(&report, &bad).is_err());
+        }
+    }
+
     #[test]
     fn large_full_output_uses_the_result_budget_only_for_stdout_and_junit() {
         let project = tempfile::tempdir().unwrap();
@@ -729,14 +857,13 @@ mod tests {
         let output = runner_output(
             false,
             json!({
-                "error_kind":"test_failures","report":{"suites":[]},
+                "error_kind":"test_failures","report":one_failure(),
                 "retained_paths":{"run_dir":run,"junit_xml":file}
             }),
         );
-        let xml = format!(
-            "<testsuite>{}</testsuite>",
-            " ".repeat(MAX_CANONICAL_RESULT_BYTES - "<testsuite></testsuite>".len())
-        );
+        let mut xml =
+            r#"<testsuite><testcase name="X"><failure/></testcase></testsuite>"#.to_owned();
+        xml.push_str(&" ".repeat(MAX_CANONICAL_RESULT_BYTES - xml.len()));
         assert_eq!(xml.len(), MAX_CANONICAL_RESULT_BYTES);
         std::fs::write(&file, &xml).unwrap();
         let result = invocation.result(&output);
@@ -765,7 +892,7 @@ mod tests {
             "steps":[0, null, {}, {"name":"test","status":"succeeded","token":"hidden-step","artifacts":{"path":file}}],
             "warnings":["mixed run", "password=hidden-warning", file],
             "data":{"error_kind":"test_failures","diagnostics":["test failed","secret=hidden-note",file],
-                    "execution":{"artifacts":{"root_dir":run}},"report":{"suites":[]},
+                    "execution":{"artifacts":{"root_dir":run}},"report":one_failure(),
                     "retained_paths":{"run_dir":run,"junit_xml":file}}
         }).to_string();
         output.stderr = "hidden-stderr".into();
