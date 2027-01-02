@@ -78,6 +78,7 @@ use unica_daemon_protocol::client_v5::{
 };
 use unica_daemon_protocol::protocol_v5::V5DaemonErrorCode;
 use unica_execution::receipt_runtime::response::V5DaemonTaskSnapshot;
+use unica_execution_contract::invocation::TaskId;
 
 // resource-limit: mcp.runtime-shutdown-grace
 // class: deadline
@@ -337,6 +338,7 @@ impl UnicaServer {
         option: &unica_execution_contract::invocation::HumanChoiceOption,
         host: &unica_bootstrap::HostRequest,
         progress_token: Option<ProgressToken>,
+        from_task: Option<TaskId>,
         context: &RequestContext<RoleServer>,
         response_budget: unica_bootstrap::ResponseBudget,
     ) -> Result<ChosenOutcome, ErrorData> {
@@ -347,6 +349,7 @@ impl UnicaServer {
             let outcome = invoke_surface_tool(
                 self,
                 SurfaceInvocation {
+                    from_task,
                     name: tool.to_string(),
                     arguments: arguments.clone(),
                     host: host.clone(),
@@ -446,6 +449,7 @@ impl UnicaServer {
 }
 
 struct SurfaceToolCall<'a> {
+    from_task: Option<TaskId>,
     name: &'a str,
     arguments: &'a Map<String, Value>,
     host: &'a unica_bootstrap::HostRequest,
@@ -461,6 +465,7 @@ fn execute_surface_tool(
 ) -> Result<SurfaceToolOutcome, ErrorData> {
     let cancellation = cancellation.into();
     let SurfaceToolCall {
+        from_task,
         name,
         arguments,
         host,
@@ -507,19 +512,10 @@ fn execute_surface_tool(
                 CanonicalCallOutcome::Choice { refusal, choice } => {
                     Ok(SurfaceToolOutcome::Choice { refusal, choice })
                 }
-                CanonicalCallOutcome::Task(snapshot) => match delivery {
-                    TaskDelivery::Native => Ok(SurfaceToolOutcome::Task(snapshot)),
-                    TaskDelivery::Receipt | TaskDelivery::ModernReceipt => Ok(
-                        SurfaceToolOutcome::TaskReceipt(project_compatibility_snapshot(
-                            &snapshot,
-                            if delivery == TaskDelivery::ModernReceipt {
-                                CompatibilityProjection::Handoff
-                            } else {
-                                CompatibilityProjection::State
-                            },
-                        )),
-                    ),
-                },
+                CanonicalCallOutcome::Task(snapshot) => Ok(delivery.handoff(snapshot, from_task)),
+                CanonicalCallOutcome::ReservedTask(snapshot) => {
+                    Ok(delivery.handoff(snapshot, None))
+                }
             }
         }
     }
@@ -530,18 +526,18 @@ use crate::application::v13::task_tools::{
 };
 
 enum CompatibilityTaskResult {
-    Snapshot(unica_execution_contract::invocation::DomainResult),
+    Snapshot(TaskId, unica_execution_contract::invocation::DomainResult),
     Refusal(unica_execution_contract::invocation::DomainResult),
 }
 impl CompatibilityTaskResult {
     fn result(&self) -> &unica_execution_contract::invocation::DomainResult {
         match self {
-            Self::Snapshot(result) | Self::Refusal(result) => result,
+            Self::Snapshot(_, result) | Self::Refusal(result) => result,
         }
     }
     fn into_result(self) -> unica_execution_contract::invocation::DomainResult {
         match self {
-            Self::Snapshot(result) | Self::Refusal(result) => result,
+            Self::Snapshot(_, result) | Self::Refusal(result) => result,
         }
     }
 }
@@ -619,7 +615,7 @@ fn execute_compatibility_task_tool(
     {
         result.human_choice = None;
     }
-    CompatibilityTaskResult::Snapshot(result)
+    CompatibilityTaskResult::Snapshot(snapshot.task_id(), result)
 }
 
 /// The host-facing CallToolResult is built before the last cutoff check.
@@ -1123,11 +1119,24 @@ impl ServerHandler for UnicaServer {
             None
         };
         let request_state = request.request_state.as_deref();
+        let channel = human_choice::choice_channel(
+            context.client_capabilities().as_ref(),
+            modern_peer(&context),
+        );
+        let mut arguments = request.arguments.unwrap_or_default();
+        human_choice::guard_target_retry(
+            channel,
+            &name,
+            &mut arguments,
+            request_state,
+            input_responses.as_ref(),
+        );
         let outcome = invoke_surface_tool(
             self,
             SurfaceInvocation {
+                from_task: None,
                 name: name.clone(),
-                arguments: request.arguments.unwrap_or_default(),
+                arguments,
                 host: host.clone(),
                 progress_token: progress_token.clone(),
                 received_at,
@@ -1135,22 +1144,22 @@ impl ServerHandler for UnicaServer {
             &context,
         )
         .await;
-        let (mut refusal, mut choice) = match outcome {
-            Ok(SurfaceToolOutcome::Choice { refusal, choice }) => (refusal, choice),
+        let (mut refusal, mut choice, from_task) = match outcome {
+            Ok(SurfaceToolOutcome::Choice { refusal, choice }) => (refusal, choice, None),
             // A Task that ended in a refusal with a question asks it when the
             // client reads the result (INV.MCP.HUMAN-CHOICE). The stored result
             // stays as it is: the refusal is the answer without a choice.
             Ok(SurfaceToolOutcome::CompatibilityTask {
-                result: CompatibilityTaskResult::Snapshot(result),
+                result: CompatibilityTaskResult::Snapshot(origin, result),
                 timing,
-            }) if !result.ok && result.human_choice.is_some() => {
+            }) if name == "unica.task.result" && !result.ok && result.human_choice.is_some() => {
                 let mut choice = result.human_choice.clone().expect("checked above");
                 // Only a person answers a question of a Task: a client that
                 // cannot ask gets the stored refusal, nothing runs unasked.
                 choice.proceeds_unasked = false;
                 let mut observed_at = Instant::now();
                 let refusal = compatibility_result_before(
-                    &CompatibilityTaskResult::Snapshot(result),
+                    &CompatibilityTaskResult::Snapshot(origin, result),
                     response_budget,
                     received_at,
                     timing,
@@ -1166,7 +1175,7 @@ impl ServerHandler for UnicaServer {
                 {
                     return Ok(CallToolResponse::from(refusal));
                 }
-                (refusal, choice)
+                (refusal, choice, Some(origin))
             }
             outcome => {
                 return project_surface_outcome(self, &name, outcome, response_budget, received_at)
@@ -1176,10 +1185,6 @@ impl ServerHandler for UnicaServer {
         // An answer that runs into a new question about the same call asks it
         // too, up to MAX_QUESTIONS_PER_CALL; the answers accumulate and the
         // call runs once.
-        let channel = human_choice::choice_channel(
-            context.client_capabilities().as_ref(),
-            modern_peer(&context),
-        );
         use human_choice::ChoiceFailure;
         let protocol = context
             .protocol_version()
@@ -1241,6 +1246,7 @@ impl ServerHandler for UnicaServer {
                     &option,
                     &host,
                     progress_token.clone(),
+                    from_task,
                     &context,
                     response_budget,
                 )
@@ -1258,9 +1264,12 @@ impl ServerHandler for UnicaServer {
                                 .map(|option| (question.as_ref(), option))
                         })
                         .collect::<Vec<_>>();
-                    return Ok(CallToolResponse::from(human_choice::name_earlier_choices(
-                        result, &earlier,
-                    )));
+                    let result = human_choice::name_earlier_choices(result, &earlier);
+                    if from_task.is_some() {
+                        crate::task_projection::ensure_projection_bounded(&result)
+                            .map_err(crate::task_projection::projection_error)?;
+                    }
+                    return Ok(CallToolResponse::from(result));
                 }
                 ChosenOutcome::Ran(other, _) => return Ok(other),
                 ChosenOutcome::Asks {
@@ -1399,7 +1408,7 @@ impl ServerHandler for UnicaServer {
             response_budget,
         };
         let answered = match self
-            .run_chosen(&option, &host, None, &context, response_budget)
+            .run_chosen(&option, &host, None, None, &context, response_budget)
             .await?
         {
             ChosenOutcome::Ran(CallToolResponse::Complete(result), steps) => {
@@ -1502,6 +1511,26 @@ enum TaskDelivery {
     /// A request without native Tasks reads the accepted work by receipt.
     Receipt,
     ModernReceipt,
+}
+
+impl TaskDelivery {
+    fn handoff(
+        self,
+        snapshot: V5DaemonTaskSnapshot,
+        from_task: Option<TaskId>,
+    ) -> SurfaceToolOutcome {
+        if self == Self::Native {
+            return SurfaceToolOutcome::Task(snapshot);
+        }
+        let projection = match from_task {
+            Some(origin) if origin != snapshot.task_id() => {
+                CompatibilityProjection::Continuation(origin)
+            }
+            _ if self == Self::ModernReceipt => CompatibilityProjection::Handoff,
+            _ => CompatibilityProjection::State,
+        };
+        SurfaceToolOutcome::TaskReceipt(project_compatibility_snapshot(&snapshot, projection))
+    }
 }
 
 fn task_delivery(context: &RequestContext<RoleServer>) -> TaskDelivery {
@@ -1638,6 +1667,7 @@ fn task_internal_error_detailed(detail: RefusalDetail) -> ErrorData {
 /// One tool call the door runs for a `tools/call`: the requested call, or
 /// the call a person chose instead of a refusal.
 struct SurfaceInvocation {
+    from_task: Option<TaskId>,
     name: String,
     arguments: Map<String, Value>,
     host: unica_bootstrap::HostRequest,
@@ -1651,6 +1681,7 @@ async fn invoke_surface_tool(
     context: &RequestContext<RoleServer>,
 ) -> Result<SurfaceToolOutcome, ErrorData> {
     let SurfaceInvocation {
+        from_task,
         name,
         arguments,
         host,
@@ -1730,6 +1761,7 @@ async fn invoke_surface_tool(
         execute_surface_tool(
             &router,
             SurfaceToolCall {
+                from_task,
                 name: &name,
                 arguments: &arguments,
                 host: &host,

@@ -7,10 +7,12 @@
 //! lowest stable identifiers the document does not use yet, so a repeated
 //! edit writes the same bytes.
 
+mod observation;
 use crate::configuration::{
-    parse_cf_home_page_xml_strict, CfHomePageItem, CF_CAI_NS, CF_HP_NS, CF_XR_NS,
+    parse_cf_home_page_for_replacement, CfHomePageItem, CF_CAI_NS, CF_HP_NS, CF_XR_NS,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use unica_metadata::configuration::MainSectionCommandInterface;
 
 pub const CLIENT_INTERFACE_RELATIVE: &str = "Ext/ClientApplicationInterface.xml";
 pub const HOME_PAGE_RELATIVE: &str = "Ext/HomePageWorkArea.xml";
@@ -204,7 +206,29 @@ impl StoredPanels {
 pub fn parse_panels(text: &str) -> Result<StoredPanels, String> {
     let document = roxmltree::Document::parse(text.trim_start_matches('\u{feff}'))
         .map_err(|error| format!("ClientApplicationInterface.xml is malformed: {error}"))?;
+    stored_panels(document.root_element())
+}
+
+/// Derive both views from one document. The writer only supports a subset of
+/// possible group hierarchies. Keep the explicit tree even outside that subset.
+pub(crate) fn read_panels(
+    text: &str,
+) -> Result<
+    (
+        Option<serde_json::Value>,
+        unica_metadata::configuration::CfPanelLayoutData,
+    ),
+    String,
+> {
+    let document = roxmltree::Document::parse(text.trim_start_matches('\u{feff}'))
+        .map_err(|error| format!("ClientApplicationInterface.xml is malformed: {error}"))?;
     let root = document.root_element();
+    let layout = observation::observe(root)?;
+    let summary = stored_panels(root).ok().map(|stored| stored.to_json());
+    Ok((summary, layout))
+}
+
+fn stored_panels(root: roxmltree::Node<'_, '_>) -> Result<StoredPanels, String> {
     if !named(root, "ClientApplicationInterface") {
         return Err("ClientApplicationInterface.xml has a wrong root element".to_string());
     }
@@ -379,6 +403,7 @@ pub struct HomePageItem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HomePage {
+    pub main_section_command_interface: Option<MainSectionCommandInterface>,
     pub template: String,
     pub left: Vec<HomePageItem>,
     /// Empty for `OneColumn`.
@@ -386,7 +411,7 @@ pub struct HomePage {
 }
 
 pub fn parse_home_page(text: &str) -> Result<HomePage, String> {
-    let layout = parse_cf_home_page_xml_strict(text.trim_start_matches('\u{feff}'))?;
+    let layout = parse_cf_home_page_for_replacement(text)?;
     let items = |items: Vec<CfHomePageItem>| {
         items
             .into_iter()
@@ -399,6 +424,7 @@ pub fn parse_home_page(text: &str) -> Result<HomePage, String> {
             .collect()
     };
     Ok(HomePage {
+        main_section_command_interface: Some(layout.main_section_command_interface),
         template: layout.template,
         left: items(layout.left),
         right: items(layout.right),
@@ -430,6 +456,15 @@ pub fn render_home_page(page: &HomePage, format_version: &str) -> String {
         text.push_str(&format!("\t</{tag}>\r\n"));
         text
     };
+    let display = match page.main_section_command_interface.unwrap_or_default() {
+        MainSectionCommandInterface::DontUse => "",
+        MainSectionCommandInterface::Top => {
+            "\t<MACommandInterfaceDisplays>Top</MACommandInterfaceDisplays>\r\n"
+        }
+        MainSectionCommandInterface::Bottom => {
+            "\t<MACommandInterfaceDisplays>Bottom</MACommandInterfaceDisplays>\r\n"
+        }
+    };
     // One column is spelled `Column`; 8.3.27 refuses `LeftColumn` there.
     let columns = if page.template == "OneColumn" {
         column("Column", &page.left)
@@ -441,7 +476,7 @@ pub fn render_home_page(page: &HomePage, format_version: &str) -> String {
          <HomePageWorkArea xmlns=\"{CF_HP_NS}\" xmlns:xr=\"{CF_XR_NS}\" \
          xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" \
          xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" version=\"{format_version}\">\r\n\
-         \t<WorkingAreaTemplate>{}</WorkingAreaTemplate>\r\n{columns}</HomePageWorkArea>",
+         \t<WorkingAreaTemplate>{}</WorkingAreaTemplate>\r\n{columns}{display}</HomePageWorkArea>",
         page.template
     )
 }
@@ -527,9 +562,42 @@ mod tests {
     }
 
     #[test]
+    fn home_page_display_follows_designer_and_rejects_ambiguous_settings() {
+        let page = |display: &str| {
+            format!(
+                r#"<HomePageWorkArea xmlns="{CF_HP_NS}"><WorkingAreaTemplate>OneColumn</WorkingAreaTemplate><Column/>{display}</HomePageWorkArea>"#
+            )
+        };
+        for (value, display) in [
+            (MainSectionCommandInterface::DontUse, ""),
+            (
+                MainSectionCommandInterface::Top,
+                "<MACommandInterfaceDisplays>Top</MACommandInterfaceDisplays>",
+            ),
+            (
+                MainSectionCommandInterface::Bottom,
+                "<MACommandInterfaceDisplays>Bottom</MACommandInterfaceDisplays>",
+            ),
+        ] {
+            let parsed = parse_home_page(&page(display)).unwrap();
+            assert_eq!(parsed.main_section_command_interface, Some(value));
+            let xml = render_home_page(&parsed, "2.20");
+            let (_, tail) = xml.split_once("<Column/>").unwrap();
+            assert_eq!(
+                tail.strip_suffix("</HomePageWorkArea>").unwrap().trim(),
+                display
+            );
+        }
+        for bad in ["<MACommandInterfaceDisplays/>", "<MACommandInterfaceDisplays>Side</MACommandInterfaceDisplays>", "<MACommandInterfaceDisplays>Top</MACommandInterfaceDisplays><MACommandInterfaceDisplays>Bottom</MACommandInterfaceDisplays>"] {
+            assert!(parse_home_page(&page(bad)).is_err());
+        }
+    }
+
+    #[test]
     fn home_page_round_trips_one_and_two_columns() {
         for page in [
             HomePage {
+                main_section_command_interface: Some(MainSectionCommandInterface::Top),
                 template: "OneColumn".to_string(),
                 left: vec![HomePageItem {
                     form: "CommonForm.Card".to_string(),
@@ -540,6 +608,7 @@ mod tests {
                 right: vec![],
             },
             HomePage {
+                main_section_command_interface: Some(MainSectionCommandInterface::Bottom),
                 template: "TwoColumnsEqualWidth".to_string(),
                 left: vec![HomePageItem {
                     form: "Catalog.Items.Form.List".to_string(),

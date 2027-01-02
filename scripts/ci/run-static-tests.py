@@ -24,6 +24,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "ci"))
 import python_sizes  # noqa: E402
+import workflow_commands  # noqa: E402
 
 SUITES = ("tests/ci", "tests/dev")
 WORKERS = 4
@@ -98,7 +99,10 @@ def main(argv: list[str] | None = None) -> int:
             tests += json.loads(lines[-1])["tests"]
         if code != 0:
             failed.append(name)
-            print(f"::group::{name}\n{output}\n::endgroup::")
+            print(f"::group::{name}")
+            with workflow_commands.stopped():
+                print(output)
+            print("::endgroup::")
         if seconds > MODULE_BUDGET and not args.queue:
             print(f"::warning::{name}: {seconds:.0f} с, бюджет {MODULE_BUDGET:.0f} с; такому модулю место в PR_SKIP")
     for name, _, seconds, _ in sorted(results, key=lambda item: -item[2])[:5]:

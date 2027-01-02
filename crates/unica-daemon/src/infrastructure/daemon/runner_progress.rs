@@ -9,11 +9,14 @@ use unica_process::{
         JsonlConsumer, ProcessCommand, ProcessOutput, ProcessRunner, ProcessStreamFailure,
         ProcessStreamOutput,
     },
-    ProcessLineReply, StreamControl, STREAM_REPLY_LIMIT,
+    ProcessLineReply, StreamControl,
 };
 use unica_work_control::cancellation::CancellationToken;
 
-const PROJECT: &str = "--source-history-stdio=project";
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
+use unica_workspace::project_history::{Cut, Position, Tree};
+const PROJECT: &str = "--source-history-stdio";
 
 /// Source analysis belongs to the runner. Only opt in for a verified bundle,
 /// before starting the command. An unsuccessful exchange is never retried.
@@ -21,31 +24,21 @@ pub(super) fn run_source(
     runner: &dyn ProcessRunner,
     command: ProcessCommand,
     live: bool,
+    capture: impl FnOnce() -> Cut,
 ) -> Result<ProcessOutput, ProcessStreamFailure> {
-    run_source_with(
-        runner,
-        command,
-        live,
-        crate::application::v13::tool_catalog::PINNED_RUNNER.project_history,
-    )
+    exchange(runner, command, live, capture())
 }
 
-fn run_source_with(
+fn exchange(
     runner: &dyn ProcessRunner,
     mut command: ProcessCommand,
     live: bool,
-    supported: bool,
+    cut: Cut,
 ) -> Result<ProcessOutput, ProcessStreamFailure> {
-    if !supported || command.args.iter().any(|arg| arg == "--no-push") {
-        return run(runner, command, live);
-    }
-    // Place the flag on the parent test command, before its yaxunit subcommand.
     let index = command
         .args
         .windows(2)
-        .position(|w| {
-            w[0] == "--json-message" && matches!(w[1].as_str(), "status" | "push" | "test")
-        })
+        .position(|w| w[0] == "--json-message" && matches!(w[1].as_str(), "status" | "push"))
         .ok_or_else(|| ProcessStreamFailure::Run("invalid source analysis command".into()))?;
     let operation = command.args[index + 1].clone();
     command.args.insert(index + 2, PROJECT.into());
@@ -54,6 +47,10 @@ fn run_source_with(
         &command,
         super::v13_infobase_exports::RUNNER_OUTPUT_LIMIT,
         &mut HistoryStream {
+            cut,
+            token: command.cancellation.clone(),
+            requested: Default::default(),
+            nonces: Default::default(),
             operation,
             observer: (live && command.cancellation.observes_task_progress())
                 .then_some(&command.cancellation),
@@ -64,6 +61,65 @@ fn run_source_with(
     )
 }
 
+// serde_json::Value normally keeps only the last occurrence. Reject duplicates
+// before interpreting any event, including fields nested in the command result.
+struct Unique(Value);
+
+impl<'de> Deserialize<'de> for Unique {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Json;
+        impl<'de> serde::de::Visitor<'de> for Json {
+            type Value = Unique;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON with unique object keys")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Unique, M::Error> {
+                let mut object = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if object.contains_key(&key) {
+                        return Err(serde::de::Error::custom("duplicate runner JSON field"));
+                    }
+                    object.insert(key, map.next_value::<Unique>()?.0);
+                }
+                Ok(Unique(Value::Object(object)))
+            }
+            fn visit_seq<S: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: S,
+            ) -> Result<Unique, S::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element::<Unique>()? {
+                    items.push(item.0);
+                }
+                Ok(Unique(Value::Array(items)))
+            }
+            fn visit_unit<E>(self) -> Result<Unique, E> {
+                Ok(Unique(Value::Null))
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Unique, E> {
+                Ok(Unique(v.into()))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Unique, E> {
+                Ok(Unique(v.into()))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Unique, E> {
+                Ok(Unique(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Unique, E> {
+                Ok(Unique(v.into()))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Unique, E> {
+                Ok(Unique(v.into()))
+            }
+        }
+        d.deserialize_any(Json)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "phase", rename_all = "lowercase", deny_unknown_fields)]
 enum HistoryFrame {
@@ -72,7 +128,10 @@ enum HistoryFrame {
         nonce: String,
         binding: String,
         source_set: String,
-        position: Value,
+        root: String,
+        scope: String,
+        #[serde(deserialize_with = "read_position")]
+        position: Option<Position>,
     },
     Terminal {
         version: u32,
@@ -81,7 +140,80 @@ enum HistoryFrame {
     },
 }
 
+fn read_position<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Position>, D::Error> {
+    let value = Option::<Position>::deserialize(d)?;
+    if value
+        .as_ref()
+        .is_some_and(|v| v.epoch.trim().is_empty() || v.epoch.len() > 256)
+    {
+        return Err(serde::de::Error::custom("invalid source epoch"));
+    }
+    Ok(value)
+}
+
+pub(super) fn send_project(
+    out: &mut dyn Write,
+    token: &CancellationToken,
+    nonce: &str,
+    binding: &str,
+    base: Option<&Position>,
+    tree: Option<&Tree>,
+) -> io::Result<()> {
+    let check = || {
+        if token.is_cancelled() {
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
+    let Some(tree) = tree else {
+        serde_json::to_writer(
+            &mut *out,
+            &json!({"version":2,"phase":"unavailable","nonce":nonce,"binding":binding}),
+        )?;
+        return check();
+    };
+    let changes = base.and_then(|pos| tree.changes_since(pos));
+    let accepted = base.filter(|_| changes.is_some());
+    // Preserve the wire order, including the final count. No buffered JSON array.
+    out.write_all(br#"{"version":2,"nonce":"#)?;
+    serde_json::to_writer(&mut *out, nonce)?;
+    out.write_all(br#","binding":"#)?;
+    serde_json::to_writer(&mut *out, binding)?;
+    out.write_all(br#","phase":"project","base":"#)?;
+    serde_json::to_writer(&mut *out, &accepted)?;
+    out.write_all(br#","position":"#)?;
+    serde_json::to_writer(&mut *out, &tree.position)?;
+    out.write_all(br#","entries":["#)?;
+    let mut count = 0u64;
+    let mut entry = |path: &str, hash: Option<&str>| -> io::Result<()> {
+        check()?;
+        if count != 0 {
+            out.write_all(b",")?;
+        }
+        serde_json::to_writer(&mut *out, &(path, hash))?;
+        count += 1;
+        Ok(())
+    };
+    if let Some(diff) = changes {
+        for (path, hash) in diff {
+            entry(path, hash)?;
+        }
+    } else {
+        for (path, hash) in tree.entries() {
+            entry(path, Some(hash))?;
+        }
+    }
+    write!(out, "],\"count\":{count}}}")?;
+    check()
+}
+
 struct HistoryStream<'a> {
+    cut: Cut,
+    token: CancellationToken,
+    requested: BTreeMap<String, (String, Option<Position>)>,
+    nonces: BTreeSet<String>,
     operation: String,
     observer: Option<&'a CancellationToken>,
     progress: RunnerProgress,
@@ -95,43 +227,57 @@ impl HistoryStream<'_> {
             return None;
         }
         // Parse the potentially large command envelope only once. A v2 step
-        // also carries a phase, but can never be a v1 history request.
-        let Ok(frame) = serde_json::from_slice::<HistoryFrame>(line) else {
-            return self.event(serde_json::from_slice(line).ok()?);
-        };
-        match frame {
+        // also carries a phase, but can never be a history request.
+        let Unique(value) = serde_json::from_slice(line).ok()?;
+        if value.get("event").is_some()
+            && !matches!(value["phase"].as_str(), Some("request" | "terminal"))
+        {
+            return self.event(value);
+        }
+        match serde_json::from_value::<HistoryFrame>(value).ok()? {
             HistoryFrame::Request {
-                version: 1,
+                version: 2,
                 nonce,
                 binding,
                 source_set,
+                root,
+                scope,
                 position,
             } if !nonce.is_empty()
                 && !binding.is_empty()
                 && !source_set.is_empty()
-                && valid_position(&position) =>
+                && !root.is_empty()
+                && matches!(scope.as_str(), "Push" | "ProjectRootPush" | "Build")
+                && !self.requested.contains_key(&binding)
+                && self.nonces.insert(nonce.clone()) =>
             {
-                // No independent observation boundary is available. Never
-                // acknowledge a cursor or treat silence as a complete interval.
-                let mut interval = json!({
-                    "version":1,"phase":"history","nonce":nonce,"binding":binding,
-                    "epoch":"unknown","from":0,"to":0,"complete":false,"events":[]
-                });
-                let mut reply = serde_json::to_vec(&interval).ok()?;
-                if reply.len() >= STREAM_REPLY_LIMIT {
-                    // Only our own epoch can be shortened. Never truncate or
-                    // substitute either opaque identifier supplied by the peer.
-                    interval["epoch"] = json!("?");
-                    reply = serde_json::to_vec(&interval).ok()?;
+                let tree = self.cut.resolve(&source_set, &root, &scope).ok()?.cloned();
+                if let (Some(tree), Some(base)) = (&tree, &position) {
+                    if tree.position.epoch == base.epoch && tree.position.number < base.number {
+                        return None;
+                    }
                 }
-                reply.push(b'\n');
-                (reply.len() <= STREAM_REPLY_LIMIT).then_some(ProcessLineReply::Reply(reply))
+                self.requested.insert(
+                    binding.clone(),
+                    (source_set, tree.as_ref().map(|t| t.position.clone())),
+                );
+                let token = self.token.clone();
+                Some(ProcessLineReply::stream(move |out| {
+                    send_project(
+                        out,
+                        &token,
+                        &nonce,
+                        &binding,
+                        position.as_ref(),
+                        tree.as_ref(),
+                    )
+                }))
             }
             HistoryFrame::Terminal {
-                version: 1,
+                version: 2,
                 analyses,
                 result,
-            } if analyses.iter().all(valid_analysis)
+            } if self.valid_analyses(&analyses)
                 && result["command"] == self.operation
                 && result["ok"].is_boolean() =>
             {
@@ -140,6 +286,33 @@ impl HistoryStream<'_> {
             }
             _ => None,
         }
+    }
+
+    fn valid_analyses(&self, analyses: &[Value]) -> bool {
+        let mut seen = BTreeSet::new();
+        analyses.len() == self.requested.len()
+            && analyses.iter().all(|a| {
+                if !valid_analysis(a) {
+                    return false;
+                }
+                let Some(binding) = a["binding"].as_str() else {
+                    return false;
+                };
+                let Some((name, sent)) = self.requested.get(binding) else {
+                    return false;
+                };
+                if a["source_set"] != *name || !seen.insert(binding) {
+                    return false;
+                }
+                match a["mode"].as_str() {
+                    Some("project") => {
+                        sent.is_some() && a["checked"] == json!(sent) && a["hashed"] == 0
+                    }
+                    Some("scan" | "metadata") => sent.is_none() && a["checked"].is_null(),
+                    Some("unavailable") => a["checked"].is_null(),
+                    _ => false,
+                }
+            })
     }
 
     fn event(&mut self, frame: Value) -> Option<ProcessLineReply> {
@@ -180,7 +353,9 @@ impl HistoryStream<'_> {
 fn valid_position(value: &Value) -> bool {
     value.is_null()
         || (value.as_object().is_some_and(|fields| fields.len() == 2)
-            && value["epoch"].is_string()
+            && value["epoch"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 256)
             && value["number"].is_u64())
 }
 
@@ -190,7 +365,7 @@ fn valid_analysis(value: &Value) -> bool {
         && value["source_set"].is_string()
         && matches!(
             value["mode"].as_str(),
-            Some("git" | "scan" | "metadata" | "history" | "unavailable")
+            Some("project" | "scan" | "metadata" | "unavailable")
         )
         && value["hashed"].is_u64()
         && value["reused"].is_u64()
@@ -233,28 +408,47 @@ pub(super) fn run(
     let mut progress = RunnerProgress::default();
     let mut terminal = String::new();
     let mut invalid = false;
-    let output = runner.run_streaming_staged(
-        &command,
-        super::v13_infobase_exports::RUNNER_OUTPUT_LIMIT,
-        &mut |_, line| {
-            if !terminal.is_empty() {
-                invalid = true;
-                return StreamControl::Continue;
-            }
-            let Ok(frame) = serde_json::from_slice::<Value>(line) else {
-                invalid = true;
-                return StreamControl::Continue;
-            };
-            if let Some(snapshot) = progress.observe(&frame) {
-                command.cancellation.publish_task_progress(snapshot.clone());
-            } else if frame.get("event").is_none() {
-                if let Ok(line) = std::str::from_utf8(line) {
-                    terminal = line.to_owned();
-                }
-            }
-            StreamControl::Continue
-        },
-    )?;
+    let mut invalid_utf8 = false;
+    let max_line_bytes = command
+        .capture_limits
+        .map_or(super::v13_infobase_exports::RUNNER_OUTPUT_LIMIT, |limits| {
+            limits.0
+        });
+    let output = runner.run_streaming_staged(&command, max_line_bytes, &mut |_, line| {
+        if !terminal.is_empty() {
+            invalid = true;
+            return StreamControl::Continue;
+        }
+        let Ok(line) = std::str::from_utf8(line) else {
+            invalid_utf8 = true;
+            invalid = true;
+            return StreamControl::Continue;
+        };
+        let Ok(frame) = serde_json::from_str::<Value>(line) else {
+            invalid = true;
+            return StreamControl::Continue;
+        };
+
+        if let Some(snapshot) = progress.observe(&frame) {
+            command.cancellation.publish_task_progress(snapshot.clone());
+        } else if frame.get("event").is_none() {
+            terminal.push_str(line);
+        }
+        StreamControl::Continue
+    })?;
+
+    // Source export treats a damaged stream as incomplete. YAxUnit distinguishes
+    // malformed JSON and encoding errors from actual capture failures.
+    if invalid
+        && command
+            .args
+            .windows(3)
+            .any(|args| args == ["--json-message", "test", "yaxunit"])
+    {
+        let mut result = as_output(output, Some(String::new()));
+        result.stdout_had_invalid_utf8 = invalid_utf8;
+        return Ok(result);
+    }
     Ok(as_output(output, (!invalid).then_some(terminal)))
 }
 

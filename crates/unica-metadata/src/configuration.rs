@@ -1,5 +1,7 @@
 //! Existing configuration semantic values and closed capabilities.
+mod panel_layout;
 use crate::support_state::ConfigurationSupportData;
+pub use panel_layout::{CfPanelArea, CfPanelDefinition, CfPanelItem, CfPanelLayoutData};
 use unica_source_contract::format_identity::{configuration_root_additions_after, PlatformLine};
 
 /// Typed answer of `unica.cf.info` (ADR-0023). Every declared property is
@@ -29,6 +31,8 @@ pub struct CfInfoData {
     /// панелями, группа — массив имён. Без документа ключа нет.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panels: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel_layout: Option<CfPanelLayoutData>,
 }
 
 #[derive(serde::Serialize)]
@@ -356,9 +360,18 @@ pub struct CfInterfaceData {
     pub subsystem_order: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum MainSectionCommandInterface {
+    #[default]
+    DontUse,
+    Top,
+    Bottom,
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CfHomePageData {
+    pub main_section_command_interface: MainSectionCommandInterface,
     pub template: String,
     pub left: Vec<CfHomePageItemData>,
     pub right: Vec<CfHomePageItemData>,

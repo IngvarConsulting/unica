@@ -223,7 +223,7 @@ async fn v13_compatibility_task_tools_are_profile_gated_durable_and_replay_free(
     compatibility_wait_frontend_cutoff_is_not_rebased_case();
     compatibility_wait_late_payload_case(true);
     compatibility_wait_late_payload_case(false);
-    compatibility_wait_authenticated_long_and_host_cutoff_case(7_000, None, 6_000..=6_940, true);
+    compatibility_wait_authenticated_long_and_host_cutoff_case(7_000, None, 4_000..=4_940, true);
     compatibility_wait_authenticated_long_and_host_cutoff_case(
         7_000,
         Some(Duration::from_millis(180)),
@@ -2554,7 +2554,9 @@ async fn canonical_manual_cancellation_sole_engine_waiter_preserves_delivery_and
     const CHILD: &str = "UNICA_MANUAL_ENGINE_WAITER_CHILD";
     const ROOT: &str = "UNICA_MANUAL_ENGINE_WAITER_ROOT";
     if std::env::var_os(CHILD).is_none() {
-        let root = tempfile::tempdir().unwrap();
+        let parent =
+            unica_workspace::paths::normalize_path_identity(&std::env::temp_dir()).unwrap();
+        let root = tempfile::tempdir_in(parent).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "interfaces::medium_mcp_door_tests::mcp::canonical_manual_cancellation_sole_engine_waiter_preserves_delivery_and_pinned_artifact", "--nocapture"])
                 .env(CHILD, "1").env(ROOT, root.path()).output().unwrap();
@@ -3058,6 +3060,9 @@ use std::{env, fs, io::Write};
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cwd = env::current_dir().unwrap();
+    if args.iter().any(|arg| arg == "push") {
+        assert!(args.iter().any(|arg| arg == "--source-history-stdio"));
+    }
     let mut log = fs::OpenOptions::new().create(true).append(true).open(cwd.join("probe-calls.log")).unwrap();
     writeln!(log, "{}", args[1..].join(" ")).unwrap();
     if !args.iter().any(|arg| arg == "push") {
@@ -3065,8 +3070,8 @@ fn main() {
     }
     let forced = args.iter().any(|arg| arg == "--force");
     let preview = args.iter().any(|arg| arg == "--dry-run");
-    if !forced && preview && cwd.join("probe-untracked.json").exists() {
-        println!("{}", fs::read_to_string(cwd.join("probe-untracked.json")).unwrap().lines().map(str::trim).collect::<String>());
+    if !forced && cwd.join("probe-untracked.json").exists() {
+        println!(r#"{{"version":2,"phase":"terminal","analyses":[],"result":{}}}"#, fs::read_to_string(cwd.join("probe-untracked.json")).unwrap().lines().map(str::trim).collect::<String>());
         std::process::exit(3);
     }
     let answer = match (forced, preview) {
@@ -3075,7 +3080,7 @@ fn main() {
         (true, true) => "probe-force-preview.json",
         (true, false) => "probe-force.json",
     };
-    println!("{}", fs::read_to_string(cwd.join(answer)).unwrap().lines().map(str::trim).collect::<String>());
+    println!(r#"{{"version":2,"phase":"terminal","analyses":[],"result":{}}}"#, fs::read_to_string(cwd.join(answer)).unwrap().lines().map(str::trim).collect::<String>());
     if !forced && !preview {
         std::process::exit(3);
     }
@@ -3095,7 +3100,7 @@ async fn a_push_task_asks_about_the_diverged_base_when_its_result_is_read() {
 
     let root = tempfile::tempdir().unwrap();
     let workspace = diverged_base_workspace(root.path());
-    let calls = || runner_writes(&workspace);
+    let calls = || runner_calls(&workspace);
 
     let daemon = LiveDaemon::start(canonical_v13_service());
     let (mut client, _) = spawn_unica_server(UnicaServer::with_canonical_daemon(
@@ -3180,6 +3185,17 @@ async fn a_push_task_asks_about_the_diverged_base_when_its_result_is_read() {
         .unwrap_or_else(|| panic!("the chosen push is a new Task: {answered}"))
         .to_owned();
     assert_ne!(forced_task, task_id);
+    let transition = &answered["result"]["structuredContent"];
+    assert_eq!(
+        transition["data"]["continuation"],
+        json!({"fromTaskId": task_id, "toTaskId": forced_task}),
+        "{answered}"
+    );
+    let next = transition["next"].as_array().expect("one continuation");
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0]["tool"], "unica.task.result");
+    assert_eq!(next[0]["args"]["taskId"], forced_task);
+    assert!(next[0]["args"]["waitMs"].is_u64());
     let mut forced = Value::Null;
     for attempt in 0..10 {
         client
@@ -3200,7 +3216,7 @@ async fn a_push_task_asks_about_the_diverged_base_when_its_result_is_read() {
     let calls_after = calls();
     assert_eq!(calls_after.len(), 2, "{calls_after:?}");
     assert!(
-        calls_after[1].ends_with("push main --force"),
+        calls_after[1].ends_with("push --source-history-stdio main --force"),
         "the chosen answer runs as a new call: {calls_after:?}"
     );
 
@@ -3232,6 +3248,14 @@ async fn a_push_task_asks_about_the_diverged_base_when_its_result_is_read() {
         "{declined}"
     );
     assert_eq!(calls().len(), 2, "declining runs nothing");
+    for response in [&submitted, &forced, &got, &declined] {
+        assert!(
+            response["result"]["structuredContent"]["data"]
+                .get("continuation")
+                .is_none(),
+            "{response}"
+        );
+    }
 
     // A restarted door asks again: the Task keeps its question.
     client.shutdown().await;
@@ -3324,16 +3348,6 @@ fn runner_calls(workspace: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
-/// The writing calls of the probe runner: an executed write over a file
-/// infobase first checks the runner's preview for the infobase of another
-/// copy, and these previews are left out.
-fn runner_writes(workspace: &std::path::Path) -> Vec<String> {
-    runner_calls(workspace)
-        .into_iter()
-        .filter(|call| !call.ends_with("--dry-run"))
-        .collect()
-}
-
 /// Polls `tasks/get` of `task_id` until the Task is no longer working.
 async fn settled_task(client: &mut McpClient, task_id: &str, from: u64) -> Value {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -3401,7 +3415,7 @@ async fn a_native_push_task_asks_about_the_diverged_base_as_input_required() {
         question["params"]["_meta"]["unica/question"]["code"], "source.base_divergence",
         "{asking}"
     );
-    assert_eq!(runner_writes(&workspace).len(), 1);
+    assert_eq!(runner_calls(&workspace).len(), 1);
 
     // A restarted door asks the same question again.
     client.shutdown().await;
@@ -3428,9 +3442,12 @@ async fn a_native_push_task_asks_about_the_diverged_base_as_input_required() {
         done["result"]["result"]["structuredContent"]["ok"], true,
         "{done}"
     );
-    let calls = runner_writes(&workspace);
+    let calls = runner_calls(&workspace);
     assert_eq!(calls.len(), 2, "{calls:?}");
-    assert!(calls[1].ends_with("push main --force"), "{calls:?}");
+    assert!(
+        calls[1].ends_with("push --source-history-stdio main --force"),
+        "{calls:?}"
+    );
 
     // The Task asks nothing now: other input is refused.
     let mut again = answer;
@@ -3441,7 +3458,7 @@ async fn a_native_push_task_asks_about_the_diverged_base_as_input_required() {
         refused["error"]["data"]["code"], "task_input_not_supported",
         "{refused}"
     );
-    assert_eq!(runner_writes(&workspace).len(), 2);
+    assert_eq!(runner_calls(&workspace).len(), 2);
 
     client.shutdown().await;
     daemon.finish();
@@ -3457,6 +3474,9 @@ use std::{env, fs, io::Write};
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cwd = env::current_dir().unwrap();
+    if args.iter().any(|arg| arg == "push") {
+        assert!(args.iter().any(|arg| arg == "--source-history-stdio"));
+    }
     let mut log = fs::OpenOptions::new().create(true).append(true).open(cwd.join("probe-calls.log")).unwrap();
     writeln!(log, "{}", args[1..].join(" ")).unwrap();
     let mode = fs::read_to_string(cwd.join("probe-mode")).unwrap_or_default();
@@ -3476,7 +3496,7 @@ fn main() {
         "file" => "probe-file-sessions.json",
         _ => "probe-sessions.json",
     };
-    println!("{}", fs::read_to_string(cwd.join(answer)).unwrap().lines().map(str::trim).collect::<String>());
+    println!(r#"{{"version":2,"phase":"terminal","analyses":[],"result":{}}}"#, fs::read_to_string(cwd.join(answer)).unwrap().lines().map(str::trim).collect::<String>());
     if answer != "probe-preview.json" && !answer.starts_with("probe-loaded") {
         std::process::exit(3);
     }
@@ -3673,12 +3693,12 @@ async fn push_and_answer(client: &mut McpClient, choice: &str) -> (Value, Value)
     (asked, done)
 }
 
-/// Without exchange history the preview itself refuses the push. Only the
-/// overwrite chosen by the person may reach execution.
+/// The runner may refuse a normal push before applying anything. A second
+/// push must only happen after the person chooses overwrite.
 /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
 /// rule: INV.MCP.HUMAN-CHOICE
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_push_refused_by_untracked_preview_only_writes_after_the_persons_choice() {
+async fn an_untracked_push_only_forces_after_the_persons_choice() {
     use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
 
     let root = tempfile::tempdir().unwrap();
@@ -3697,9 +3717,16 @@ async fn a_push_refused_by_untracked_preview_only_writes_after_the_persons_choic
         "source.base_divergence"
     );
     assert_eq!(done["result"]["structuredContent"]["ok"], true, "{done}");
-    let writes = runner_writes(&workspace);
-    assert_eq!(writes.len(), 1, "{writes:?}");
-    assert!(writes[0].ends_with("push main --force"), "{writes:?}");
+    let writes = runner_calls(&workspace);
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(
+        writes[0].ends_with("push --source-history-stdio main"),
+        "{writes:?}"
+    );
+    assert!(
+        writes[1].ends_with("push --source-history-stdio main --force"),
+        "{writes:?}"
+    );
     client.shutdown().await;
     daemon.finish();
 }
@@ -3747,11 +3774,11 @@ async fn a_push_held_by_sessions_ends_them_by_the_persons_choice() {
                "started": "2026-11-12T09:05:41", "user": null}),
         "{done}"
     );
-    let calls = runner_writes(&workspace);
+    let calls = runner_calls(&workspace);
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(!calls[0].contains("--sessions"), "{calls:?}");
     assert!(
-        calls[1].ends_with("push main --sessions force"),
+        calls[1].ends_with("push --source-history-stdio main --sessions force"),
         "{calls:?}"
     );
 
@@ -3816,8 +3843,18 @@ async fn a_push_held_by_file_sessions_is_repeated_after_the_person_closed_them()
         .unwrap()
         .to_owned();
     let done = read_task_result(&mut client, &follower, 100).await;
-    assert_eq!(done["result"]["structuredContent"]["ok"], true, "{done}");
-    let calls = runner_writes(&workspace);
+    let result = &done["result"]["structuredContent"];
+    assert_eq!(result["ok"], true, "{done}");
+    assert_eq!(result["data"]["generationProtection"], true, "{done}");
+    assert!(result["data"].get("generationChecked").is_none(), "{done}");
+    assert_eq!(result["changed"][0]["sourceSet"], "main", "{done}");
+    assert_eq!(
+        result["summary"],
+        "push imported source set `main`; generation protection was enabled; the runner did not report which sets, if any, had their generation checked before loading; the infobase state is attested by the provider",
+        "{done}"
+    );
+
+    let calls = runner_calls(&workspace);
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(
         calls.iter().all(|call| !call.contains("--sessions")),
@@ -3868,11 +3905,11 @@ async fn a_failed_retry_after_ending_sessions_restarts_the_server_by_the_persons
         .to_owned();
     let done = read_task_result(&mut client, &follower, 200).await;
     assert_eq!(done["result"]["structuredContent"]["ok"], true, "{done}");
-    let calls = runner_writes(&workspace);
+    let calls = runner_calls(&workspace);
     assert_eq!(calls.len(), 4, "{calls:?}");
     assert!(calls[2].ends_with("standalone restart"), "{calls:?}");
     assert!(
-        calls[3].ends_with("push main --sessions force"),
+        calls[3].ends_with("push --source-history-stdio main --sessions force"),
         "{calls:?}"
     );
 
@@ -4024,15 +4061,10 @@ async fn an_existing_infobase_is_recreated_by_the_persons_choice() {
     daemon.finish();
 }
 
-/// A write into the file infobase of another working copy runs only by the
-/// person's choice: the runner's preview warns about that infobase, and the
-/// Task asks when its result is read. Answers add up: after «Перезаписать
-/// базу» the same push asks about the other copy, and «Продолжить с этой
-/// базой» runs it.
 /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
 /// rule: INV.MCP.HUMAN-CHOICE
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_push_into_another_copys_base_runs_by_the_persons_choice() {
+async fn overwrite_is_applied_once_without_a_second_ownership_question() {
     use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
 
     let root = tempfile::tempdir().unwrap();
@@ -4040,153 +4072,21 @@ async fn a_push_into_another_copys_base_runs_by_the_persons_choice() {
     let daemon = LiveDaemon::start(canonical_v13_service());
     let mut client = forms_client(&daemon, &workspace).await;
 
-    let (diverged, asked) = push_and_answer(&mut client, "overwrite").await;
+    let (diverged, answered) = push_and_answer(&mut client, "overwrite").await;
     assert_eq!(
         diverged["params"]["_meta"]["unica/question"]["code"], "source.base_divergence",
         "{diverged}"
     );
-    assert_eq!(asked["method"], "elicitation/create", "{asked}");
-    assert_eq!(
-        asked["params"]["_meta"]["unica/question"]["code"], "infobase.another_copy",
-        "{asked}"
-    );
-    assert_eq!(
-        asked["params"]["message"],
-        "Базу «origin» изменяла другая рабочая копия проекта.\n\nПродолжить с этой базой: правки другой копии могут быть перезаписаны.
-Создать свою базу: эта копия получит новую базу из своих исходников; база другой копии не изменится."
-    );
-    assert_eq!(runner_writes(&workspace).len(), 1, "nothing written yet");
-
-    client
-        .send(json!({
-            "jsonrpc": "2.0", "id": asked["id"],
-            "result": {"action": "accept", "content": {"choice": "continue"}}
-        }))
-        .await;
-    let answered = client.receive().await;
     let done = match answered["result"]["structuredContent"]["data"]["task"]["taskId"].as_str() {
         Some(follower) => read_task_result(&mut client, follower, 300).await,
         None => answered,
     };
     assert_eq!(done["result"]["structuredContent"]["ok"], true, "{done}");
-    let writes = runner_writes(&workspace);
+    let writes = runner_calls(&workspace);
     assert_eq!(writes.len(), 2, "{writes:?}");
-    assert!(writes[1].ends_with("push main --force"), "{writes:?}");
-
-    client.shutdown().await;
-    daemon.finish();
-}
-
-/// The pinned runner of a workspace whose file infobase another working copy
-/// holds, and which declares and creates an infobase of its own. Every call is
-/// logged.
-const ANOTHER_COPY_RUNNER: &str = r##"
-use std::{env, fs, io::Write};
-fn main() {
-    let args: Vec<String> = env::args().collect();
-    let cwd = env::current_dir().unwrap();
-    let mut log = fs::OpenOptions::new().create(true).append(true).open(cwd.join("probe-calls.log")).unwrap();
-    writeln!(log, "{}", args[1..].join(" ")).unwrap();
-    let has = |key: &str| args.iter().any(|arg| arg == key);
-    let answer = if has("init") {
-        "probe-init.json"
-    } else if has("create") && has("--dry-run") && cwd.join("created.marker").exists() {
-        print!("{}", fs::read_to_string(cwd.join("probe-create-receipt.json")).unwrap());
-        std::process::exit(2);
-    } else if has("create") && has("--dry-run") {
-        "probe-create-preview.json"
-    } else if has("create") {
-        fs::write(cwd.join("created.marker"), "").unwrap();
-        "probe-create-apply.json"
-    } else if has("push") && has("--dry-run") {
-        "probe-push-preview.json"
-    } else {
-        std::process::exit(9);
-    };
-    print!("{}", fs::read_to_string(cwd.join(answer)).unwrap());
-}
-"##;
-
-fn another_copy_workspace(root: &std::path::Path) -> std::path::PathBuf {
-    crate::infrastructure::daemon::server::actor_capacity_tests::install_runner_probe(
-        root,
-        ANOTHER_COPY_RUNNER,
-    );
-    let workspace = root.join("workspace");
-    std::fs::create_dir_all(&workspace).unwrap();
-    std::fs::write(
-        workspace.join("v8project.yaml"),
-        "format: DESIGNER\ninfobase:\n  connection: 'File=../other/ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: main\n",
-    )
-    .unwrap();
-    let fixtures =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v8_runner_015");
-    for (from, to) in [
-        (
-            "push-other-copy-force-preview.json",
-            "probe-push-preview.json",
-        ),
-        ("infobase-create-preview.json", "probe-create-preview.json"),
-        ("infobase-create-apply.json", "probe-create-apply.json"),
-        (
-            "infobase-create-receipt-preview.json",
-            "probe-create-receipt.json",
-        ),
-    ] {
-        std::fs::copy(fixtures.join(from), workspace.join(to)).unwrap();
-    }
-    std::fs::write(
-        workspace.join("probe-init.json"),
-        json!({"ok": true, "command": "init", "data": {"kind": "local",
-            "origin": {"change": "redirected", "connection": "File=.local/db"}}})
-        .to_string(),
-    )
-    .unwrap();
-    std::fs::canonicalize(workspace).unwrap()
-}
-
-/// «Создать свою базу» answers the question about the infobase of another
-/// copy: the runner declares this copy's own infobase and it is created; the
-/// push itself is not repeated, and the infobase of the other copy is not
-/// written.
-/// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_person_gives_this_copy_an_infobase_of_its_own() {
-    use crate::infrastructure::daemon::server::actor_capacity_tests::canonical_v13_service;
-
-    let root = tempfile::tempdir().unwrap();
-    let workspace = another_copy_workspace(root.path());
-    let daemon = LiveDaemon::start(canonical_v13_service());
-    let mut client = forms_client(&daemon, &workspace).await;
-
-    let (asked, done) = push_and_answer(&mut client, "own_base").await;
-    assert_eq!(
-        asked["params"]["_meta"]["unica/question"]["code"], "infobase.another_copy",
-        "{asked}"
-    );
-    let message = asked["params"]["message"].as_str().unwrap();
     assert!(
-        message.contains("Создать свою базу: эта копия получит новую базу из своих исходников; база другой копии не изменится"),
-        "{message}"
-    );
-    let structured = &done["result"]["structuredContent"];
-    assert_eq!(structured["ok"], true, "{done}");
-    assert_eq!(structured["data"]["ownInfobaseDeclared"], true, "{done}");
-    let calls = runner_calls(&workspace);
-    assert!(calls[0].ends_with("push main --dry-run"), "{calls:?}");
-    assert!(
-        calls[1].ends_with("--infobase File=.local/db") && calls[1].contains("init --output"),
-        "{calls:?}"
-    );
-    assert!(
-        calls[2..]
-            .iter()
-            .all(|call| call.contains("infobase create")),
-        "{calls:?}"
-    );
-    assert!(
-        !calls.iter().any(|call| call.ends_with("push main")),
-        "{calls:?}"
+        writes[1].ends_with("push --source-history-stdio main --force"),
+        "{writes:?}"
     );
 
     client.shutdown().await;

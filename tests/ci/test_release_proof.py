@@ -9,6 +9,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .package_tree_fixture import assert_executable_bit_changes_hash
+else:
+    from package_tree_fixture import assert_executable_bit_changes_hash
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASELINE_PATH = REPO_ROOT / "tests" / "fixtures" / "migration" / "v0.12.3-baseline.json"
@@ -332,22 +337,18 @@ class ReleaseProofTests(unittest.TestCase):
         # Пакет несёт исполняемый bootstrap; потеря бита исполнения при
         # переупаковке или в транспорте — настоящая поломка, и идентичность
         # пакета обязана её видеть.
-        root = Path(self.tempdir.name)
-        plain = root / "plain-tree"
-        executable = root / "executable-tree"
-        for tree in (plain, executable):
-            tree.mkdir()
-            (tree / "bin").write_bytes(b"#!/bin/sh\n")
-        (executable / "bin").chmod(0o755)
-        (plain / "bin").chmod(0o644)
-
-        self.assertNotEqual(self.module.tree_sha256(plain), self.module.tree_sha256(executable))
+        assert_executable_bit_changes_hash(self, self.module.tree_sha256)
 
     def test_tree_hash_rejects_symlinks_instead_of_dereferencing_them(self) -> None:
         root = Path(self.tempdir.name) / "linked-tree"
         root.mkdir()
         (root / "real").write_bytes(b"payload")
-        (root / "alias").symlink_to("real")
+        try:
+            (root / "alias").symlink_to("real")
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            self.skipTest("host capability symlink: missing Windows privilege (WinError 1314)")
 
         with self.assertRaisesRegex(self.module.ProofError, "symlink"):
             self.module.tree_sha256(root)

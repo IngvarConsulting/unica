@@ -285,6 +285,7 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
     fn configuration_home_page(&self, text: &str) -> Result<CfHomePageData, String> {
         let layout = crate::configuration::parse_cf_home_page_xml_strict(text)?;
         Ok(CfHomePageData {
+            main_section_command_interface: layout.main_section_command_interface,
             template: layout.template,
             left: crate::configuration::cf_home_page_item_data(&layout.left),
             right: crate::configuration::cf_home_page_item_data(&layout.right),
@@ -299,8 +300,17 @@ impl MetadataReadCodec for DesignerMetadataReadCodec {
         crate::client_interface::CLIENT_INTERFACE_RELATIVE
     }
 
-    fn client_panels(&self, text: &str) -> Result<Value, String> {
-        crate::client_interface::parse_panels(text).map(|stored| stored.to_json())
+    fn client_panels(
+        &self,
+        text: &str,
+    ) -> Result<
+        (
+            Option<Value>,
+            unica_metadata::configuration::CfPanelLayoutData,
+        ),
+        String,
+    > {
+        crate::client_interface::read_panels(text)
     }
 
     fn subsystem_info(

@@ -17,6 +17,7 @@ from tests.ci.acceptance_controls import load_corpus, tool_result
 REPO = Path(__file__).resolve().parents[2]
 SYMBOL_WORKSPACE = "tests/fixtures/acceptance/workspace-symbol"
 DIAGNOSTICS_WORKSPACE = "tests/fixtures/acceptance/workspace-diagnostics"
+UNREADABLE_BSL_WORKSPACE = "tests/fixtures/acceptance/workspace-unreadable-bsl"
 FORM_FINDINGS = "form-findings"
 FAULT_CASES = {FORM_FINDINGS, "empty", "invalid-event", "unknown-severity", "exit-failure", "missing-engine", "checksum-mismatch"}
 DIAGNOSTIC_CASES = {"plain", "authors-toml", "authors-json", "diff-base", "precedence"}
@@ -291,6 +292,13 @@ def select_profile(corpus, profile):
                     for step in scenario["wire"]
                 ):
                     raise ValueError(f"{scenario['id']}: invalid diagnostic case or wire")
+            elif driver == "bsl-analyzer-unreadable-source" and workspace == UNREADABLE_BSL_WORKSPACE:
+                calls = [(step["tool"], step["args"]) for step in scenario["wire"]]
+                if "evaluation" in scenario or calls != [
+                    ("unica.check", {"at": "main:CommonModule.Исправный"}),
+                    ("unica.check", {"at": "main:CommonModule.Другой"}),
+                ]:
+                    raise ValueError(f"{scenario['id']}: invalid unreadable BSL checks")
             else:
                 raise ValueError(f"{scenario['id']}: invalid delivery driver or fixture")
         elif current == "fault-injection":

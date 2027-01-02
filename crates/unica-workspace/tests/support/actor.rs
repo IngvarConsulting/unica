@@ -234,7 +234,7 @@ pub fn write_missing_on_open_binding(root: &Path) {
 }
 
 pub fn actor_fixture(name: &str, relative_roots: &[&str]) -> ActorFixture {
-    let root = temp_root(name);
+    let root = crate::paths::normalize_path_identity(&temp_root(name)).unwrap();
     let roots = relative_roots
         .iter()
         .map(|relative| root.join(relative))

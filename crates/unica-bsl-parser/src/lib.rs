@@ -470,11 +470,17 @@ fn normalize_guard(node: &SyntaxNode) -> String {
         }
         let raw = token.text();
         let normalized = match raw.to_lowercase().as_str() {
-            "клиент" | "client" => "Client",
-            "сервер" | "server" => "Server",
+            "клиент" | "client" | "наклиенте" | "atclient" => "Client",
+            "сервер" | "server" | "насервере" | "atserver" => "Server",
             "вебклиент" | "webclient" => "WebClient",
             "тонкийклиент" | "thinclient" => "ThinClient",
             "толстыйклиент" | "thickclient" => "ThickClient",
+            "толстыйклиентобычноеприложение" | "thickclientordinaryapplication" => {
+                "ThickClientOrdinaryApplication"
+            }
+            "толстыйклиентуправляемоеприложение" | "thickclientmanagedapplication" => {
+                "ThickClientManagedApplication"
+            }
             "внешнеесоединение" | "externalconnection" => "ExternalConnection",
             "мобильныйклиент" | "mobileclient" => "MobileClient",
             "мобильноеприложениеклиент" | "mobileappclient" => {
@@ -482,6 +488,9 @@ fn normalize_guard(node: &SyntaxNode) -> String {
             }
             "мобильноеприложениесервер" | "mobileappserver" => {
                 "MobileAppServer"
+            }
+            "мобильныйавтономныйсервер" | "mobilestandaloneserver" => {
+                "MobileStandaloneServer"
             }
             "и" | "and" => "And",
             "или" | "or" => "Or",

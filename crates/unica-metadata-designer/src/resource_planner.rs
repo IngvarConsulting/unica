@@ -361,7 +361,20 @@ fn parse_home_page_operation(
             })
             .collect()
     };
+    let main_section_command_interface = values
+        .get("mainSectionCommandInterface")
+        .map(|value| {
+            serde_json::from_value(value.clone()).map_err(|_| {
+                bad(
+                    op_index,
+                    "values.mainSectionCommandInterface",
+                    "expected DontUse, Top or Bottom",
+                )
+            })
+        })
+        .transpose()?;
     let page = HomePage {
+        main_section_command_interface,
         template: template.to_string(),
         left: column("left")?,
         right: column("right")?,
@@ -1272,7 +1285,13 @@ fn stage_client_interface(
                 .map(parse_home_page)
                 .transpose()
                 .map_err(invalid)?;
-            if stored.as_ref() == Some(page) {
+            let mut page = page.clone();
+            if page.main_section_command_interface.is_none() {
+                page.main_section_command_interface = stored
+                    .as_ref()
+                    .and_then(|old| old.main_section_command_interface);
+            }
+            if stored.as_ref() == Some(&page) {
                 return Ok(());
             }
             // A reference the stored page already holds goes back as read:
@@ -1322,7 +1341,7 @@ fn stage_client_interface(
                     }
                 }
             }
-            render_home_page(page, authority.expected_format())
+            render_home_page(&page, authority.expected_format())
         }
     };
     match preimage {

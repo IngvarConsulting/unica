@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
 import re
@@ -82,7 +83,7 @@ class PlatformInstallError(SourceError):
 
 
 class CommandCleanupError(SourceError):
-    """A timed-out command may still own its evidence directory."""
+    """A command may still own its evidence directory after cleanup."""
 
 
 class CheckpointExecutionError(SourceError):
@@ -502,9 +503,21 @@ def compare_dcs_retention(source_snapshot: dict, export_snapshot: dict) -> dict:
     return {"preserved": all(case["preserved"] for case in cases), "files": cases}
 
 
+def _path_mode_for_descriptor(path: Path, path_mode: int, descriptor_mode: int) -> int:
+    # On Windows lstat infers execute bits from the name, which fstat cannot see.
+    if (
+        os.name == "nt"
+        and path.name.lower().endswith((".exe", ".com", ".bat", ".cmd"))
+        and (path_mode & 0o111) == 0o111
+        and not (descriptor_mode & 0o111)
+    ):
+        return path_mode & ~0o111
+    return path_mode
+
+
 def _read_regular_payload(path: Path, metadata, label: str) -> bytes:
     """Read one immutable regular file without following a replaced symlink."""
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     descriptor = None
@@ -514,7 +527,7 @@ def _read_regular_payload(path: Path, metadata, label: str) -> bytes:
         expected_identity = (
             metadata.st_dev,
             metadata.st_ino,
-            metadata.st_mode,
+            _path_mode_for_descriptor(path, metadata.st_mode, opened.st_mode),
             metadata.st_nlink,
             metadata.st_size,
             metadata.st_mtime_ns,
@@ -534,7 +547,7 @@ def _read_regular_payload(path: Path, metadata, label: str) -> bytes:
                 f"file has a hardlink alias (link count {opened.st_nlink}) in "
                 f"{label}: {path}"
             )
-        if opened_identity != expected_identity:
+        if opened_identity != expected_identity or not os.path.samestat(opened, path.lstat()):
             raise SourceError(f"file changed before capture in {label}: {path}")
         chunks = []
         size = 0
@@ -553,7 +566,11 @@ def _read_regular_payload(path: Path, metadata, label: str) -> bytes:
             after.st_size,
             after.st_mtime_ns,
         )
-        if after_identity != opened_identity or size != opened.st_size:
+        if (
+            after_identity != opened_identity
+            or size != opened.st_size
+            or not os.path.samestat(opened, path.lstat())
+        ):
             raise SourceError(f"file changed while being captured in {label}: {path}")
         return b"".join(chunks)
     except OSError as error:
@@ -611,7 +628,7 @@ def _regular_payloads(
                 if entry.is_dir(follow_symlinks=False):
                     visit(path)
                 elif entry.is_file(follow_symlinks=False):
-                    metadata = entry.stat(follow_symlinks=False)
+                    metadata = path.lstat()
                     identity = (metadata.st_dev, metadata.st_ino)
                     relative = path.relative_to(root).as_posix()
                     previous = identities.get(identity)
@@ -1265,7 +1282,7 @@ def _platform_install_root(ibcmd: Path) -> Path:
 
 
 def _platform_file_entry(root: Path, path: Path, metadata) -> dict:
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     descriptor = None
@@ -1279,7 +1296,7 @@ def _platform_file_entry(root: Path, path: Path, metadata) -> dict:
         expected_identity = (
             metadata.st_dev,
             metadata.st_ino,
-            metadata.st_mode,
+            _path_mode_for_descriptor(path, metadata.st_mode, opened.st_mode),
             metadata.st_nlink,
             metadata.st_size,
             metadata.st_mtime_ns,
@@ -1292,7 +1309,7 @@ def _platform_file_entry(root: Path, path: Path, metadata) -> dict:
             opened.st_size,
             opened.st_mtime_ns,
         )
-        if opened_identity != expected_identity:
+        if opened_identity != expected_identity or not os.path.samestat(opened, path.lstat()):
             raise SourceError(f"platform install entry changed before hashing: {path}")
         digest = hashlib.sha256()
         size = 0
@@ -1311,7 +1328,11 @@ def _platform_file_entry(root: Path, path: Path, metadata) -> dict:
             after.st_size,
             after.st_mtime_ns,
         )
-        if after_identity != opened_identity or size != opened.st_size:
+        if (
+            after_identity != opened_identity
+            or size != opened.st_size
+            or not os.path.samestat(opened, path.lstat())
+        ):
             raise SourceError(f"platform install entry changed while hashing: {path}")
     except OSError as error:
         raise SourceError(f"cannot hash platform install entry {path}: {error}") from error
@@ -1381,7 +1402,7 @@ def capture_platform_install_inventory(ibcmd: Path) -> dict:
                         f"symlink is forbidden in platform install inventory: {path}"
                     )
                 if entry.is_dir(follow_symlinks=False):
-                    metadata = entry.stat(follow_symlinks=False)
+                    metadata = path.lstat()
                     if not stat.S_ISDIR(metadata.st_mode):
                         raise SourceError(
                             f"platform install directory changed type: {path}"
@@ -1393,7 +1414,7 @@ def capture_platform_install_inventory(ibcmd: Path) -> dict:
                         )
                     visit(path, path.relative_to(root).as_posix())
                 elif entry.is_file(follow_symlinks=False):
-                    metadata = entry.stat(follow_symlinks=False)
+                    metadata = path.lstat()
                     if not stat.S_ISREG(metadata.st_mode):
                         raise SourceError(
                             f"non-regular platform install entry is forbidden: {path}"
@@ -1516,7 +1537,7 @@ def _snapshot_xml_hashes(root: Path) -> dict[str, str]:
                 visit(path)
             elif entry.is_file(follow_symlinks=False) and _is_xml_payload_path(path):
                 try:
-                    metadata = entry.stat(follow_symlinks=False)
+                    metadata = path.lstat()
                     payload = _read_regular_payload(path, metadata, "workspace XML snapshot")
                 except OSError as error:
                     raise CorpusError(
@@ -3255,6 +3276,81 @@ def _redact_text(value: str, redactions) -> str:
     return value
 
 
+def _load_windows_process_support():
+    script = Path(__file__).resolve().parents[1] / "ci" / "probe-unica-wire.py"
+    spec = importlib.util.spec_from_file_location("unica_wire_probe", script)
+    if spec is None or spec.loader is None:
+        raise SourceError(f"cannot load Windows process support: {script}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_WINDOWS_PROCESSES = _load_windows_process_support() if os.name == "nt" else None
+
+
+def _command_timeout(timeout_seconds: float, cleanup_errors: list[str]) -> SourceError:
+    cleanup = (
+        "cleanup incomplete: " + "; ".join(cleanup_errors)
+        if cleanup_errors
+        else "process tree stop requested; process exit/output EOF confirmed"
+    )
+    error_type = CommandCleanupError if cleanup_errors else SourceError
+    return error_type(f"command timed out after {timeout_seconds:g}s; {cleanup}")
+
+
+def _communicate_in_windows_job(process, timeout_seconds: float) -> tuple[bytes, bytes]:
+    deadline = time.monotonic() + 1
+    try:
+        owner = _WINDOWS_PROCESSES.ProcessOwnership.capture(process, deadline)
+    except (OSError, RuntimeError) as error:
+        # Attach rolls back its own failures. If it failed before taking
+        # ownership, the suspended process still belongs to this Popen.
+        errors = [str(error)]
+        if process.returncode is None:
+            try:
+                process.kill()
+                process.wait(timeout=max(0, deadline - time.monotonic()))
+            except (OSError, subprocess.TimeoutExpired) as fallback:
+                errors.append(str(fallback))
+        for stream in (process.stdout, process.stderr):
+            try:
+                stream.close()
+            except OSError as close_error:
+                errors.append(str(close_error))
+        raise CommandCleanupError("cannot attach Windows process job: " + "; ".join(errors)) from error
+
+    cleanup = None
+    try:
+        return process.communicate(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired as error:
+        cleanup = owner.quiesce(set(), timeout_seconds=1)
+        errors = list(cleanup.incomplete)
+        if cleanup.survivors:
+            errors.append("process tree still running")
+        # A Windows reader thread may still hold the pipe lock. Never close
+        # its stream from here if the bounded second communicate times out.
+        try:
+            stdout, stderr = process.communicate(timeout=1)
+            # If a reader thread failed, communicate can return None for its
+            # pipe. An empty stream with confirmed EOF returns b"" instead.
+            if stdout is None:
+                errors.append("stdout EOF was not confirmed")
+            if stderr is None:
+                errors.append("stderr EOF was not confirmed")
+        except subprocess.TimeoutExpired:
+            errors.append("process exit/output EOF was not confirmed")
+        except OSError as collect_error:
+            errors.append(f"collect output: {collect_error}")
+        raise _command_timeout(timeout_seconds, errors) from error
+    finally:
+        # quiesce closes the job and includes any close failure in its result.
+        if cleanup is None:
+            close_error = owner.windows_job.close()
+            if close_error:
+                raise CommandCleanupError(f"cannot close Windows process job: {close_error}")
+
+
 class CommandRunner:
     """Run one local argv array with bounded diagnostics and tree-safe timeout."""
 
@@ -3289,6 +3385,12 @@ class CommandRunner:
         if os.environ.get("HOME"):
             environment["HOME"] = os.environ["HOME"]
         started = time.monotonic()
+        options = {"start_new_session": True}
+        if _WINDOWS_PROCESSES is not None:
+            options = {
+                "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | _WINDOWS_PROCESSES._WINDOWS_CREATE_SUSPENDED
+            }
         try:
             process = subprocess.Popen(
                 argv,
@@ -3297,12 +3399,15 @@ class CommandRunner:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                start_new_session=True,
+                **options,
             )
         except (OSError, ValueError) as error:
             raise SourceError(f"cannot start command {argv[0]!r}: {error}") from error
         try:
-            stdout, stderr = process.communicate(timeout=self.timeout_seconds)
+            if _WINDOWS_PROCESSES is not None:
+                stdout, stderr = _communicate_in_windows_job(process, self.timeout_seconds)
+            else:
+                stdout, stderr = process.communicate(timeout=self.timeout_seconds)
         except subprocess.TimeoutExpired as error:
             cleanup_errors = []
             drained = False
@@ -3334,15 +3439,7 @@ class CommandRunner:
                         stream.close()
                     except OSError as cleanup_error:
                         cleanup_errors.append(f"close output: {cleanup_error}")
-            cleanup = (
-                "cleanup incomplete: " + "; ".join(cleanup_errors)
-                if cleanup_errors
-                else "process tree stop requested; process exit/output EOF confirmed"
-            )
-            error_type = CommandCleanupError if cleanup_errors else SourceError
-            raise error_type(
-                f"command timed out after {self.timeout_seconds:g}s; {cleanup}"
-            ) from error
+            raise _command_timeout(self.timeout_seconds, cleanup_errors) from error
         duration_ms = int(round((time.monotonic() - started) * 1000))
         stdout_text = stdout.decode("utf-8", errors="replace")
         stderr_text = stderr.decode("utf-8", errors="replace")
@@ -4277,7 +4374,8 @@ def snapshot_regular_tree(root: Path) -> dict:
                     visit(path)
                 elif entry.is_file(follow_symlinks=False):
                     relative = path.relative_to(root).as_posix()
-                    metadata = entry.stat(follow_symlinks=False)
+                    # DirEntry.stat() can report zero device, inode and link count on Windows.
+                    metadata = path.lstat()
                     if metadata.st_nlink != 1:
                         raise CorpusError(
                             "corpus regular file has a hardlink/external alias "

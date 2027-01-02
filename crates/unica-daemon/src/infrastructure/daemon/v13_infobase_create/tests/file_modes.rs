@@ -1,5 +1,4 @@
 use super::*;
-use crate::infrastructure::daemon::runner::VERSION;
 use unica_workspace::test_support::native::create_directory_alias;
 
 #[derive(Clone, Copy)]
@@ -118,6 +117,57 @@ fn an_existing_target_that_races_apply_or_an_invalid_step_never_confirms_creatio
     }
 }
 
+/// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+#[test]
+fn changed_seed_inputs_stop_before_the_file_writer() {
+    for input in [None, Some("seed.cf"), Some("seed.dt")] {
+        for local_only in [false, true] {
+            let root = workspace();
+            let root = root.path();
+            fs::write(root.join(CONFIG_NAME), PROJECT_A).unwrap();
+            let (args, path, replacement) = if let Some(name) = input {
+                fs::write(root.join(name), "before").unwrap();
+                (json!({"input": name}), name, "edited seed")
+            } else {
+                (json!({"empty": true}), CONFIG_NAME, PROJECT_B)
+            };
+            let (path, replacement) = if local_only {
+                // Каталог базы и размер локального файла остаются прежними.
+                fs::write(
+                    root.join(LOCAL_CONFIG_NAME),
+                    "infobases:\n  origin:\n    connection: 'File=build/ib' # A\n",
+                )
+                .unwrap();
+                (
+                    LOCAL_CONFIG_NAME,
+                    "infobases:\n  origin:\n    connection: 'File=build/ib' # B\n",
+                )
+            } else {
+                (path, replacement)
+            };
+            let runner = ChangeDuringPreview {
+                runner: FileRunner::new(root, Apply::Create),
+                path: root.join(path),
+                replacement: Some(replacement),
+            };
+            let result = execute_with_resolved_runner(
+                &seeded(root, args, false),
+                &runner,
+                CancellationToken::new(),
+                &tool(root),
+                None,
+            );
+            assert_eq!(
+                result.diagnostics[0]["code"], "concurrent_change",
+                "{input:?} {path}: {result:?}"
+            );
+            assert_eq!(runner.runner.calls.lock().unwrap().len(), 1);
+            assert_eq!(runner.runner.writers(), 0);
+            assert!(!runner.runner.target.exists());
+        }
+    }
+}
+
 fn seeded(root: &Path, args: Value, dry: bool) -> PreparedInfobaseCreate {
     let request = InvocationRequest::new(
         ToolIdentity::Run,
@@ -135,7 +185,7 @@ fn execute(root: &Path, args: Value, dry: bool, runner: &FileRunner) -> DomainRe
         runner,
         CancellationToken::new(),
         &tool(root),
-        VERSION,
+        None,
     )
 }
 
@@ -323,7 +373,7 @@ fn only_a_dispatched_dt_restore_reports_the_typed_license_refusal() {
             &SequenceRunner::new(replies),
             CancellationToken::new(),
             &tool(root),
-            VERSION,
+            None,
         );
         assert!(!result.ok, "{result:?}");
         result.data.unwrap_or(Value::Null)
@@ -437,7 +487,7 @@ fn file_origin_observation_uses_one_complete_declared_file_value() {
                 &runner,
                 CancellationToken::new(),
                 &tool(root.path()),
-                VERSION,
+                None,
             );
             assert!(!busy.ok);
             let refused = busy.data.unwrap();

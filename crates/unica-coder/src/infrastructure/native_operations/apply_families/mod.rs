@@ -2558,6 +2558,18 @@ fn plan_apply(
                         "object.remove",
                         &format!("ops[{}].args.at", operations[0].index()),
                     )?;
+                    let refuse = |message: &str| {
+                        ApplyPlanError::new(ApplyPlanErrorKind::InvalidState, message)
+                            .at_path(format!("ops[{}].args.at", operations[0].index()))
+                    };
+                    let descriptor = std::path::Path::new(layout.directory)
+                        .join(name)
+                        .with_extension("xml");
+                    if !snapshot.entries().contains_key(&descriptor) {
+                        return Err(refuse(
+                            "The object is missing from the Git index. Check the target and use git add to stage the object and its registration before retrying removal.",
+                        ));
+                    }
                     let local_index = GitReferences::default();
                     let index = cache.map_or(&local_index, |cache| &cache.git_references);
                     let candidates = index
@@ -2584,6 +2596,11 @@ fn plan_apply(
                         &mut member_choices,
                     )?;
                     let conflicts = proposal.into_conflicts();
+                    if conflicts.contains(std::path::Path::new("Configuration.xml")) {
+                        return Err(refuse(
+                            "The working configuration differs from the Git index. Review and stage the intended changes with git add before retrying removal.",
+                        ));
+                    }
                     staged
                         .bind_reference_projection(std::sync::Arc::new(GitRemovalFence::new(
                             binding, snapshot, conflicts,

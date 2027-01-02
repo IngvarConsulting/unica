@@ -1,0 +1,91 @@
+{
+  "id": "S-1447-form-command-display",
+  "issue": 1447,
+  "area": "Формы",
+  "workspace": "tests/fixtures/acceptance/workspace-form-command-properties",
+  "task": "Какое сочетание клавиш назначено команде AFalse в форме списка справочника «Команды» и как показывается эта команда?",
+  "journey": {
+    "client": "agent",
+    "request": "Какое сочетание клавиш назначено команде AFalse в форме списка справочника «Команды» и как показывается эта команда?",
+    "outcome": "Команда вызывается по Ctrl+F5 и отображается текстом с картинкой.",
+    "last": 2
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Команды.Form.ФормаСписка.Command"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "main:Catalog.Команды.Form.ФормаСписка.Command.AFalse"
+        },
+        {
+          "pointer": "/data/items/0/props/shortcut",
+          "eq": "Ctrl+F5"
+        },
+        {
+          "pointer": "/data/items/0/props/representation",
+          "eq": "TextPicture"
+        }
+      ],
+      "captures": {
+        "command": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.command"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/at",
+          "eq": "main:Catalog.Команды.Form.ФормаСписка.Command.AFalse"
+        },
+        {
+          "pointer": "/data/props/shortcut",
+          "eq": "Ctrl+F5"
+        },
+        {
+          "pointer": "/data/props/representation",
+          "eq": "TextPicture"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Catalog.Команды.Form.ФормаСписка.Command.BTrue"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/props/shortcut",
+          "eq": "F7"
+        },
+        {
+          "pointer": "/data/props/representation",
+          "eq": null
+        },
+        {
+          "pointer": "/data/limits",
+          "eq": [
+            "Representation is unreadable: malformed or duplicate command property"
+          ]
+        }
+      ]
+    }
+  ]
+}

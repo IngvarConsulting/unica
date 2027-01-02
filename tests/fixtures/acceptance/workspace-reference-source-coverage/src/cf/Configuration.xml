@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+	<Configuration uuid="155f7b72-ee03-52c8-bc97-6426b89ea580">
+		<Properties>
+			<Name>Теплица</Name>
+			<ScriptVariant>Russian</ScriptVariant>
+		</Properties>
+		<ChildObjects>
+			<Catalog>Грядки</Catalog>
+			<Catalog>Растения</Catalog>
+			<Catalog>Семена</Catalog>
+		</ChildObjects>
+	</Configuration>
+</MetaDataObject>

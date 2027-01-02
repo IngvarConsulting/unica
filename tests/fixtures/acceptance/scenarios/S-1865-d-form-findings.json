@@ -47,7 +47,8 @@
                 "startLine": 18,
                 "startColumn": 40,
                 "endLine": 18,
-                "endColumn": 51
+                "endColumn": 51,
+                "lineBase": 0
               }
             },
             "code": "UnresolvedName",
@@ -74,7 +75,8 @@
                 "startLine": 18,
                 "startColumn": 53,
                 "endLine": 18,
-                "endColumn": 64
+                "endColumn": 64,
+                "lineBase": 0
               }
             },
             "code": "UnresolvedName",

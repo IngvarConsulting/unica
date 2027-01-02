@@ -26,6 +26,7 @@
 //! создание основную конфигурацию (`initializesSources`) и из какого набора.
 //! Записи поколения после создания нет: первый `push` поколение не сверяет.
 
+use super::infobase::INFOBASE_NAME;
 use super::protocol::InvocationRequest;
 use super::runner::{origin_kind, OriginKind};
 use super::v13_infobase_exports::{
@@ -34,7 +35,6 @@ use super::v13_infobase_exports::{
     runner_envelope_refusal, runner_rejection, runner_start_rejection, RunnerAbsence, CONFIG_NAME,
     LOCAL_CONFIG_NAME, RUNNER_OUTPUT_LIMIT,
 };
-use super::v13_source_import::INFOBASE_NAME;
 use crate::infrastructure::workspace::discover_workspace;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -190,7 +190,7 @@ fn capture_inputs(prepared: &PreparedInfobaseCreate) -> Result<StableInputs, Dom
 
 fn execute_with_runner(
     prepared: &PreparedInfobaseCreate,
-    runner: &dyn ProcessRunner,
+    runner: &super::runner::PinnedRunner,
     cancellation: CancellationToken,
 ) -> DomainResult {
     let runner_tool = match resolve_bundled_runner(&prepared.context.cwd) {
@@ -198,8 +198,7 @@ fn execute_with_runner(
         Err(message) => return reject_absent_runner(message),
     };
     let tool = runner_tool.tool;
-    let runner_version = runner_tool.version;
-    execute_with_resolved_runner(prepared, runner, cancellation, &tool, &runner_version)
+    execute_with_resolved_runner(prepared, runner, cancellation, &tool, Some(runner))
 }
 
 /// Статус шага раннера — закрытый словарь; всё вне его читается как негодный
@@ -253,7 +252,7 @@ fn execute_with_resolved_runner(
     runner: &dyn ProcessRunner,
     cancellation: CancellationToken,
     tool: &BundledTool,
-    _runner_version: &str,
+    dispatch: Option<&super::runner::PinnedRunner>,
 ) -> DomainResult {
     if cancellation.is_cancelled() {
         return reject(
@@ -264,160 +263,6 @@ fn execute_with_resolved_runner(
     if let Some(seed) = &prepared.file {
         return seed.execute(prepared, runner, tool, &cancellation);
     }
-    // «Создать свою базу» (вопрос `infobase.another_copy`): сначала раннер
-    // объявляет этой копии свою базу в местном слое, затем она создаётся как
-    // обычно — уже по новому соединению.
-    let own_base =
-        !prepared.dry_run && super::v13_infobase_another_copy::declares_own_base(&prepared.call);
-    if own_base {
-        if let Err(result) = declare_own_base(prepared, tool, runner, &cancellation) {
-            return result;
-        }
-    }
-    let result = create_with_resolved_runner(prepared, runner, cancellation, tool);
-    if own_base {
-        return own_base_result(result);
-    }
-    result
-}
-
-/// Ответ «Создать свою базу»: создана — согласованный текст; не создана —
-/// отказ создания с предупреждением, что база уже объявлена.
-fn own_base_result(mut result: DomainResult) -> DomainResult {
-    if result.ok {
-        result.summary = "infobase.create declared an infobase of this working copy in v8project.local.yaml and created it; the infobase of the other working copy is kept as infobases.upstream and is not changed; repeat the original call on the new infobase".to_string();
-        if let Some(Value::Object(data)) = result.data.as_mut() {
-            data.insert("ownInfobaseDeclared".to_string(), Value::Bool(true));
-        }
-    } else {
-        result.warnings.push(json!({
-            "code": OWN_INFOBASE_DECLARED_CODE,
-            "message": "the infobase of this working copy is declared in v8project.local.yaml, but it was not created; the infobase of the other working copy is kept as infobases.upstream; create the new one with infobase.create",
-        }));
-    }
-    result
-}
-
-/// Предупреждение: своя база объявлена, но не создана.
-const OWN_INFOBASE_DECLARED_CODE: &str = "own_infobase_declared";
-
-/// Объявляет этой копии свою файловую базу раннером:
-/// `init --infobase "File=<localPath>/db"`. Прежняя секция `origin` уходит в
-/// `upstream`; занятое имя `upstream` — отказ до записи.
-fn declare_own_base(
-    prepared: &PreparedInfobaseCreate,
-    tool: &BundledTool,
-    runner: &dyn ProcessRunner,
-    cancellation: &CancellationToken,
-) -> Result<(), DomainResult> {
-    let root = &prepared.context.workspace_root;
-    match std::fs::symlink_metadata(root.join(LOCAL_CONFIG_NAME)) {
-        Ok(metadata) if !metadata.file_type().is_file() => {
-            return Err(local_layer_unwritable("it is a link"))
-        }
-        Ok(metadata) if metadata.permissions().readonly() => {
-            return Err(local_layer_unwritable("the file is read-only"))
-        }
-        _ => {}
-    }
-    let layer = |name: &str| {
-        super::v13_workspace_bootstrap::read_yaml_config(root, name)
-            .map_err(|error| reject(RefusalCode::InvalidState, redactor(&error)))
-    };
-    let base = layer(CONFIG_NAME)?;
-    let local = layer(LOCAL_CONFIG_NAME)?;
-    if local
-        .as_ref()
-        .and_then(|local| local.get("infobases"))
-        .and_then(|infobases| infobases.get("upstream"))
-        .is_some()
-    {
-        return Err(upstream_taken());
-    }
-    // Каталог своей базы — `localPath` раннера (местный слой важнее
-    // проектного), по умолчанию `.local`; путь считается от каталога
-    // `v8project.yaml`.
-    let local_path = [local.as_ref(), base.as_ref()]
-        .into_iter()
-        .flatten()
-        .find_map(|layer| layer.get("localPath").and_then(serde_yaml::Value::as_str))
-        .unwrap_or(".local")
-        .trim_end_matches(['/', '\\'])
-        .to_string();
-    if cancellation.is_cancelled() {
-        return Err(reject(
-            RefusalCode::Cancelled,
-            "infobase.create cancelled before declaring the infobase of this working copy",
-        ));
-    }
-    let output = runner
-        .run_staged(&ProcessCommand {
-            program: tool.program.clone(),
-            args: vec![
-                "--json-message".to_string(),
-                "init".to_string(),
-                // The global `--config` is refused by `init`: the project file
-                // it writes beside is named by `--output`.
-                "--output".to_string(),
-                root.join(CONFIG_NAME).display().to_string(),
-                "--infobase".to_string(),
-                format!("File={local_path}/db"),
-            ],
-            // Only from the project root: started elsewhere, a refusal of the
-            // runner leaves a partial write (v8-runner-rust#718).
-            cwd: root.clone(),
-            env: Vec::new(),
-            env_remove: Vec::new(),
-            capture_limits: Some((RUNNER_OUTPUT_LIMIT, RUNNER_OUTPUT_LIMIT)),
-            timeout: None,
-            cancellation: cancellation.protect_process_on_spawn(),
-        })
-        .map_err(|error| {
-            runner_start_rejection(Some(OPERATION.to_string()), &error, &tool.program)
-        })?;
-    let envelope: Value = serde_json::from_str(&output.stdout).unwrap_or(Value::Null);
-    if output.status_success && envelope["ok"] == true {
-        return Ok(());
-    }
-    let code = envelope["error"]["code"]
-        .as_str()
-        .unwrap_or("provider_failed");
-    let message = envelope["error"]["message"].as_str().unwrap_or_default();
-    if code == "invalid_argument" && message.contains("upstream") {
-        return Err(upstream_taken());
-    }
-    Err(runner_rejection(
-        Some(OPERATION.to_string()),
-        code,
-        envelope["error"]["layer"].as_str(),
-        if message.is_empty() {
-            "v8-runner could not declare the infobase of this working copy".to_string()
-        } else {
-            redactor(message)
-        },
-    ))
-}
-
-fn upstream_taken() -> DomainResult {
-    reject(
-        RefusalCode::InvalidState,
-        "this working copy already keeps another infobase as infobases.upstream in v8project.local.yaml; remove or rename that section, then answer again",
-    )
-}
-
-fn local_layer_unwritable(reason: &str) -> DomainResult {
-    reject(
-        RefusalCode::InvalidState,
-        format!("v8project.local.yaml cannot be written: {reason}; declare infobases.origin with this working copy's own connection there, then create it with infobase.create"),
-    )
-}
-
-fn create_with_resolved_runner(
-    prepared: &PreparedInfobaseCreate,
-    runner: &dyn ProcessRunner,
-    cancellation: CancellationToken,
-    tool: &BundledTool,
-) -> DomainResult {
     let before = match capture_inputs(prepared) {
         Ok(inputs) => inputs,
         Err(result) => return result,
@@ -427,7 +272,14 @@ fn create_with_resolved_runner(
         Err(result) => return result,
     };
     // Пересоздание — только по выбору человека и только при исполнении.
-    let recreate = !prepared.dry_run && recreates(&prepared.call);
+    let root = &prepared.context.workspace_root;
+    let target = (!prepared.dry_run && contents.kind == OriginKind::File)
+        .then(|| file::origin_directory(root).ok())
+        .flatten();
+    let approved = target
+        .as_ref()
+        .filter(|path| recreates(&prepared.call, path));
+    let recreate = approved.is_some();
     let preview = match invoke_runner(
         prepared,
         &contents,
@@ -439,21 +291,41 @@ fn create_with_resolved_runner(
         Ok(envelope) => envelope,
         Err(result) => return result,
     };
-    if let Err(mut result) = validate_preview(&preview) {
-        if !prepared.dry_run && refuses_an_existing_file_infobase(&preview, &contents) {
-            result.human_choice = Some(Box::new(recreate_choice(&prepared.call)));
-        }
-        return result;
-    }
+    // Вопрос о пересоздании относится к подключению, которое проверил раннер.
+    // Сначала исключаем ошибку ответа, затем сверяем входы до вопроса.
+    let existing = match validate_preview(&preview) {
+        Ok(()) => None,
+        Err(result) if refuses_an_existing_file_infobase(&preview, &contents) => Some(result),
+        Err(result) => return result,
+    };
     let after = match capture_inputs(prepared) {
         Ok(inputs) => inputs,
         Err(result) => return result,
     };
-    if before != after {
+    if before != after
+        || target
+            .as_ref()
+            .is_some_and(|path| file::origin_directory(root).as_ref().ok() != Some(path))
+    {
         return reject(
             RefusalCode::ConcurrentChange,
             "infobase.create inputs changed during preview; run dryRun: true again",
         );
+    }
+
+    if let Some(mut result) = existing {
+        if let Some(path) = &target {
+            result.human_choice = Some(Box::new(recreate_choice(&prepared.call, path)));
+        }
+        return result;
+    }
+
+    // A reply about an existing base cannot create a different, absent one.
+    if !recreate
+        && (HumanChoice::has_target_confirmation(&prepared.call)
+            || HumanChoice::is_confirmed(&recreate_question(), RUN_TOOL, &prepared.call))
+    {
+        return changed_origin();
     }
 
     if prepared.dry_run {
@@ -501,6 +373,9 @@ fn create_with_resolved_runner(
             "infobase.create cancelled before provider launch",
         );
     }
+    if let (Some(approved), Some(dispatch)) = (approved, dispatch) {
+        bind_recreation(dispatch, root.clone(), approved.clone());
+    }
     let applied = match invoke_runner(
         prepared,
         &contents,
@@ -510,6 +385,9 @@ fn create_with_resolved_runner(
         Pass::Apply { recreate },
     ) {
         Ok(envelope) => envelope,
+        Err(_) if dispatch.is_some_and(super::runner::PinnedRunner::dispatch_refused) => {
+            return changed_origin()
+        }
         Err(result) => return result,
     };
     // Между превью и применением базу завёл кто-то другой: наш план
@@ -633,20 +511,34 @@ fn create_with_resolved_runner(
     result
 }
 
+fn bind_recreation(runner: &super::runner::PinnedRunner, root: PathBuf, approved: PathBuf) {
+    runner.check_before_dispatch(move || {
+        file::origin_directory(&root).is_ok_and(|now| now == approved)
+    });
+}
+
+fn changed_origin() -> DomainResult {
+    reject(
+        RefusalCode::ConcurrentChange,
+        "the selected infobase changed during the operation",
+    )
+}
+
 /// Код вопроса о существующей базе.
 const EXISTS_CODE: &str = "infobase.exists";
 const RUN_TOOL: &str = "unica.run";
 
 /// Вопрос о существующей файловой базе: «Пересоздать базу» — тот же вызов с
 /// отметкой согласия. Клиент без вопросов получает прежний отказ.
-fn recreate_choice(call: &Map<String, Value>) -> HumanChoice {
-    let mut choice = HumanChoice::confirmation(
+fn recreate_choice(call: &Map<String, Value>, target: &Path) -> HumanChoice {
+    let mut choice = HumanChoice::confirmation_for_target(
         EXISTS_CODE,
         recreate_question(),
         "Пересоздать базу",
         "данные и конфигурация базы пропадут",
         RUN_TOOL,
         call,
+        Some(target.as_os_str().as_encoded_bytes()),
     )
     .with_data(json!({"infobase": INFOBASE_NAME}));
     choice.options[0].id = "recreate".to_string();
@@ -659,8 +551,13 @@ fn recreate_question() -> String {
 }
 
 /// Вызов несёт согласие человека пересоздать базу.
-fn recreates(call: &Map<String, Value>) -> bool {
-    HumanChoice::is_confirmed(&recreate_question(), RUN_TOOL, call)
+fn recreates(call: &Map<String, Value>, target: &Path) -> bool {
+    HumanChoice::is_confirmed_for_target(
+        &recreate_question(),
+        RUN_TOOL,
+        call,
+        Some(target.as_os_str().as_encoded_bytes()),
+    )
 }
 
 /// Проход раннера: превью или применение, с пересозданием или без.
@@ -961,6 +858,99 @@ mod tests {
         }
     }
 
+    const PROJECT_A: &str = "format: DESIGNER\ninfobase:\n  connection: 'File=build/ib'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n";
+    const PROJECT_B: &str = "format: DESIGNER\ninfobase:\n  connection: 'File=build/db'\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\n";
+
+    struct ChangeDuringPreview<R> {
+        runner: R,
+        path: PathBuf,
+        replacement: Option<&'static str>,
+    }
+
+    impl<R: ProcessRunner> ProcessRunner for ChangeDuringPreview<R> {
+        fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
+            assert!(command.args.iter().any(|arg| arg == "--dry-run"));
+            let reply = self.runner.run(command)?;
+            match self.replacement {
+                Some(text) => fs::write(&self.path, text).unwrap(),
+                None => fs::remove_file(&self.path).unwrap(),
+            }
+            Ok(reply)
+        }
+    }
+
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+    #[test]
+    fn changed_create_inputs_stop_before_writing_or_asking_to_recreate() {
+        let local_a = "infobases:\n  origin:\n    connection: 'File=build/ib'\n";
+        let local_b = "infobases:\n  origin:\n    connection: 'File=build/db'\n";
+        for existing in [false, true] {
+            for (name, local, replacement) in [
+                (CONFIG_NAME, None, Some(PROJECT_B)),
+                (LOCAL_CONFIG_NAME, Some(local_a), Some(local_b)),
+                (LOCAL_CONFIG_NAME, None, Some(local_b)),
+                (LOCAL_CONFIG_NAME, Some(local_a), None),
+            ] {
+                let root = workspace();
+                let root = root.path();
+                fs::write(root.join(CONFIG_NAME), PROJECT_A).unwrap();
+                if let Some(text) = local {
+                    fs::write(root.join(LOCAL_CONFIG_NAME), text).unwrap();
+                }
+                let reply = if existing {
+                    process(captured("infobase-create-receipt-preview.json"), false)
+                } else {
+                    process(envelope(root, "planned", "skipped", false), true)
+                };
+                let runner = ChangeDuringPreview {
+                    runner: SequenceRunner::new(vec![reply]),
+                    path: root.join(name),
+                    replacement,
+                };
+                let mut request = prepared(root, false);
+                request.call = call(false);
+                let result = execute_with_resolved_runner(
+                    &request,
+                    &runner,
+                    CancellationToken::new(),
+                    &tool(root),
+                    None,
+                );
+                assert_eq!(result.diagnostics[0]["code"], "concurrent_change",
+                    "{name} existing={existing} local={local:?} replacement={replacement:?}: {result:?}");
+                assert!(result.human_choice.is_none());
+                assert!(result.changed.is_empty());
+                assert_eq!(runner.runner.call_count(), 1);
+            }
+        }
+    }
+
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
+    #[test]
+    fn invalid_create_preview_is_not_hidden_by_a_changed_project() {
+        let root = workspace();
+        let root = root.path();
+        fs::write(root.join(CONFIG_NAME), PROJECT_A).unwrap();
+        let runner = ChangeDuringPreview {
+            runner: SequenceRunner::new(vec![process(envelope(root, "ok", "skipped", true), true)]),
+            path: root.join(CONFIG_NAME),
+            replacement: Some(PROJECT_B),
+        };
+        let result = execute_with_resolved_runner(
+            &prepared(root, false),
+            &runner,
+            CancellationToken::new(),
+            &tool(root),
+            None,
+        );
+        assert_eq!(
+            result.diagnostics[0]["code"], "invalid_result",
+            "{result:?}"
+        );
+        assert!(result.human_choice.is_none());
+        assert_eq!(runner.runner.call_count(), 1);
+    }
+
     fn process(envelope: Value, success: bool) -> ProcessOutput {
         ProcessOutput {
             status_success: success,
@@ -1065,7 +1055,7 @@ mod tests {
             runner,
             CancellationToken::new(),
             &tool(root),
-            "0.9.0",
+            None,
         )
     }
 
@@ -1183,6 +1173,7 @@ mod tests {
     }
 
     /// rule: INV.RUNTIME.RUNNER-MUTATION-CANCELLATION
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
     fn cancellation_after_create_keeps_the_confirmation_probe_and_receipt() {
         struct CancelAfterMutationRunner {
@@ -1215,7 +1206,7 @@ mod tests {
             &runner,
             cancellation.clone(),
             &tool(root.path()),
-            "0.9.0",
+            None,
         );
         assert!(cancellation.is_cancelled());
         assert!(result.ok, "{result:?}");
@@ -1432,11 +1423,12 @@ mod tests {
             choice.options[0].description,
             "данные и конфигурация базы пропадут"
         );
-        assert!(!recreates(&executed.call));
+        let target = file::origin_directory(root.path()).unwrap();
+        assert!(!recreates(&executed.call, &target));
 
         let mut answered = prepared(root.path(), false);
         answered.call = choice.options[0].arguments.clone();
-        assert!(recreates(&answered.call));
+        assert!(recreates(&answered.call, &target));
         let runner = SequenceRunner::new(vec![
             process(recreating(root.path(), "planned", false), true),
             process(recreating(root.path(), "ok", true), true),
@@ -1456,128 +1448,89 @@ mod tests {
         assert!(result.summary.contains("recreated"), "{result:?}");
     }
 
-    /// The call of «Создать свою базу» as the question about the infobase of
-    /// another copy offers it.
-    fn own_base_call() -> Map<String, Value> {
-        let warned = json!({"ok": true, "warnings": [
-            "push writes the infobase '/x/ib' of another working copy: it is held by /y (pid 1)"
-        ]});
-        let push = json!({"op": "push", "args": {}, "dryRun": false});
-        let refused = super::super::v13_infobase_another_copy::refusal_for(
-            "push",
-            &warned,
-            push.as_object().unwrap(),
-        )
-        .unwrap();
-        refused.human_choice.unwrap().options[1].arguments.clone()
-    }
-
-    /// «Создать свою базу»: раннер объявляет этой копии свою базу
-    /// `File=.local/db` в местном слое, затем она создаётся, и ответ говорит,
-    /// что база другой копии осталась секцией `upstream`.
-    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    /// rule: INV.WIRE.INFOBASE-CREATE-RECREATES-BY-CHOICE
     #[test]
-    fn the_own_infobase_is_declared_by_the_runner_and_created() {
-        let root = workspace_with_main("File=../other/ib");
-        let mut answered = prepared(root.path(), false);
-        answered.call = own_base_call();
-        let declared = json!({"ok": true, "command": "init", "data": {"kind": "local",
-            "origin": {"change": "redirected", "connection": "File=.local/db"}}});
-        let runner = SequenceRunner::new(vec![
-            process(declared, true),
-            process(captured("infobase-create-preview.json"), true),
-            process(captured("infobase-create-apply.json"), true),
-            process(captured("infobase-create-receipt-preview.json"), false),
-        ]);
-        let result = run(root.path(), &answered, &runner);
-        assert!(result.ok, "{result:?}");
-        assert!(runner
-            .joined_args(0)
-            .ends_with("v8project.yaml --infobase File=.local/db"));
-        assert!(!runner.joined_args(0).contains("--config"));
-        assert!(runner.joined_args(0).contains("init --output "));
-        // `init` runs from the project root: started elsewhere, a refusal of the
-        // runner leaves a partial write (v8-runner-rust#718).
-        assert_eq!(runner.calls.lock().unwrap()[0].cwd, root.path());
-        assert!(runner.joined_args(1).ends_with("infobase create --dry-run"));
-        assert_eq!(
-            result.summary,
-            "infobase.create declared an infobase of this working copy in v8project.local.yaml and created it; the infobase of the other working copy is kept as infobases.upstream and is not changed; repeat the original call on the new infobase"
-        );
-        assert_eq!(result.data.as_ref().unwrap()["ownInfobaseDeclared"], true);
-
-        // A localPath of the project names the directory of the own infobase.
-        let root = workspace_with_main("File=../other/ib");
-        fs::write(
-            root.path().join(CONFIG_NAME),
-            format!(
-                "localPath: state/
-{}",
-                fs::read_to_string(root.path().join(CONFIG_NAME)).unwrap()
-            ),
-        )
-        .unwrap();
-        let runner = SequenceRunner::new(vec![process(
-            json!({"ok": false, "command": "init", "error": {"code": "invalid_argument",
-                "message": "infobases.upstream already exists"}}),
-            false,
-        )]);
-        let refused = run(root.path(), &answered_in(root.path()), &runner);
-        assert!(runner
-            .joined_args(0)
-            .ends_with("v8project.yaml --infobase File=state/db"));
-        assert_eq!(
-            refused.diagnostics[0]["message"],
-            "this working copy already keeps another infobase as infobases.upstream in v8project.local.yaml; remove or rename that section, then answer again"
-        );
-    }
-
-    fn answered_in(root: &Path) -> PreparedInfobaseCreate {
-        let mut answered = prepared(root, false);
-        answered.call = own_base_call();
-        answered
-    }
-
-    /// An `upstream` already declared, or a local layer that cannot be
-    /// written, refuses before the runner is called; nothing changes.
-    /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
-    #[test]
-    fn the_own_infobase_is_not_declared_over_an_upstream_or_an_unwritable_layer() {
-        let root = workspace_with_main("File=../other/ib");
-        let local = root.path().join(LOCAL_CONFIG_NAME);
-        let text = format!(
-            "{}  upstream:
-    connection: 'File=../old/ib'
-",
-            fs::read_to_string(&local).unwrap()
-        );
-        fs::write(&local, &text).unwrap();
-        let runner = SequenceRunner::new(Vec::new());
-        let refused = run(root.path(), &answered_in(root.path()), &runner);
-        assert_eq!(
-            refused.diagnostics[0]["code"], "invalid_state",
-            "{refused:?}"
-        );
-        assert!(refused.diagnostics[0]["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("this working copy already keeps another infobase as infobases.upstream"));
-        assert_eq!(runner.call_count(), 0);
-
-        let root = workspace_with_main("File=../other/ib");
-        let local = root.path().join(LOCAL_CONFIG_NAME);
-        let mut permissions = fs::metadata(&local).unwrap().permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(&local, permissions.clone()).unwrap();
-        let refused = run(root.path(), &answered_in(root.path()), &runner);
-        assert_eq!(
-            refused.diagnostics[0]["message"],
-            "v8project.local.yaml cannot be written: the file is read-only; declare infobases.origin with this working copy's own connection there, then create it with infobase.create"
-        );
-        assert_eq!(runner.call_count(), 0);
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        fs::set_permissions(&local, permissions).unwrap();
+    fn confirmation_target_recreation_follows_the_actual_origin() {
+        for layer in [CONFIG_NAME, LOCAL_CONFIG_NAME] {
+            let root = workspace_with_main("File=private_a");
+            let base = fs::read_to_string(root.path().join(CONFIG_NAME)).unwrap();
+            fs::write(root.path().join(LOCAL_CONFIG_NAME), "{}").unwrap();
+            let set = |name: &str| {
+                let prefix = if layer == CONFIG_NAME { &base[..] } else { "" };
+                fs::write(root.path().join(layer), format!("{prefix}infobases:\n  origin:\n    connection: 'File={name};Pwd=topsecret'\n")).unwrap();
+            };
+            for name in ["private_a", "private_b"] {
+                fs::create_dir(root.path().join(name)).unwrap();
+                fs::write(root.path().join(name).join("1Cv8.1CD"), name).unwrap();
+            }
+            set("private_a");
+            let existing = || process(captured("infobase-create-receipt-preview.json"), false);
+            let mut execute = prepared(root.path(), false);
+            execute.call = call(false);
+            let first = run(
+                root.path(),
+                &execute,
+                &SequenceRunner::new(vec![existing()]),
+            );
+            let choice = first.human_choice.unwrap();
+            let public = serde_json::to_string(&choice).unwrap();
+            assert!(!public.contains("private_a") && !public.contains("topsecret"));
+            execute.call = choice.options[0].arguments.clone();
+            let pinned = super::super::runner::PinnedRunner::default();
+            bind_recreation(
+                &pinned,
+                root.path().to_owned(),
+                file::origin_directory(root.path()).unwrap(),
+            );
+            let cancellation = CancellationToken::new();
+            let lock = super::super::runner::lock_working_copy(root.path(), &cancellation).unwrap();
+            set("private_b");
+            drop(lock);
+            assert!(run_create(
+                &execute,
+                &tool(root.path()),
+                &pinned,
+                &cancellation,
+                &["--recreate".into()],
+                false
+            )
+            .is_err());
+            assert!(pinned.dispatch_refused());
+            let runner = SequenceRunner::new(vec![existing()]);
+            let refused = run(root.path(), &execute, &runner);
+            assert_eq!(runner.call_count(), 1);
+            assert!(!runner.joined_args(0).contains("--recreate"));
+            assert_ne!(
+                refused.human_choice.unwrap().options[0].arguments,
+                execute.call
+            );
+            set("absent");
+            let runner = SequenceRunner::new(vec![process(
+                envelope(root.path(), "planned", "skipped", false),
+                true,
+            )]);
+            let refused = run(root.path(), &execute, &runner);
+            assert_eq!(refused.diagnostics[0]["code"], "concurrent_change");
+            assert_eq!(runner.call_count(), 1);
+            assert!(!root.path().join("absent").exists());
+            set("./private_a");
+            let runner = SequenceRunner::new(vec![
+                process(recreating(root.path(), "planned", false), true),
+                process(recreating(root.path(), "ok", true), true),
+                existing(),
+            ]);
+            assert!(run(root.path(), &execute, &runner).ok);
+            assert_eq!(runner.call_count(), 3);
+            assert!(runner
+                .joined_args(1)
+                .ends_with("infobase create --recreate"));
+            for name in ["private_a", "private_b"] {
+                assert_eq!(
+                    fs::read_to_string(root.path().join(name).join("1Cv8.1CD")).unwrap(),
+                    name
+                );
+            }
+        }
     }
 
     /// Отказ самого шага пересоздания — не «база есть»: вопрос не повторяется.
@@ -1591,7 +1544,10 @@ mod tests {
                                   "message": "a leftover of an interrupted recreation"});
         let runner = SequenceRunner::new(vec![process(refused, false)]);
         let mut answered = prepared(root.path(), false);
-        answered.call = recreate_choice(&call(false)).options[0].arguments.clone();
+        answered.call =
+            recreate_choice(&call(false), &file::origin_directory(root.path()).unwrap()).options[0]
+                .arguments
+                .clone();
         let result = run(root.path(), &answered, &runner);
         assert!(!result.ok);
         assert!(result.human_choice.is_none(), "{result:?}");

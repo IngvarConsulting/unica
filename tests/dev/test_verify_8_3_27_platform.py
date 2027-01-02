@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import sys
 import stat
 import subprocess
@@ -13,10 +14,17 @@ import textwrap
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
+
+if __package__:
+    from .platform_fixtures import fifo_or_skip, symlink_or_skip
+else:
+    from platform_fixtures import fifo_or_skip, symlink_or_skip
 
 # Размер тестов модуля (scripts/ci/python_sizes.py).
 PR_SKIP = "дольше бюджета модуля уровня PR"
+MEDIUM = ("CommandRunnerTests.test_timeout_stops_the_process_group",)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -664,6 +672,37 @@ class PlatformAliasedModuleTests(unittest.TestCase):
 
 
 class SemanticDirectoryTests(unittest.TestCase):
+    def test_corpus_snapshot_distinguishes_two_regular_files(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "one.xml").write_bytes(b"<a/>")
+            (root / "two.xml").write_bytes(b"<b/>")
+            expected = {"one.xml": sha256(b"<a/>"), "two.xml": sha256(b"<b/>")}
+            self.assertEqual(verifier.snapshot_regular_tree(root)["files"], expected)
+            self.assertEqual(verifier._snapshot_xml_hashes(root), expected)
+
+    def test_corpus_snapshot_rejects_replacement_before_open(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "corpus"
+            root.mkdir()
+            target = write(root / "file.xml", "<a/>")
+            replacement = write(root.parent / "other.xml", "<b/>")
+            before = target.stat()
+            os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+            real_open = os.open
+
+            def replace_before_open(path, *args, **kwargs):
+                if Path(path) == target:
+                    replacement.replace(target)
+                return real_open(path, *args, **kwargs)
+
+            with mock.patch.object(os, "open", replace_before_open):
+                with self.assertRaisesRegex(verifier.SourceError, "changed before capture"):
+                    verifier.snapshot_regular_tree(root)
+            self.assertEqual(target.read_bytes(), b"<b/>")
+
     def test_xdto_package_is_captured_as_xml_despite_its_bin_extension(self):
         """The package grammar names `XDTOPackages/<Name>/Ext/Package.bin` as text XML with
         root `{http://v8.1c.ru/8.1/xdto}package`. Classifying sources by suffix
@@ -792,19 +831,20 @@ class SemanticDirectoryTests(unittest.TestCase):
             self.assertEqual(comparison["changed"], ["a.xml", "z.xml"])
             self.assertFalse(comparison["equal"])
 
+    def test_directory_reader_rejects_empty_directory(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(verifier.SourceError, "no XML"):
+                verifier.semantic_xml_set(Path(tmp))
+
     def test_directory_reader_rejects_symlinks_and_missing_xml(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            empty = root / "empty"
-            empty.mkdir()
-            with self.assertRaisesRegex(verifier.SourceError, "no XML"):
-                verifier.semantic_xml_set(empty)
-
             source = write(root / "source.xml", "<r/>")
             linked = root / "linked"
             linked.mkdir()
-            (linked / "link.xml").symlink_to(source)
+            symlink_or_skip(linked / "link.xml", source)
             with self.assertRaisesRegex(verifier.SourceError, "symlink"):
                 verifier.semantic_xml_set(linked)
 
@@ -827,7 +867,7 @@ class SemanticDirectoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write(root / "Configuration.xml", CONFIG_XML)
-            os.mkfifo(root / "Ghost.xml")
+            fifo_or_skip(root / "Ghost.xml")
 
             with self.assertRaisesRegex(verifier.SourceError, "special.*entry|FIFO"):
                 verifier.capture_directory_xml_snapshot(root)
@@ -905,7 +945,7 @@ class SemanticDirectoryTests(unittest.TestCase):
                 {"content/Forms/Main/Ext/Form/Module.bsl"},
             )
 
-    def test_snapshot_rejects_non_xml_hardlinks_and_special_entries(self):
+    def test_snapshot_rejects_non_xml_hardlinks(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -916,10 +956,12 @@ class SemanticDirectoryTests(unittest.TestCase):
             with self.assertRaisesRegex(verifier.SourceError, "hardlink|link count"):
                 verifier.capture_directory_xml_snapshot(root)
 
+    def test_snapshot_rejects_non_xml_fifo(self):
+        verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write(root / "Configuration.xml", CONFIG_XML)
-            os.mkfifo(root / "Payload.bin")
+            fifo_or_skip(root / "Payload.bin")
             with self.assertRaisesRegex(verifier.SourceError, "special.*entry"):
                 verifier.capture_directory_xml_snapshot(root)
 
@@ -986,7 +1028,14 @@ class SemanticDirectoryTests(unittest.TestCase):
             self.assertEqual(comparison["excluded"], [])
 
 
-class CorpusAdapterTests(unittest.TestCase):
+class CorpusTestCase(unittest.TestCase):
+    def setUp(self):
+        # The system temp directory can be under the real user profile. Keep the
+        # test profile and the corpus in separate, non-overlapping directories.
+        self.home_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+
+class CorpusAdapterTests(CorpusTestCase):
     def test_xdto_package_bin_is_classified_as_platform_xml(self):
         verifier = load_verifier()
 
@@ -1106,7 +1155,7 @@ class CorpusAdapterTests(unittest.TestCase):
                 verifier.load_corpus(
                     manifest,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=self.home_root,
                 )
 
     def test_pinned_inventory_refuses_a_different_case_contract(self):
@@ -1129,7 +1178,7 @@ class CorpusAdapterTests(unittest.TestCase):
                 verifier.load_corpus(
                     manifest,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=self.home_root,
                 )
 
             # Control: pinning this manifest's own digest removes exactly that
@@ -1140,7 +1189,7 @@ class CorpusAdapterTests(unittest.TestCase):
                     verifier.load_corpus(
                         manifest,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=self.home_root,
                     )
                 except verifier.CorpusError as error:
                     self.assertNotIn(
@@ -1154,7 +1203,7 @@ class CorpusAdapterTests(unittest.TestCase):
         return verifier.load_corpus(
             manifest,
             repo_root=ROOT,
-            home_root=Path.home(),
+            home_root=self.home_root,
             mandatory_case_ids={case["id"]},
             **kwargs,
         )
@@ -1179,7 +1228,7 @@ class CorpusAdapterTests(unittest.TestCase):
                     verifier.load_corpus(
                         manifest,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=self.home_root,
                         mandatory_case_ids={"cf-init-default"},
                     )
 
@@ -1280,10 +1329,10 @@ class CorpusAdapterTests(unittest.TestCase):
             ):
                 self.load_single(root, case)
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with self.subTest(entry="fifo"), tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             case = write_platform_case(root, impact_class="None")
-            os.mkfifo(root / case["preSnapshotPath"] / "Ghost.xml")
+            fifo_or_skip(root / case["preSnapshotPath"] / "Ghost.xml")
             with self.assertRaisesRegex(
                 verifier.SourceError, "special.*entry|FIFO"
             ):
@@ -1315,7 +1364,7 @@ class CorpusAdapterTests(unittest.TestCase):
                     verifier.load_corpus(
                         manifest,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=self.home_root,
                         mandatory_case_ids={case["id"]},
                     )
 
@@ -1363,7 +1412,7 @@ class CorpusAdapterTests(unittest.TestCase):
                     verifier.load_corpus(
                         manifest,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=self.home_root,
                         mandatory_case_ids={case["id"]},
                     )
 
@@ -1378,7 +1427,7 @@ class CorpusAdapterTests(unittest.TestCase):
                 verifier.load_corpus(
                     manifest,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=self.home_root,
                 )
 
     def test_unreferenced_corpus_xml_is_rejected(self):
@@ -1514,29 +1563,41 @@ class CorpusAdapterTests(unittest.TestCase):
                 ):
                     self.load_single(root, case)
 
-    def test_non_xml_source_rejects_symlink_hardlink_and_special_entries(self):
+    def non_xml_source_payload(self, root: Path):
+        case = write_platform_case(root)
+        source = root / case["platformCheckpoint"]["sourcePath"]
+        payload = source / "Ext/Payload.bin"
+        payload.parent.mkdir(parents=True)
+        return case, payload
+
+    def test_non_xml_source_rejects_symlink(self):
         verifier = load_verifier()
-        for entry_kind in ("symlink", "hardlink", "special"):
-            with self.subTest(entry_kind=entry_kind), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                case = write_platform_case(root)
-                source = root / case["platformCheckpoint"]["sourcePath"]
-                payload = source / "Ext/Payload.bin"
-                payload.parent.mkdir(parents=True)
-                if entry_kind == "symlink":
-                    outside = root / "outside.bin"
-                    outside.write_bytes(b"outside")
-                    payload.symlink_to(outside)
-                elif entry_kind == "hardlink":
-                    outside = root / "outside.bin"
-                    outside.write_bytes(b"outside")
-                    os.link(outside, payload)
-                else:
-                    os.mkfifo(payload)
-                with self.assertRaisesRegex(
-                    verifier.SourceError, "symlink|hardlink|link count|special"
-                ):
-                    self.load_single(root, case)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            case, payload = self.non_xml_source_payload(root)
+            outside = write(root / "outside.bin", "outside")
+            symlink_or_skip(payload, outside)
+            with self.assertRaisesRegex(verifier.SourceError, "symlink"):
+                self.load_single(root, case)
+
+    def test_non_xml_source_rejects_hardlink(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            case, payload = self.non_xml_source_payload(root)
+            outside = write(root / "outside.bin", "outside")
+            os.link(outside, payload)
+            with self.assertRaisesRegex(verifier.SourceError, "hardlink|link count"):
+                self.load_single(root, case)
+
+    def test_non_xml_source_rejects_fifo(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            case, payload = self.non_xml_source_payload(root)
+            fifo_or_skip(payload)
+            with self.assertRaisesRegex(verifier.SourceError, "special"):
+                self.load_single(root, case)
 
     def test_case_contract_digest_binds_every_non_xml_field(self):
         verifier = load_verifier()
@@ -1670,7 +1731,7 @@ class CorpusAdapterTests(unittest.TestCase):
                     verifier.load_corpus(
                         manifest,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=self.home_root,
                         mandatory_case_ids=set(),
                     )
 
@@ -1690,9 +1751,15 @@ class CorpusAdapterTests(unittest.TestCase):
                 ):
                     verifier.checkpoint_evidence_path(evidence, unsafe_id)
 
+    def test_checkpoint_evidence_path_rejects_symlink(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            evidence = root / "evidence"
+            evidence.mkdir()
             external = root / "external"
             external.mkdir()
-            (evidence / "linked-case").symlink_to(external)
+            symlink_or_skip(evidence / "linked-case", external, target_is_directory=True)
             with self.assertRaisesRegex(verifier.SourceError, "direct child"):
                 verifier.checkpoint_evidence_path(evidence, "linked-case")
 
@@ -2054,7 +2121,7 @@ class CorpusAdapterTests(unittest.TestCase):
                 verifier.load_corpus(
                     manifest,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=self.home_root,
                     mandatory_case_ids={"cf-init-default", "form-add-managed"},
                 )
 
@@ -2074,7 +2141,7 @@ class CorpusAdapterTests(unittest.TestCase):
                 verifier.load_corpus(
                     manifest,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=self.home_root,
                     mandatory_case_ids={"cf-init-default", "form-add-managed"},
                 )
 
@@ -2098,7 +2165,7 @@ class CorpusAdapterTests(unittest.TestCase):
                 verifier.load_corpus(
                     manifest,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=self.home_root,
                     mandatory_case_ids={"alpha", "beta"},
                 )
 
@@ -2122,7 +2189,7 @@ class CorpusAdapterTests(unittest.TestCase):
                     verifier.load_corpus(
                         manifest,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=self.home_root,
                         mandatory_case_ids={"alpha", "beta"},
                     )
 
@@ -2134,19 +2201,24 @@ class CorpusAdapterTests(unittest.TestCase):
             second = write_platform_case(root, "beta")
             first_owner = root / next(iter(first["ownerVersions"]))
             second_owner = root / next(iter(second["ownerVersions"]))
-            second_owner.unlink()
-            os.link(first_owner, second_owner)
             manifest = write_manifest(root, [first, second])
 
+            def load():
+                return verifier.load_corpus(
+                    manifest,
+                    repo_root=ROOT,
+                    home_root=self.home_root,
+                    mandatory_case_ids={"alpha", "beta"},
+                )
+
+            # The same corpus must be valid before the two paths share a file.
+            load()
+            second_owner.unlink()
+            os.link(first_owner, second_owner)
             with self.assertRaisesRegex(
                 verifier.SourceError, "hardlink|file identity|multiple corpus paths"
             ):
-                verifier.load_corpus(
-                    manifest,
-                    repo_root=ROOT,
-                    home_root=Path.home(),
-                    mandatory_case_ids={"alpha", "beta"},
-                )
+                load()
 
     def test_corpus_file_cannot_have_an_external_hardlink_alias(self):
         verifier = load_verifier()
@@ -2155,6 +2227,7 @@ class CorpusAdapterTests(unittest.TestCase):
             case = write_platform_case(root)
             owner = root / next(iter(case["ownerVersions"]))
             outside_alias = Path(outside_tmp) / "alias.xml"
+            self.load_single(root, case)
             os.link(owner, outside_alias)
 
             with self.assertRaisesRegex(
@@ -2255,16 +2328,31 @@ class CorpusAdapterTests(unittest.TestCase):
             root = Path(tmp)
             case = write_platform_case(root)
             repo_manifest = write_manifest(root, [case])
-            with self.assertRaisesRegex(verifier.CorpusError, "repository|home"):
-                verifier.load_corpus(
-                    repo_manifest,
-                    repo_root=root,
-                    home_root=Path.home(),
-                    mandatory_case_ids=set(),
-                )
+            for repo, home in (
+                (root, self.home_root),
+                (ROOT, root),
+                (ROOT, root.parent),
+                (ROOT, root / "cases"),
+            ):
+                with self.subTest(repo=repo, home=home), self.assertRaisesRegex(
+                    verifier.CorpusError, "corpus root overlaps"
+                ):
+                    verifier.load_corpus(
+                        repo_manifest,
+                        repo_root=repo,
+                        home_root=home,
+                        mandatory_case_ids=set(),
+                    )
+
+
+requires_process_groups = unittest.skipUnless(
+    hasattr(os, "killpg") and hasattr(signal, "SIGKILL"),
+    "host capability unix-process-groups: requires os.killpg and signal.SIGKILL",
+)
 
 
 class CommandRunnerTests(unittest.TestCase):
+    @requires_process_groups
     def test_timeout_cleanup_refusal_stays_bounded_and_never_claims_termination(self):
         verifier = load_verifier()
         for denied_signal in (verifier.signal.SIGTERM, verifier.signal.SIGKILL):
@@ -2297,6 +2385,7 @@ class CommandRunnerTests(unittest.TestCase):
                 process.stdout.close.assert_called_once()
                 process.stderr.close.assert_called_once()
 
+    @requires_process_groups
     def test_cleanup_io_error_after_reaping_never_signals_the_released_group_again(self):
         verifier = load_verifier()
         process = mock.Mock(pid=987654321, returncode=None)
@@ -2340,7 +2429,7 @@ class CommandRunnerTests(unittest.TestCase):
             runner = verifier.CommandRunner(timeout_seconds=15, diagnostic_limit=32)
 
             record = runner.run(
-                [str(executable), str(root / "argument")],
+                [sys.executable, str(executable), str(root / "argument")],
                 cwd=root,
                 redactions=[(root, "$EVIDENCE")],
             )
@@ -2348,10 +2437,14 @@ class CommandRunnerTests(unittest.TestCase):
             self.assertEqual(record["exitCode"], 0)
             self.assertEqual(record["stdoutSha256"], sha256(b"x" * 200))
             self.assertEqual(record["stderrSha256"], sha256(b"warning"))
-            self.assertLessEqual(len(record["stdout"]), 32)
-            self.assertEqual(record["argv"][0], "$EVIDENCE/fake-command")
-            self.assertEqual(record["argv"][1], "$EVIDENCE/argument")
-            self.assertNotIn(str(root), json.dumps(record))
+            self.assertEqual(record["stdout"], "x" * 32)
+            self.assertEqual(record["stderr"], "warning")
+            evidence = Path("$EVIDENCE")
+            self.assertEqual(
+                record["argv"],
+                [sys.executable, str(evidence / "fake-command"), str(evidence / "argument")],
+            )
+            self.assertNotIn(json.dumps(str(root))[1:-1], json.dumps(record))
 
     def test_command_environment_does_not_repurpose_home(self):
         verifier = load_verifier()
@@ -2359,37 +2452,87 @@ class CommandRunnerTests(unittest.TestCase):
             root = Path(tmp)
             with mock.patch.dict(os.environ, {"HOME": "/trusted/original-home"}):
                 record = verifier.CommandRunner(timeout_seconds=15).run(
-                    ["/usr/bin/env"], cwd=root
+                    [
+                        sys.executable,
+                        "-c",
+                        'import json, os; print(json.dumps([os.environ["HOME"], os.environ["TMPDIR"]]))',
+                    ],
+                    cwd=root,
                 )
 
             self.assertEqual(record["exitCode"], 0)
-            environment = record["stdout"].splitlines()
-            self.assertIn("HOME=/trusted/original-home", environment)
-            self.assertNotIn(f"HOME={root}", environment)
-            self.assertIn(f"TMPDIR={root}", environment)
+            self.assertEqual(json.loads(record["stdout"]), ["/trusted/original-home", str(root)])
 
-    def test_nonzero_is_a_command_result_but_spawn_and_timeout_are_source_errors(self):
+    def test_nonzero_is_a_command_result_but_spawn_failure_is_a_source_error(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             failing = self.make_executable(root, "raise SystemExit(7)\n")
             runner = verifier.CommandRunner(timeout_seconds=15)
-            self.assertEqual(runner.run([str(failing)], cwd=root)["exitCode"], 7)
+            self.assertEqual(runner.run([sys.executable, str(failing)], cwd=root)["exitCode"], 7)
 
             with self.assertRaisesRegex(verifier.SourceError, "start command"):
                 runner.run([str(root / "missing")], cwd=root)
 
+    @unittest.skipUnless(
+        os.name == "nt" or (hasattr(os, "killpg") and hasattr(signal, "SIGKILL")),
+        "host capability process-tree: requires Windows Job Objects or Unix process groups",
+    )
+    def test_timeout_stops_the_process_group(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
             slow = self.make_executable(
                 root,
                 """
-                import subprocess, sys, time
-                subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+                import os, subprocess, sys, time
+                child = (
+                    "import os, sys, time; from pathlib import Path; "
+                    "Path('child-started').write_text(f'{sys.argv[1]} {os.getpid()}'); time.sleep(30)"
+                )
+                subprocess.Popen([sys.executable, "-c", child, str(os.getpid())])
                 time.sleep(30)
                 """,
             )
-            timeout_runner = verifier.CommandRunner(timeout_seconds=0.1)
-            with self.assertRaisesRegex(verifier.SourceError, "timed out.*process tree"):
-                timeout_runner.run([str(slow)], cwd=root)
+            timeout_runner = verifier.CommandRunner(timeout_seconds=5)
+            with self.assertRaisesRegex(verifier.SourceError, "timed out.*process tree") as raised:
+                timeout_runner.run([sys.executable, str(slow)], cwd=root)
+            self.assertIs(type(raised.exception), verifier.SourceError)
+            leader, child = (root / "child-started").read_text().split()
+            if os.name == "nt":
+                # The job can release Popen's handle even after a failed wait.
+                for pid in (leader, child):
+                    _, running, error = verifier._WINDOWS_PROCESSES._windows_process_state(int(pid))
+                    self.assertIsNone(error)
+                    self.assertFalse(running, pid)
+
+    def test_windows_timeout_requires_both_job_exit_and_output_eof(self):
+        verifier = load_verifier()
+        timeout = subprocess.TimeoutExpired(["controlled"], 1)
+        for incomplete, output, reason in (
+            (("job wait failed",), (b"", b""), "job wait failed"),
+            (("wait failed", "close failed"), timeout, "timed out.*wait failed.*close failed.*output EOF"),
+            ((), (None, b""), "stdout EOF"),
+            ((), (b"", None), "stderr EOF"),
+            ((), timeout, "output EOF"),
+            ((), OSError("read failed"), "read failed"),
+        ):
+            with self.subTest(reason=reason), mock.patch.object(
+                verifier, "_WINDOWS_PROCESSES"
+            ) as windows, mock.patch.object(verifier.subprocess, "Popen") as popen:
+                process = popen.return_value
+                process.communicate.side_effect = [timeout, output]
+                owner = windows.ProcessOwnership.capture.return_value
+                owner.windows_job.close.return_value = "close failed" if "close failed" in incomplete else None
+                owner.quiesce.return_value = SimpleNamespace(incomplete=incomplete, survivors=set())
+                with self.assertRaisesRegex(verifier.CommandCleanupError, reason):
+                    verifier.CommandRunner(timeout_seconds=0.1).run(["controlled"], cwd=ROOT)
+                owner.quiesce.assert_called_once_with(set(), timeout_seconds=1)
+                self.assertEqual(
+                    process.communicate.call_args_list, [mock.call(timeout=0.1), mock.call(timeout=1)]
+                )
+                process.stdout.close.assert_not_called()
+                process.stderr.close.assert_not_called()
 
     def test_argv_must_be_an_array_and_credential_options_are_forbidden(self):
         verifier = load_verifier()
@@ -2406,11 +2549,17 @@ class CommandRunnerTests(unittest.TestCase):
 
     def test_platform_version_must_equal_exact_8_3_27_build(self):
         verifier = load_verifier()
+
+        class PythonScriptRunner(verifier.CommandRunner):
+            def run(self, argv, **kwargs):
+                return super().run([sys.executable, *argv], **kwargs)
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            exact = self.make_executable(root, 'print("8.3.27.2074")\n', "exact")
-            wrong = self.make_executable(root, 'print("8.3.27.9999")\n', "wrong")
-            runner = verifier.CommandRunner(timeout_seconds=15)
+            probe = 'import sys\nif sys.argv[1:] != ["--version"]:\n    sys.exit(2)\n'
+            exact = self.make_executable(root, probe + 'print("8.3.27.2074")\n', "exact")
+            wrong = self.make_executable(root, probe + 'print("8.3.27.9999")\n', "wrong")
+            runner = PythonScriptRunner(timeout_seconds=15)
 
             version_record = verifier.verify_platform_version(
                 exact,
@@ -2419,13 +2568,15 @@ class CommandRunnerTests(unittest.TestCase):
                 expected_sha256=sha256(exact.read_bytes()),
             )
             self.assertEqual(version_record["version"], "8.3.27.2074")
-            with self.assertRaisesRegex(verifier.SourceError, "8.3.27.2074"):
+            self.assertEqual(version_record["command"]["argv"], [sys.executable, str(exact), "--version"])
+            with self.assertRaisesRegex(verifier.PlatformVersionError, "8.3.27.2074") as error:
                 verifier.verify_platform_version(
                     wrong,
                     runner,
                     root,
                     expected_sha256=sha256(wrong.read_bytes()),
                 )
+            self.assertEqual(error.exception.version, "8.3.27.9999")
 
     def test_platform_binary_hash_must_match_the_pinned_8_3_27_binary(self):
         verifier = load_verifier()
@@ -2447,19 +2598,77 @@ class CommandRunnerTests(unittest.TestCase):
             self.assertEqual(error.exception.ibcmd_sha256, sha256(fake.read_bytes()))
 
 
-class PlatformInstallInventoryTests(unittest.TestCase):
-    def fake_install(self, root: Path):
+class RegularFileIdentityTests(unittest.TestCase):
+    def test_inventory_and_capture_accept_unchanged_executables(self):
         verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("sample.bin", "sample.exe", "upper.EXE", "tool.com", "run.bat", "run.cmd"):
+                path = root / name
+                path.write_bytes(b"plain")
+                before = path.lstat()
+                with self.subTest(name=name, operation="inventory"):
+                    entry = verifier._platform_file_entry(root, path, before)
+                    self.assertEqual(entry["size"], 5)
+                    self.assertEqual(entry["sha256"], sha256(b"plain"))
+                with self.subTest(name=name, operation="capture"):
+                    self.assertEqual(verifier._read_regular_payload(path, before, "sample"), b"plain")
+
+    def test_executable_suffix_does_not_hide_a_mode_change(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "sample.exe"
+            path.write_bytes(b"plain")
+            before = path.lstat()
+            mode = stat.S_IMODE(before.st_mode)
+            try:
+                path.chmod(stat.S_IREAD if os.name == "nt" else mode ^ stat.S_IXUSR)
+                self.assertNotEqual(path.lstat().st_mode, before.st_mode)
+                with self.assertRaisesRegex(verifier.SourceError, "changed before hashing"):
+                    verifier._platform_file_entry(root, path, before)
+                with self.assertRaisesRegex(verifier.SourceError, "changed before capture"):
+                    verifier._read_regular_payload(path, before, "sample")
+            finally:
+                path.chmod(mode)
+
+
+class PlatformInstallInventoryTests(unittest.TestCase):
+    def write_install_files(self, root: Path):
         install = root / "8.3.27.2074"
         install.mkdir()
-        ibcmd = write(install / "ibcmd", "#!/bin/sh\nexit 0\n")
-        ibcmd.chmod(ibcmd.stat().st_mode | stat.S_IXUSR)
+        ibcmd = install / "ibcmd"
+        ibcmd.touch(mode=0o700)
+        ibcmd.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         (install / "runtime").mkdir()
         (install / "runtime/dynamic.dylib").write_bytes(b"dynamic-one")
         (install / "locale").mkdir()
         (install / "locale/messages.res").write_bytes(b"resource-one")
+        return install, ibcmd
+
+    def fake_install(self, root: Path):
+        verifier = load_verifier()
+        install, ibcmd = self.write_install_files(root)
         snapshot = verifier.capture_platform_install_inventory(ibcmd)
         return verifier, install, ibcmd, snapshot
+
+    def test_payload_and_inventory_preserve_binary_bytes(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "sample.bin"
+            payload = b"head\r\nline\nend\x1atail"
+            path.write_bytes(payload)
+            metadata = path.lstat()
+
+            with self.subTest("payload"):
+                self.assertEqual(
+                    verifier._read_regular_payload(path, metadata, "fixture"), payload
+                )
+            with self.subTest("inventory"):
+                entry = verifier._platform_file_entry(root, path, metadata)
+                self.assertEqual(entry["size"], len(payload))
+                self.assertEqual(entry["sha256"], sha256(payload))
 
     def test_checked_in_8_3_27_2074_install_inventory_pin_is_exact(self):
         verifier = load_verifier()
@@ -2504,15 +2713,32 @@ class PlatformInstallInventoryTests(unittest.TestCase):
                 )
             )
 
+    def change_mode_or_skip(self, target: Path, requested: int):
+        original = stat.S_IMODE(target.stat().st_mode)
+        # Some filesystems expose only the read-only attribute through chmod.
+        for mode in (requested, original ^ stat.S_IWUSR):
+            try:
+                target.chmod(mode)
+            except NotImplementedError:
+                self.skipTest("host capability permission-bits: chmod is unavailable")
+            except OSError as error:
+                if error.errno not in {errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}:
+                    raise
+                self.skipTest(f"host capability permission-bits: {error.strerror}")
+            if stat.S_IMODE(target.stat().st_mode) != original:
+                self.addCleanup(target.chmod, original)
+                return
+        self.skipTest(f"host capability permission-bits: chmod left {target.name} unchanged")
+
     def test_mode_or_empty_directory_change_never_matches_pin(self):
         for mutation in ("file-mode", "directory-mode", "empty-directory"):
-            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(mutation=mutation):
+                tmp = self.enterContext(tempfile.TemporaryDirectory())
                 verifier, install, ibcmd, expected = self.fake_install(Path(tmp))
                 if mutation == "file-mode":
-                    target = install / "runtime/dynamic.dylib"
-                    target.chmod(0o600)
+                    self.change_mode_or_skip(install / "runtime/dynamic.dylib", 0o600)
                 elif mutation == "directory-mode":
-                    (install / "runtime").chmod(0o700)
+                    self.change_mode_or_skip(install / "runtime", 0o700)
                 else:
                     (install / "empty-plugin-directory").mkdir()
 
@@ -2559,27 +2785,28 @@ class PlatformInstallInventoryTests(unittest.TestCase):
                         expected_file_count=expected["fileCount"],
                     )
 
-    def test_symlink_special_entry_and_noncanonical_ibcmd_path_are_rejected(self):
+    def test_install_inventory_rejects_symlinks(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _module, install, ibcmd, _snapshot = self.fake_install(root)
+            install, ibcmd = self.write_install_files(root)
             outside = write(root / "outside.dylib", "outside")
-            (install / "escaped-link.dylib").symlink_to(outside)
+            symlink_or_skip(install / "escaped-link.dylib", outside)
             with self.assertRaisesRegex(verifier.SourceError, "symlink"):
                 verifier.capture_platform_install_inventory(ibcmd)
 
-        if hasattr(os, "mkfifo"):
-            with tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                _module, install, ibcmd, _snapshot = self.fake_install(root)
-                os.mkfifo(install / "runtime.pipe")
-                with self.assertRaisesRegex(verifier.SourceError, "non-regular|special"):
-                    verifier.capture_platform_install_inventory(ibcmd)
-
+    def test_install_inventory_rejects_fifo(self):
+        verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _module, install, ibcmd, _snapshot = self.fake_install(root)
+            install, ibcmd = self.write_install_files(Path(tmp))
+            fifo_or_skip(install / "runtime.pipe")
+            with self.assertRaisesRegex(verifier.SourceError, "non-regular|special"):
+                verifier.capture_platform_install_inventory(ibcmd)
+
+    def test_install_inventory_rejects_noncanonical_ibcmd_path(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            install, ibcmd = self.write_install_files(Path(tmp))
             noncanonical = install / "runtime" / ".." / ibcmd.name
             with self.assertRaisesRegex(verifier.SourceError, "canonical|escape"):
                 verifier.capture_platform_install_inventory(noncanonical)
@@ -2596,13 +2823,14 @@ class CommandBuilderTests(unittest.TestCase):
         commands = verifier.build_checkpoint_round_commands(
             ibcmd, "configuration", round_root, source, export
         )
+        ib = round_root / "ib"
         options = [
-            "--db-path=/evidence/case/round1/ib/db",
-            "--data=/evidence/case/round1/ib/data",
-            "--temp=/evidence/case/round1/ib/temp",
-            "--users-data=/evidence/case/round1/ib/users",
-            "--session-data=/evidence/case/round1/ib/session",
-            "--log-data=/evidence/case/round1/ib/log",
+            f"--db-path={ib / 'db'}",
+            f"--data={ib / 'data'}",
+            f"--temp={ib / 'temp'}",
+            f"--users-data={ib / 'users'}",
+            f"--session-data={ib / 'session'}",
+            f"--log-data={ib / 'log'}",
         ]
         self.assertEqual(
             commands,
@@ -2614,7 +2842,7 @@ class CommandBuilderTests(unittest.TestCase):
                         "infobase",
                         "create",
                         *options,
-                        "--import=/corpus/case/src",
+                        f"--import={source}",
                         "--apply",
                         "--force",
                     ],
@@ -2649,7 +2877,7 @@ class CommandBuilderTests(unittest.TestCase):
             "extension-apply",
             "extension-export",
         ])
-        self.assertEqual(commands[0]["argv"][-3:], ["--import=/corpus/base", "--apply", "--force"])
+        self.assertEqual(commands[0]["argv"][-3:], [f"--import={base}", "--apply", "--force"])
         self.assertEqual(
             commands[1]["argv"][-4:],
             [
@@ -2661,7 +2889,7 @@ class CommandBuilderTests(unittest.TestCase):
         )
         self.assertEqual(
             commands[2]["argv"][-3:],
-            ["import", "--extension=CorpusExtension", "/corpus/ext"],
+            ["import", "--extension=CorpusExtension", str(source)],
         )
         self.assertEqual(commands[3]["argv"][-3:], ["check", "--extension=CorpusExtension", "--force"])
         self.assertEqual(commands[4]["argv"][-3:], ["apply", "--extension=CorpusExtension", "--force"])
@@ -2675,8 +2903,10 @@ class CommandBuilderTests(unittest.TestCase):
         for kind in ("epf", "erf"):
             with self.subTest(kind=kind):
                 root = Path(f"/evidence/{kind}/round1")
+                source = Path(f"/corpus/{kind}")
+                output = root / "export"
                 commands = verifier.build_checkpoint_round_commands(
-                    Path("/ibcmd"), kind, root, Path(f"/corpus/{kind}"), root / "export"
+                    Path("/ibcmd"), kind, root, source, output
                 )
                 artifact = root / f"artifact.{kind}"
                 self.assertEqual(
@@ -2686,11 +2916,11 @@ class CommandBuilderTests(unittest.TestCase):
                 self.assertEqual(commands[0]["argv"][1:3], ["infobase", "create"])
                 self.assertEqual(
                     commands[1]["argv"][-3:],
-                    ["import", f"--out={artifact}", f"/corpus/{kind}"],
+                    ["import", f"--out={artifact}", str(source)],
                 )
                 self.assertEqual(
                     commands[2]["argv"][-3:],
-                    ["export", f"--file={artifact}", f"{root}/export"],
+                    ["export", f"--file={artifact}", str(output)],
                 )
                 self.assertFalse(
                     any("password" in argument.lower() for command in commands for argument in command["argv"])
@@ -2872,6 +3102,13 @@ class DcsSemanticRetentionTests(unittest.TestCase):
 
 
 class CheckpointExecutionTests(unittest.TestCase):
+    def fake_ibcmd_runner(self):
+        class PythonScriptRunner(load_verifier().CommandRunner):
+            def run(self, argv, **kwargs):
+                return super().run([sys.executable, *argv], **kwargs)
+
+        return PythonScriptRunner(timeout_seconds=15)
+
     def fake_ibcmd(self, root: Path, mode: str) -> Path:
         install = root / "platform-install"
         install.mkdir(parents=True, exist_ok=True)
@@ -3097,6 +3334,23 @@ class CheckpointExecutionTests(unittest.TestCase):
             "baseExpectedEmptyDirectoryPaths": expected_empty_directories(base),
         }
 
+    def test_fake_ibcmd_reports_platform_version(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "checkpoint with spaces"
+            ibcmd = self.fake_ibcmd(root, "pass")
+            result = verifier.verify_platform_version(
+                ibcmd,
+                self.fake_ibcmd_runner(),
+                root,
+                expected_sha256=sha256(ibcmd.read_bytes()),
+            )
+
+            self.assertEqual(result["version"], "8.3.27.2074")
+            self.assertEqual(
+                result["command"]["argv"], [sys.executable, str(ibcmd), "--version"]
+            )
+
     def test_pass_normalized_unstable_and_rejected_verdicts(self):
         verifier = load_verifier()
         expected = {
@@ -3112,7 +3366,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 write(source / "Configuration.xml", CONFIG_XML)
                 ibcmd = self.fake_ibcmd(root, mode)
                 evidence = root / "evidence"
-                runner = verifier.CommandRunner(timeout_seconds=15)
+                runner = self.fake_ibcmd_runner()
 
                 result = verifier.run_checkpoint(
                     self.checkpoint_item(source), ibcmd, runner, evidence, root
@@ -3137,7 +3391,7 @@ class CheckpointExecutionTests(unittest.TestCase):
             body.write_bytes((DcsSemanticRetentionTests.FIXTURE / "source.xml").read_bytes())
             result = verifier.run_checkpoint(
                 self.checkpoint_item(source), self.fake_ibcmd(root, "dcs-truncated"),
-                verifier.CommandRunner(timeout_seconds=15), root / "evidence", root,
+                self.fake_ibcmd_runner(), root / "evidence", root,
             )
             self.assertTrue(result["roundtripComparison"]["equal"], result)
             self.assertFalse(result["sourceComparison"]["equal"], result)
@@ -3174,7 +3428,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 result = verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "dcs-defaults" + suffix),
-                    verifier.CommandRunner(timeout_seconds=15), root / "evidence", root,
+                    self.fake_ibcmd_runner(), root / "evidence", root,
                 )
                 self.assertTrue(result["dcsSemanticRetention"]["preserved"], result)
                 self.assertTrue(result["roundtripComparison"]["equal"], result)
@@ -3204,7 +3458,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 result = verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, mode),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     root / "evidence",
                     root,
                 )
@@ -3233,7 +3487,7 @@ class CheckpointExecutionTests(unittest.TestCase):
             result = verifier.run_checkpoint(
                 self.checkpoint_item(source),
                 self.fake_ibcmd(root, "directory-normalized-remove"),
-                verifier.CommandRunner(timeout_seconds=15),
+                self.fake_ibcmd_runner(),
                 root / "evidence",
                 root,
             )
@@ -3262,7 +3516,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 verifier.run_checkpoint(
                     item,
                     self.fake_ibcmd(root, "pass"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     root / "evidence",
                     root,
                 )
@@ -3290,7 +3544,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                     verifier.run_checkpoint(
                         item,
                         self.fake_ibcmd(root, "pass"),
-                        verifier.CommandRunner(timeout_seconds=15),
+                        self.fake_ibcmd_runner(),
                         root / "evidence",
                         root,
                     )
@@ -3298,6 +3552,12 @@ class CheckpointExecutionTests(unittest.TestCase):
                 result = raised.exception.checkpoint
                 self.assertEqual(result["failedStage"], "private-input-snapshot", result)
                 self.assertEqual(result["commandCount"], 0, result)
+
+    def assert_path_option(self, argv, option: str, expected: Path):
+        self.assertEqual(
+            [arg for arg in argv if arg.partition("=")[0] == option],
+            [f"{option}={expected}"],
+        )
 
     def test_round_two_cannot_mutate_away_round_one_evidence(self):
         verifier = load_verifier()
@@ -3310,7 +3570,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "mutate-round1-input"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     root / "evidence",
                     root,
                 )
@@ -3340,9 +3600,10 @@ class CheckpointExecutionTests(unittest.TestCase):
                 for command in result["commands"]
                 if command["round"] == 2 and command["stage"] == "import-apply"
             )
-            self.assertIn(
-                "--import=$EVIDENCE/round2/input/source", round_two_import["argv"]
+            self.assert_path_option(
+                round_two_import["argv"], "--import", Path("$EVIDENCE") / "round2/input/source"
             )
+            self.assertNotIn(str(root), " ".join(round_two_import["argv"]))
 
     def test_late_mutation_of_retained_round_one_input_is_rejected(self):
         verifier = load_verifier()
@@ -3355,7 +3616,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "mutate-retained-round1-input"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     root / "evidence",
                     root,
                 )
@@ -3397,7 +3658,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "mutate-retained-round1-nonxml"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     root / "evidence",
                     root,
                 )
@@ -3418,7 +3679,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "mutate-retained-round1-empty-dir"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     root / "evidence",
                     root,
                 )
@@ -3440,7 +3701,7 @@ class CheckpointExecutionTests(unittest.TestCase):
             result = verifier.run_checkpoint(
                 self.checkpoint_item(source),
                 self.fake_ibcmd(root, "reject-round2"),
-                verifier.CommandRunner(timeout_seconds=15),
+                self.fake_ibcmd_runner(),
                 root / "evidence",
                 root,
             )
@@ -3489,7 +3750,7 @@ class CheckpointExecutionTests(unittest.TestCase):
                 result = verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "normalized"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     evidence,
                     root,
                 )
@@ -3521,57 +3782,36 @@ class CheckpointExecutionTests(unittest.TestCase):
                 result = verifier.run_checkpoint(
                     self.checkpoint_item(source, kind=kind, base=base),
                     self.fake_ibcmd(root, "pass"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     evidence,
                     root,
                 )
 
                 self.assertEqual(result["verdict"], "pass")
                 self.assertEqual(result["commandCount"], command_count)
-                round1_db = "$EVIDENCE/round1/ib/db"
-                round2_db = "$EVIDENCE/round2/ib/db"
-                argv_text = json.dumps(result["commands"])
-                self.assertIn(round1_db, argv_text)
-                self.assertIn(round2_db, argv_text)
-                round1_import = next(
-                    command
-                    for command in result["commands"]
-                    if command["round"] == 1
-                    and command["stage"]
-                    in {"base-import-apply", "empty-infobase-create"}
-                )
-                if kind == "extension":
-                    self.assertIn(
-                        "--import=$EVIDENCE/round1/input/base", round1_import["argv"]
-                    )
-                    extension_import = next(
-                        command
+                self.assertEqual(len(result["commands"]), command_count)
+                for number in (1, 2):
+                    round_root = Path("$EVIDENCE") / f"round{number}"
+                    by_stage = {
+                        command["stage"]: command["argv"]
                         for command in result["commands"]
-                        if command["round"] == 1
-                        and command["stage"] == "extension-import"
-                    )
-                    self.assertEqual(
-                        extension_import["argv"][-1], "$EVIDENCE/round1/input/source"
-                    )
+                        if command["round"] == number
+                    }
+                    self.assertEqual(len(by_stage), command_count // 2)
+                    for argv in by_stage.values():
+                        self.assert_path_option(argv, "--db-path", round_root / "ib/db")
+                        self.assertNotIn(str(root), " ".join(argv))
+                    if kind == "extension":
+                        self.assert_path_option(
+                            by_stage["base-import-apply"], "--import", round_root / "input/base"
+                        )
+                        source_argv = by_stage["extension-import"]
+                    else:
+                        self.assertIn("empty-infobase-create", by_stage)
+                        source_argv = by_stage["artifact-import"]
+                    self.assertEqual(source_argv[-1], str(round_root / "input/source"))
+
                 if kind in {"epf", "erf"}:
-                    artifact_import = next(
-                        command
-                        for command in result["commands"]
-                        if command["round"] == 1
-                        and command["stage"] == "artifact-import"
-                    )
-                    self.assertEqual(
-                        artifact_import["argv"][-1], "$EVIDENCE/round1/input/source"
-                    )
-                    round2_import = next(
-                        command
-                        for command in result["commands"]
-                        if command["round"] == 2
-                        and command["stage"] == "artifact-import"
-                    )
-                    self.assertEqual(
-                        round2_import["argv"][-1], "$EVIDENCE/round2/input/source"
-                    )
                     self.assertTrue(
                         (evidence / "round2/input/source/export.xml").is_file()
                     )
@@ -3593,10 +3833,35 @@ class CheckpointExecutionTests(unittest.TestCase):
                 verifier.run_checkpoint(
                     self.checkpoint_item(source),
                     self.fake_ibcmd(root, "pass"),
-                    verifier.CommandRunner(timeout_seconds=15),
+                    self.fake_ibcmd_runner(),
                     evidence,
                     root,
                 )
+
+
+def prepare_gate_ibcmd(test, verifier, root: Path, mode: str) -> Path:
+    fake = CheckpointExecutionTests().fake_ibcmd(root, mode)
+    inventory = verifier.capture_platform_install_inventory(fake)
+
+    # Launch only this script through Python. CommandRunner still records and
+    # redacts the original ibcmd arguments, including the version probe.
+    def popen(argv, **kwargs):
+        if argv[0] == str(fake):
+            argv = [sys.executable, *argv]
+        return subprocess.Popen(argv, **kwargs)
+
+    gate_subprocess = SimpleNamespace(**vars(subprocess))
+    gate_subprocess.Popen = popen
+    test.enterContext(
+        mock.patch.multiple(
+            verifier,
+            subprocess=gate_subprocess,
+            EXPECTED_IBCMD_SHA256=sha256(fake.read_bytes()),
+            EXPECTED_PLATFORM_INSTALL_SHA256=inventory["sha256"],
+            EXPECTED_PLATFORM_INSTALL_FILE_COUNT=inventory["fileCount"],
+        )
+    )
+    return fake
 
 
 class ParallelGateTests(unittest.TestCase):
@@ -3606,7 +3871,7 @@ class ParallelGateTests(unittest.TestCase):
     CASE_IDS = ("cf-edit-root-property", "cf-init-default")
 
     def test_worker_os_error_preserves_completed_checkpoints_and_final_report(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             handles = self.two_case_gate(Path(tmp))
             verifier, _, _, report_path, _ = handles
             real = verifier.run_checkpoint
@@ -3621,7 +3886,7 @@ class ParallelGateTests(unittest.TestCase):
                 return result
 
             with mock.patch.object(verifier, "run_checkpoint", side_effect=checkpoint):
-                exit_code, report = self.execute(*handles, jobs=2)
+                exit_code, report = self.execute(*handles, home_root=Path(home), jobs=2)
             self.assertEqual(exit_code, 2)
             self.assertEqual(json.loads(report_path.read_text()), report)
             self.assertEqual(report["status"], "source-error")
@@ -3633,7 +3898,7 @@ class ParallelGateTests(unittest.TestCase):
 
     def test_corpus_mutation_still_retains_late_worker_cleanup_failure(self):
         temporary_directory = tempfile.TemporaryDirectory
-        with temporary_directory() as tmp:
+        with temporary_directory() as tmp, temporary_directory() as home:
             root = Path(tmp)
             verifier, manifest, _, report_path, fake = self.two_case_gate(root)
             real_checkpoint = verifier.run_checkpoint
@@ -3670,7 +3935,9 @@ class ParallelGateTests(unittest.TestCase):
             with mock.patch.object(verifier.tempfile, "TemporaryDirectory", side_effect=owned_temporary), mock.patch.object(
                 verifier, "run_checkpoint", side_effect=checkpoint
             ), mock.patch.object(verifier.ThreadPoolExecutor, "shutdown", new=shutdown):
-                exit_code, report = self.execute(verifier, manifest, None, report_path, fake, jobs=2)
+                exit_code, report = self.execute(
+                    verifier, manifest, None, report_path, fake, home_root=Path(home), jobs=2
+                )
             self.assertEqual(exit_code, 2)
             self.assertEqual(json.loads(report_path.read_text()), report)
             self.assertEqual(report["sourceError"]["code"], "corpus-mutated")
@@ -3693,17 +3960,7 @@ class ParallelGateTests(unittest.TestCase):
         evidence = root / "evidence"
         evidence.mkdir()
         report = root / "platform-report.json"
-        fake = CheckpointExecutionTests().fake_ibcmd(root, "pass")
-        for name in (
-            "EXPECTED_IBCMD_SHA256",
-            "EXPECTED_PLATFORM_INSTALL_SHA256",
-            "EXPECTED_PLATFORM_INSTALL_FILE_COUNT",
-        ):
-            self.addCleanup(setattr, verifier, name, getattr(verifier, name))
-        verifier.EXPECTED_IBCMD_SHA256 = sha256(fake.read_bytes())
-        inventory = verifier.capture_platform_install_inventory(fake)
-        verifier.EXPECTED_PLATFORM_INSTALL_SHA256 = inventory["sha256"]
-        verifier.EXPECTED_PLATFORM_INSTALL_FILE_COUNT = inventory["fileCount"]
+        fake = prepare_gate_ibcmd(self, verifier, root, "pass")
         return verifier, manifest, evidence, report, fake
 
     def execute(self, verifier, manifest, evidence, report, fake, **kwargs):
@@ -3714,16 +3971,15 @@ class ParallelGateTests(unittest.TestCase):
             evidence_dir=evidence,
             timeout_seconds=15,
             repo_root=ROOT,
-            home_root=Path.home(),
             mandatory_case_ids=set(self.CASE_IDS),
             **kwargs,
         )
 
     def test_case_filter_runs_only_the_named_checkpoints(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             handles = self.two_case_gate(Path(tmp))
 
-            exit_code, report = self.execute(*handles, case_filter={"cf-init-default"})
+            exit_code, report = self.execute(*handles, home_root=Path(home), case_filter={"cf-init-default"})
 
             self.assertEqual(exit_code, 0)
             self.assertEqual(report["status"], "pass")
@@ -3737,15 +3993,15 @@ class ParallelGateTests(unittest.TestCase):
             self.assertEqual(report["provenance"]["caseFilter"], ["cf-init-default"])
 
     def test_case_filter_rejects_an_unknown_case_id(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             handles = self.two_case_gate(Path(tmp))
             verifier = handles[0]
 
             with self.assertRaisesRegex(verifier.SourceError, "case filter"):
-                self.execute(*handles, case_filter={"no-such-case"})
+                self.execute(*handles, home_root=Path(home), case_filter={"no-such-case"})
 
     def test_checkpoint_source_error_does_not_stop_the_remaining_checkpoints(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             handles = self.two_case_gate(Path(tmp))
             verifier = handles[0]
             real = verifier.run_checkpoint
@@ -3768,7 +4024,7 @@ class ParallelGateTests(unittest.TestCase):
                 return real(item, *args, **kwargs)
 
             with mock.patch.object(verifier, "run_checkpoint", side_effect=flaky):
-                exit_code, report = self.execute(*handles)
+                exit_code, report = self.execute(*handles, home_root=Path(home))
 
             self.assertEqual(exit_code, 2)
             self.assertEqual(report["status"], "source-error")
@@ -3787,7 +4043,7 @@ class ParallelGateTests(unittest.TestCase):
             self.assertEqual(report["sourceError"]["code"], "platform-source-error")
 
     def test_jobs_run_checkpoints_concurrently_and_report_in_corpus_order(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             handles = self.two_case_gate(Path(tmp))
             verifier = handles[0]
             real = verifier.run_checkpoint
@@ -3800,7 +4056,7 @@ class ParallelGateTests(unittest.TestCase):
                 return real(item, *args, **kwargs)
 
             with mock.patch.object(verifier, "run_checkpoint", side_effect=synchronized):
-                exit_code, report = self.execute(*handles, jobs=2)
+                exit_code, report = self.execute(*handles, home_root=Path(home), jobs=2)
 
             self.assertEqual(exit_code, 0)
             self.assertEqual(report["status"], "pass")
@@ -3808,6 +4064,7 @@ class ParallelGateTests(unittest.TestCase):
                 [item["id"] for item in report["checkpoints"]], list(self.CASE_IDS)
             )
             self.assertEqual(report["summary"]["pass"], 2)
+            self.assertEqual([item["commandCount"] for item in report["checkpoints"]], [6, 6])
 
 
 class GateAndReportTests(unittest.TestCase):
@@ -3820,20 +4077,10 @@ class GateAndReportTests(unittest.TestCase):
         evidence = root / "evidence"
         evidence.mkdir()
         report = root / "platform-report.json"
-        fake = CheckpointExecutionTests().fake_ibcmd(root, fake_mode)
-        for name in (
-            "EXPECTED_IBCMD_SHA256",
-            "EXPECTED_PLATFORM_INSTALL_SHA256",
-            "EXPECTED_PLATFORM_INSTALL_FILE_COUNT",
-        ):
-            self.addCleanup(setattr, verifier, name, getattr(verifier, name))
-        verifier.EXPECTED_IBCMD_SHA256 = sha256(fake.read_bytes())
-        inventory = verifier.capture_platform_install_inventory(fake)
-        verifier.EXPECTED_PLATFORM_INSTALL_SHA256 = inventory["sha256"]
-        verifier.EXPECTED_PLATFORM_INSTALL_FILE_COUNT = inventory["fileCount"]
+        fake = prepare_gate_ibcmd(self, verifier, root, fake_mode)
         return verifier, manifest, evidence, report, fake
 
-    def test_full_tree_snapshot_covers_non_xml_and_rejects_symlinks(self):
+    def test_full_tree_snapshot_covers_non_xml_and_empty_directories(self):
         verifier = load_verifier()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -3852,19 +4099,24 @@ class GateAndReportTests(unittest.TestCase):
             self.assertEqual(with_empty["emptyDirectoryPaths"], ["empty"])
             self.assertNotEqual(with_empty, second)
 
-            (root / "link").symlink_to(root / "a.xml")
+    def test_full_tree_snapshot_rejects_symlinks(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = write(root / "a.xml", "<a/>")
+            symlink_or_skip(root / "link", target)
             with self.assertRaisesRegex(verifier.SourceError, "symlink"):
                 verifier.snapshot_regular_tree(root)
 
     def test_gate_binds_parsed_manifest_and_refuses_post_validation_swap(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             original_load = verifier.load_corpus
             loaded = original_load(
                 manifest,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
             self.assertEqual(
@@ -3902,13 +4154,13 @@ class GateAndReportTests(unittest.TestCase):
                         evidence_dir=evidence,
                         timeout_seconds=15,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=Path(home),
                         mandatory_case_ids={"cf-init-default"},
                     )
                 version_probe.assert_not_called()
 
     def test_gate_refuses_empty_directory_swap_after_corpus_validation(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             original_load = verifier.load_corpus
@@ -3939,7 +4191,7 @@ class GateAndReportTests(unittest.TestCase):
                         evidence_dir=evidence,
                         timeout_seconds=15,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=Path(home),
                         mandatory_case_ids={"cf-init-default"},
                     )
                 version_probe.assert_not_called()
@@ -3985,7 +4237,7 @@ class GateAndReportTests(unittest.TestCase):
                         verifier.validate_report_path(unsafe, repo, home, corpus)
 
     def test_gate_writes_deterministic_shape_and_exit_zero_for_pass(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             before = verifier.snapshot_regular_tree(manifest.parent)
@@ -4002,7 +4254,7 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=evidence,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
 
@@ -4011,6 +4263,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertEqual(report["expectedPlatformVersion"], "8.3.27.2074")
             self.assertEqual(report["observedPlatformVersion"], "8.3.27.2074")
             self.assertEqual(report["platformVersion"], "8.3.27.2074")
+            self.assertEqual(report["provenance"]["versionCheck"]["argv"], ["$IBCMD", "--version"])
             self.assertEqual(report["summary"]["pass"], 1)
             self.assertEqual(report["summary"]["commandCount"], 6)
             self.assertEqual(report["coverage"]["processedCaseIds"], ["cf-init-default"])
@@ -4046,7 +4299,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertNotIn(str(root), json.dumps(report))
 
     def test_gate_rejects_an_unpinned_executable_before_running_version(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             verifier.EXPECTED_IBCMD_SHA256 = "0" * 64
@@ -4058,7 +4311,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -4071,7 +4324,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertEqual(report["summary"]["versionCommandCount"], 0)
 
     def test_gate_rejects_ibcmd_replacement_after_the_version_probe(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(
                 root, fake_mode="swap-after-version"
@@ -4085,7 +4338,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -4098,7 +4351,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertEqual(report["coverage"]["processedCaseIds"], [])
 
     def test_gate_rejects_install_inventory_mismatch_before_version_command(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             (ibcmd.parent / "runtime.dylib").write_bytes(b"substituted-dynamic-library")
@@ -4110,7 +4363,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -4132,7 +4385,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertEqual(report["summary"]["versionCommandCount"], 0)
 
     def test_report_target_inside_platform_install_is_rejected_before_commands(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, _report_path, ibcmd = self.synthetic_gate(root)
             unsafe_report = ibcmd.parent / "platform-report.json"
@@ -4147,7 +4400,7 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=evidence,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
 
@@ -4155,7 +4408,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertFalse((evidence / "control").exists())
 
     def test_evidence_target_inside_platform_install_is_rejected_before_commands(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, _evidence, report_path, ibcmd = self.synthetic_gate(root)
             unsafe_evidence = ibcmd.parent / "evidence"
@@ -4171,14 +4424,14 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=unsafe_evidence,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
 
             self.assertFalse((unsafe_evidence / "control").exists())
 
     def test_gate_rejects_platform_install_mutation_between_snapshots(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(
                 root, fake_mode="mutate-install-after-version"
@@ -4191,7 +4444,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -4209,7 +4462,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertFalse(platform_install["verified"])
 
     def test_implicit_evidence_directory_is_validated_and_cleaned(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, _evidence, report_path, ibcmd = self.synthetic_gate(root)
             implicit = root / "implicit-evidence"
@@ -4247,20 +4500,20 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=None,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
 
             self.assertEqual(exit_code, 0)
             self.assertEqual(report["status"], "pass")
             validate.assert_called_once_with(
-                implicit.resolve(), ROOT.resolve(), Path.home().resolve(), manifest.parent.resolve()
+                implicit.resolve(), ROOT.resolve(), Path(home).resolve(), manifest.parent.resolve()
             )
             self.assertTrue(controlled.cleaned)
             self.assertFalse(implicit.exists())
 
     def test_evidence_setup_failure_becomes_a_reported_source_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             original_mkdir = Path.mkdir
@@ -4278,7 +4531,7 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=evidence,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
 
@@ -4294,7 +4547,11 @@ class GateAndReportTests(unittest.TestCase):
             ("rejected", "rejected"),
             ("unstable", "unstable-roundtrip"),
         ):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+            with (
+                self.subTest(mode=mode),
+                tempfile.TemporaryDirectory() as tmp,
+                tempfile.TemporaryDirectory() as home,
+            ):
                 root = Path(tmp)
                 verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(
                     root, fake_mode=mode
@@ -4306,7 +4563,7 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=evidence,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
                 self.assertEqual(exit_code, 1)
@@ -4314,7 +4571,7 @@ class GateAndReportTests(unittest.TestCase):
                 self.assertEqual(report["checkpoints"][0]["verdict"], verdict)
 
     def test_platform_receives_a_private_copy_and_cannot_mutate_the_corpus(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(
                 root, fake_mode="mutate-rejected"
@@ -4327,7 +4584,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -4387,7 +4644,7 @@ class GateAndReportTests(unittest.TestCase):
                     }
                 raise verifier.SourceError("synthetic command infrastructure failure")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             exit_code, report = verifier.execute_gate(
@@ -4397,7 +4654,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
                 runner=PartialRunner(),
             )
@@ -4429,11 +4686,22 @@ class GateAndReportTests(unittest.TestCase):
                 process.communicate.side_effect = (
                     timeout if cleanup_refused else [timeout, (b"", b"")]
                 )
-                with mock.patch.object(verifier.subprocess, "Popen", return_value=process), mock.patch.object(
-                    verifier.os, "killpg", side_effect=(
-                        PermissionError(errno.EPERM, "controlled cleanup refusal")
-                        if cleanup_refused else None
-                    )
+                # Exercise a simulated Unix process group even on Windows.
+                with (
+                    mock.patch.object(verifier, "_WINDOWS_PROCESSES", None),
+                    mock.patch.object(verifier.subprocess, "Popen", return_value=process),
+                    mock.patch.object(
+                        verifier.signal, "SIGKILL",
+                        getattr(verifier.signal, "SIGKILL", mock.sentinel.SIGKILL),
+                        create=True,
+                    ),
+                    mock.patch.object(
+                        verifier.os, "killpg", create=True,
+                        side_effect=(
+                            PermissionError(errno.EPERM, "controlled cleanup refusal")
+                            if cleanup_refused else None
+                        ),
+                    ),
                 ):
                     return verifier.CommandRunner(timeout_seconds=0.1).run(
                         argv, cwd=cwd, redactions=redactions
@@ -4441,7 +4709,7 @@ class GateAndReportTests(unittest.TestCase):
         return TimeoutRunner()
 
     def test_timeout_cleanup_error_keeps_prior_command_and_failed_stage_in_report(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(Path(tmp))
             exit_code, report = verifier.execute_gate(
                 ibcmd=ibcmd,
@@ -4450,7 +4718,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
                 runner=self.timeout_cleanup_runner(verifier),
             )
@@ -4471,7 +4739,11 @@ class GateAndReportTests(unittest.TestCase):
     def test_automatic_evidence_is_retained_only_when_process_cleanup_is_incomplete(self):
         temporary_directory = tempfile.TemporaryDirectory
         for cleanup_refused in (True, False):
-            with self.subTest(cleanup_refused=cleanup_refused), temporary_directory() as tmp:
+            with (
+                self.subTest(cleanup_refused=cleanup_refused),
+                temporary_directory() as tmp,
+                temporary_directory() as home,
+            ):
                 root = Path(tmp)
                 verifier, manifest, _, report_path, ibcmd = self.synthetic_gate(root)
                 created = []
@@ -4489,7 +4761,7 @@ class GateAndReportTests(unittest.TestCase):
                         evidence_dir=None,
                         timeout_seconds=15,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=Path(home),
                         mandatory_case_ids={"cf-init-default"},
                         runner=self.timeout_cleanup_runner(verifier, cleanup_refused=cleanup_refused),
                     )
@@ -4529,7 +4801,7 @@ class GateAndReportTests(unittest.TestCase):
                 (self.corpus_root / "mutation.bin").write_bytes(b"bad")
                 raise verifier.SourceError("synthetic infrastructure failure")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             _module, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             runner = RaisingRunner(manifest.parent)
@@ -4540,7 +4812,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
                 runner=runner,
             )
@@ -4571,12 +4843,13 @@ class GateAndReportTests(unittest.TestCase):
                         "stderr": "",
                         "durationMs": 1,
                     }
-                (self.corpus_root / "unsafe-link").symlink_to(
-                    self.corpus_root / "corpus-manifest.json"
+                symlink_or_skip(
+                    self.corpus_root / "unsafe-link",
+                    self.corpus_root / "corpus-manifest.json",
                 )
                 raise verifier.SourceError("synthetic infrastructure failure")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             _module, manifest, evidence, report_path, ibcmd = self.synthetic_gate(root)
             exit_code, report = verifier.execute_gate(
@@ -4586,7 +4859,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
                 runner=SymlinkMutatingRunner(manifest.parent),
             )
@@ -4597,7 +4870,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertIsNone(report["corpusIntegrity"]["afterSha256"])
 
     def test_temporary_evidence_creation_error_is_a_source_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, _evidence, report_path, ibcmd = self.synthetic_gate(root)
             with mock.patch.object(
@@ -4615,12 +4888,12 @@ class GateAndReportTests(unittest.TestCase):
                         evidence_dir=None,
                         timeout_seconds=15,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=Path(home),
                         mandatory_case_ids={"cf-init-default"},
                     )
 
     def test_temporary_evidence_is_cleaned_when_report_write_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, _evidence, report_path, ibcmd = self.synthetic_gate(root)
             implicit = root / "implicit-evidence"
@@ -4650,14 +4923,14 @@ class GateAndReportTests(unittest.TestCase):
                         evidence_dir=None,
                         timeout_seconds=15,
                         repo_root=ROOT,
-                        home_root=Path.home(),
+                        home_root=Path(home),
                         mandatory_case_ids={"cf-init-default"},
                     )
 
             self.assertTrue(controlled.cleaned)
 
     def test_temporary_cleanup_failure_is_reported_and_never_leaves_pass_status(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, _evidence, report_path, ibcmd = self.synthetic_gate(root)
             implicit = root / "implicit-evidence"
@@ -4682,7 +4955,7 @@ class GateAndReportTests(unittest.TestCase):
                     evidence_dir=None,
                     timeout_seconds=15,
                     repo_root=ROOT,
-                    home_root=Path.home(),
+                    home_root=Path(home),
                     mandatory_case_ids={"cf-init-default"},
                 )
 
@@ -4693,7 +4966,7 @@ class GateAndReportTests(unittest.TestCase):
             self.assertEqual(json.loads(report_path.read_text(encoding="utf-8")), report)
 
     def test_version_mismatch_retains_the_completed_version_command_evidence(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             _verifier, manifest, evidence, report_path, ibcmd = self.synthetic_gate(
                 root, fake_mode="wrong-version"
@@ -4706,7 +4979,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -4719,14 +4992,15 @@ class GateAndReportTests(unittest.TestCase):
             version = report["provenance"]["versionCheck"]
             self.assertEqual(version["argv"], ["$IBCMD", "--version"])
             self.assertEqual(version["exitCode"], 0)
-            self.assertEqual(version["stdout"], "8.3.28.1\n")
-            self.assertEqual(version["stdoutSha256"], sha256(b"8.3.28.1\n"))
+            expected_stdout = "8.3.28.1" + os.linesep
+            self.assertEqual(version["stdout"], expected_stdout)
+            self.assertEqual(version["stdoutSha256"], sha256(expected_stdout.encode("utf-8")))
             self.assertEqual(report["summary"]["versionCommandCount"], 1)
             self.assertEqual(report["provenance"]["ibcmdSha256"], sha256(ibcmd.read_bytes()))
             self.assertEqual(report["coverage"]["processedCaseIds"], [])
 
     def test_missing_ibcmd_path_is_redacted_in_the_source_error_report(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             verifier, manifest, evidence, report_path, _ibcmd = self.synthetic_gate(root)
             missing_ibcmd = root / "missing-ibcmd"
@@ -4738,7 +5012,7 @@ class GateAndReportTests(unittest.TestCase):
                 evidence_dir=evidence,
                 timeout_seconds=15,
                 repo_root=ROOT,
-                home_root=Path.home(),
+                home_root=Path(home),
                 mandatory_case_ids={"cf-init-default"},
             )
 
@@ -4838,7 +5112,7 @@ class CliTests(unittest.TestCase):
             self.assertIn(option, result.stdout)
 
     def test_cli_preflight_source_error_is_exit_two_without_traceback(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as home:
             root = Path(tmp)
             gate_fixture = GateAndReportTests()
             _verifier, manifest, evidence, report_path, _ibcmd = (
@@ -4860,6 +5134,7 @@ class CliTests(unittest.TestCase):
                     str(evidence),
                 ],
                 cwd=ROOT,
+                env=dict(os.environ, HOME=home, USERPROFILE=home),
                 text=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -4869,6 +5144,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertNotIn("Traceback", result.stderr)
             self.assertIn("source error:", result.stderr)
+            self.assertNotIn("corpus root overlaps", result.stderr)
             self.assertFalse(report_path.exists())
 
     def test_main_rejects_preflight_source_error_without_traceback(self):
@@ -4912,7 +5188,7 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
 
 
-class DcsPublicationContractTests(unittest.TestCase):
+class DcsPublicationContractTests(CorpusTestCase):
     case_id = "dcs-compile-owned-template"
     body = "src/Reports/CorpusReport/Templates/CorpusTemplate/Ext/Template.xml"
 
@@ -5024,7 +5300,7 @@ class DcsPublicationContractTests(unittest.TestCase):
         return case,manifest
 
     def load_case(self, root, manifest):
-        return load_verifier().load_corpus(manifest,repo_root=ROOT,home_root=Path.home(),
+        return load_verifier().load_corpus(manifest,repo_root=ROOT,home_root=self.home_root,
                                           mandatory_case_ids={self.case_id})
 
     def test_load_corpus_accounts_for_intermediate_xml_and_both_real_publications(self):
@@ -5121,4 +5397,5 @@ class DcsPublicationContractTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
     unittest.main()

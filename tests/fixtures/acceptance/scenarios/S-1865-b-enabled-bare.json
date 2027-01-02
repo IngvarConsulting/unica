@@ -58,7 +58,8 @@
                 "startLine": 17,
                 "startColumn": 8,
                 "endLine": 17,
-                "endColumn": 23
+                "endColumn": 23,
+                "lineBase": 0
               }
             },
             "code": "UnusedLocalMethod",

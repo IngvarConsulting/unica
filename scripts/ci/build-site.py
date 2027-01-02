@@ -200,9 +200,10 @@ LARGE_PROFILES = ("large",)
 
 
 def record_large_memory(data: Path, line: str, results: Path, fresh: bool, site: str | None) -> str:
-    """Память ночного прогона: какую вершину линии `large` проверил последним.
+    """Память ночного прогона: какую вершину линии `large` проверил последним и чем кончил.
 
-    Ночной workflow читает её с сайта и пропускает линию, чья вершина на месте.
+    Ночной workflow читает её с сайта и пропускает вершину, если она на месте
+    и прошлый прогон зелёный. Поэтому память несёт и красные задания прогона.
     Пишет её только прогон `large`: у прогона по тегу профиль `release` без
     Windows, и будь тег памятью, ночь после него пропустила бы вершину, которую
     Windows не видел. Линия без такого прогона переносит память с сайта, иначе
@@ -215,6 +216,7 @@ def record_large_memory(data: Path, line: str, results: Path, fresh: bool, site:
         if run.get("profile") in LARGE_PROFILES:
             target.parent.mkdir(parents=True, exist_ok=True)
             memory = {key: run.get(key, "") for key in ("sha", "at", "run_url", "run_id", "profile")}
+            memory["failed_jobs"] = run.get("failed_jobs", [])
             target.write_text(json.dumps(memory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             return f"память large записана: {run.get('sha', '')[:7]}"
     if site and fetch(site, f"data/{line}/profiles/large.json", target):

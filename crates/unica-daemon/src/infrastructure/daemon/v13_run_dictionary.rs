@@ -102,7 +102,12 @@ fn reject_unavailable_run_for(
     }
     let requires_verified_runner = matches!(
         op.as_str(),
-        "debug-server.start" | "debug-server.stop" | "fetch" | "fetch.accept" | "test.yaxunit"
+        "debug-server.start"
+            | "debug-server.stop"
+            | "fetch"
+            | "fetch.accept"
+            | "test.yaxunit"
+            | "extensions.create"
     );
     let runner = (requires_verified_runner && compatible_runner()).then_some(&PINNED_RUNNER);
     match run_dictionary(runner)
@@ -131,7 +136,7 @@ fn reject_unavailable_run_for(
 /// вне тестов такое имя — неизвестная операция.
 #[cfg(test)]
 fn is_test_seam_operation(op: &str) -> bool {
-    op.starts_with("test.")
+    op.starts_with("test.") && op != super::v13_yaxunit::OP
 }
 
 #[cfg(not(test))]
@@ -197,6 +202,7 @@ fn dictionary_for(cwd: &Path, runner: &RunnerContract) -> DomainResult {
                     | RunIntent::ConfigurationApply
                     | RunIntent::ConfigurationReset
                     | RunIntent::ExtensionActivate
+                    | RunIntent::ExtensionCreate
             );
             let mut entry = json!({
                 "op": operation.name(),
@@ -238,7 +244,7 @@ fn reject_run_operation(op: &str, message: impl Into<String>) -> DomainResult {
 
 #[cfg(test)]
 mod medium_tests {
-    use super::super::v13_client_run::{prepare, Preparation};
+    use super::super::infobase::launch::{prepare, Preparation};
     use super::*;
     use crate::infrastructure::plugin_runtime::with_plugin_root_for_test;
     use sha2::{Digest, Sha256};
@@ -256,20 +262,40 @@ mod medium_tests {
         let checksum = format!("{:x}", Sha256::digest(provider_bytes));
         let cwd = Path::new("/workspace-does-not-exist");
         with_plugin_root_for_test(plugin.path(), || {
-            for (version, contents, available) in [
-                (PINNED_RUNNER.version, provider_bytes.as_slice(), true),
-                ("0.19.1", provider_bytes.as_slice(), false),
-                (PINNED_RUNNER.version, b"replaced runner".as_slice(), false),
+            for (version, contents, source, available) in [
+                (PINNED_RUNNER.version, provider_bytes.as_slice(), None, true),
+                (
+                    PINNED_RUNNER.version,
+                    provider_bytes.as_slice(),
+                    Some(false),
+                    true,
+                ),
+                (
+                    PINNED_RUNNER.version,
+                    provider_bytes.as_slice(),
+                    Some(true),
+                    false,
+                ),
+                ("0.19.1", provider_bytes.as_slice(), None, false),
+                (
+                    PINNED_RUNNER.version,
+                    b"replaced runner".as_slice(),
+                    None,
+                    false,
+                ),
             ] {
                 fs::write(&binary, contents).unwrap();
-                fs::write(
-                    &manifest,
-                    json!({"tools":[{"name":"v8-runner","version":version,
-                    "binaryPath":"runner-test-file","sha256":checksum}]})
-                    .to_string(),
-                )
-                .unwrap();
-                assert_eq!(debug_server_declared(cwd), PINNED_RUNNER.version == version);
+                let mut declaration = json!({"tools":[{"name":"v8-runner","version":version,
+                    "binaryPath":"runner-test-file","sha256":checksum}]});
+                if let Some(flag) = source {
+                    declaration["sourceManifest"] = json!(flag);
+                }
+                fs::write(&manifest, declaration.to_string()).unwrap();
+
+                assert_eq!(
+                    debug_server_declared(cwd),
+                    source != Some(true) && PINNED_RUNNER.version == version
+                );
                 let installed = installed_debug_server_runner(cwd);
                 assert_eq!(
                     installed.map(|tool| tool.program),
@@ -281,7 +307,7 @@ mod medium_tests {
                     .unwrap();
                 assert!(operations.iter().any(|row| row["op"] == "launch"));
                 assert!(operations.iter().any(|row| row["op"] == "fetch.drop"));
-                for op in ["fetch", "fetch.accept"] {
+                for op in ["fetch", "fetch.accept", "test.yaxunit"] {
                     assert_eq!(operations.iter().any(|row| row["op"] == op), available);
                     let request = InvocationRequest::new(
                         ToolIdentity::Run,

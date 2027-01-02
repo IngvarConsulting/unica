@@ -22,7 +22,7 @@ mod losses;
 use super::protocol::InvocationRequest;
 use super::v13_infobase_exports::{
     digest_optional_workspace_file, digest_required_workspace_file, missing_runner_rejection,
-    note_runner_warnings, resolve_bundled_runner, runner_envelope_refusal, runner_rejection,
+    note_config_warnings, resolve_bundled_runner, runner_envelope_refusal, runner_rejection,
     runner_start_rejection, valid_1c_identifier, CONFIG_NAME, LOCAL_CONFIG_NAME,
     RUNNER_OUTPUT_LIMIT,
 };
@@ -117,10 +117,30 @@ pub(super) struct PreparedSourceExport {
     drop: Option<String>,
     /// `fetch.accept`: the snapshot to check or adopt as the exchange base.
     accept: Option<String>,
-    git_before_pull: Option<losses::GitLocation>,
-    /// The call as made: the question about the infobase of another copy
-    /// repeats it.
-    call: Map<String, Value>,
+    replacement: Option<Replacement>,
+}
+
+#[derive(Debug, Clone)]
+struct Replacement {
+    source_set: String,
+    directory: PathBuf,
+    git: Option<losses::GitLocation>,
+}
+
+impl Replacement {
+    fn still_selected(&self, root: &Path, arguments: &ExportArguments) -> bool {
+        selected_source_set(root, arguments).is_some_and(|(name, path)| {
+            self.source_set == name
+                && normalize_path_identity(&path).is_ok_and(|directory| directory == self.directory)
+        })
+    }
+}
+
+fn replacement_changed() -> DomainResult {
+    reject(
+        RefusalCode::ConcurrentChange,
+        "the selected source directory changed after confirmation",
+    )
 }
 
 pub(super) enum Preparation {
@@ -285,7 +305,7 @@ impl PreparedSourceExport {
         // задаётся до допуска: вызов, ушедший в фоновую задачу, спросить уже
         // не может. Превью и чистый набор не спрашивают. Набор, который по
         // проекту не определить, разбирает исполнение своим отказом.
-        let git_before_pull = if force && !dry_run {
+        let replacement = if force && !dry_run {
             require_replacement_consent(&context.workspace_root, &arguments, request)?
         } else {
             None
@@ -298,8 +318,7 @@ impl PreparedSourceExport {
             fetch: false,
             drop: None,
             accept: None,
-            git_before_pull,
-            call: request.arguments().clone(),
+            replacement,
         })
     }
 
@@ -392,8 +411,7 @@ impl PreparedSourceExport {
             fetch: false,
             drop: None,
             accept: None,
-            git_before_pull: None,
-            call: request.arguments().clone(),
+            replacement: None,
         })
     }
 
@@ -434,6 +452,14 @@ impl PreparedSourceExport {
         SafeIdentityHash::from_sha256(hasher.finalize().into())
     }
 
+    fn bind_replacement(&self, runner: &super::runner::PinnedRunner) {
+        if let Some(target) = self.replacement.clone() {
+            let root = self.context.workspace_root.clone();
+            let arguments = self.arguments.clone();
+            runner.check_before_dispatch(move || target.still_selected(&root, &arguments));
+        }
+    }
+
     pub(super) fn execute(&self, cancellation: CancellationToken) -> DomainResult {
         if let Some(id) = &self.drop {
             return fetch::drop_snapshot(self, id, cancellation);
@@ -471,7 +497,14 @@ impl PreparedSourceExport {
             &self.context.cwd,
             OPERATION,
             cancellation,
-            |runner, cancellation| execute_with_runner(self, runner, cancellation),
+            |runner, cancellation| {
+                self.bind_replacement(runner);
+                let result = execute_with_runner(self, runner, cancellation);
+                if runner.dispatch_refused() {
+                    return replacement_changed();
+                }
+                result
+            },
         )
     }
 }
@@ -484,6 +517,23 @@ fn discover_context(request: &InvocationRequest) -> Result<WorkspaceContext, Dom
             format!("workspace discovery failed: {error}"),
         )
     })
+}
+
+fn parse_export_extension(
+    operation: &str,
+    args: &Map<String, Value>,
+) -> Result<Option<String>, DomainResult> {
+    match args.get("extension") {
+        None => Ok(None),
+        Some(Value::String(name)) if name.split('.').all(valid_1c_identifier) => {
+            Ok(Some(name.clone()))
+        }
+        Some(_) => Err(reject_at(
+            operation,
+            RefusalCode::BadValue,
+            format!("{operation} extension must be a 1C identifier or a dot-separated sequence of 1C identifiers"),
+        )),
+    }
 }
 
 fn parse_export_arguments(args: &Map<String, Value>) -> Result<ExportArguments, DomainResult> {
@@ -514,16 +564,7 @@ fn parse_export_arguments(args: &Map<String, Value>) -> Result<ExportArguments, 
             ))
         }
     };
-    let extension = match args.get("extension") {
-        None => None,
-        Some(Value::String(value)) if valid_1c_identifier(value) => Some(value.clone()),
-        Some(_) => {
-            return Err(reject(
-                RefusalCode::BadValue,
-                "pull extension must be a non-empty 1C identifier",
-            ))
-        }
-    };
+    let extension = parse_export_extension(OPERATION, args)?;
     Ok(ExportArguments {
         mode,
         source_set,
@@ -749,22 +790,6 @@ fn execute_with_resolved_runner(
     // Существование цели снимается до запуска: после записи раннером оно
     // уже не говорит, создана цель или обновлена.
     let existed_before = selected_target_exists(prepared, &root);
-    // Запись в базу другой копии — по согласию человека: исполнение над
-    // файловой базой сначала сверяется с превью раннера.
-    if !prepared.dry_run
-        && super::v13_infobase_another_copy::needs_preview(
-            &prepared.context.workspace_root,
-            &prepared.call,
-        )
-    {
-        if let Ok(preview) = invoke_runner(prepared, tool, runner, &cancellation, true, &[]) {
-            if let Some(refusal) =
-                super::v13_infobase_another_copy::refusal_for(OPERATION, &preview, &prepared.call)
-            {
-                return refusal;
-            }
-        }
-    }
     let choice_snapshot = (!prepared.dry_run && prepared.arguments.extension.is_some())
         .then(|| {
             let (_, directory) = selected_source_set(&root, &prepared.arguments)?;
@@ -776,6 +801,13 @@ fn execute_with_resolved_runner(
         .flatten();
     // Исполнение вызывает раннер один раз; цель пишет сам раннер, а правки
     // набора через Unica на это время исключены блокировкой рабочей области.
+    if prepared
+        .replacement
+        .as_ref()
+        .is_some_and(|target| !target.still_selected(&root, &prepared.arguments))
+    {
+        return replacement_changed();
+    }
     let envelope = match invoke_runner(prepared, tool, runner, &cancellation, prepared.dry_run, &[])
     {
         Ok(envelope) => envelope,
@@ -795,7 +827,10 @@ fn execute_with_resolved_runner(
         plan.existed = existed;
     }
     let reported = &envelope["data"]["losses"];
-    let mut git = prepared.git_before_pull.clone();
+    let mut git = prepared
+        .replacement
+        .as_ref()
+        .and_then(|target| target.git.clone());
     let mut result = if prepared.dry_run {
         // Полная выгрузка заменяет весь набор: превью называет, сколько
         // несохранённых в git правок она сотрёт, или что набор не под git.
@@ -926,7 +961,7 @@ fn invoke_runner(
         if envelope["data"]["provider_dispatched"] != false {
             note_partial_export(prepared, &mut result);
         }
-        note_runner_warnings(&mut result, &envelope);
+        note_config_warnings(&mut result, &envelope);
         result
     })
 }
@@ -1004,24 +1039,45 @@ fn require_replacement_consent(
     root: &Path,
     arguments: &ExportArguments,
     request: &InvocationRequest,
-) -> Result<Option<losses::GitLocation>, DomainResult> {
+) -> Result<Option<Replacement>, DomainResult> {
+    let call = request.arguments();
+    let answered = HumanChoice::has_target_confirmation(call);
     let Some((source_set, directory)) = selected_source_set(root, arguments) else {
-        return Ok(None);
+        return if answered {
+            Err(replacement_changed())
+        } else {
+            Ok(None)
+        };
     };
+    // Re-export uses its own private recipe and retains its existing question.
+    let target = if call.get("op").and_then(Value::as_str) == Some(OPERATION) {
+        Some(normalize_path_identity(&directory).map_err(|_| {
+            reject(
+                RefusalCode::InvalidState,
+                "the selected source directory cannot be resolved",
+            )
+        })?)
+    } else {
+        None
+    };
+    let identity = target
+        .as_ref()
+        .map(|path| path.as_os_str().as_encoded_bytes());
     let (local, git) =
         inspect_local_changes(&SystemProcessRunner, &directory, &CancellationToken::new())
             .map_err(|(code, error)| reject(code, error))?;
     match pull_unsaved_question(&source_set, local) {
         Some(question)
-            if !HumanChoice::is_confirmed(&question, "unica.run", request.arguments()) =>
+            if !HumanChoice::is_confirmed_for_target(&question, "unica.run", call, identity) =>
         {
-            Err(pull_unsaved_unconfirmed(
-                &source_set,
-                local,
-                request.arguments(),
-            ))
+            Err(pull_unsaved_unconfirmed(&source_set, local, call, identity))
         }
-        _ => Ok(git),
+        None if answered => Err(replacement_changed()),
+        _ => Ok(target.map(|directory| Replacement {
+            source_set,
+            directory,
+            git,
+        })),
     }
 }
 
@@ -1330,6 +1386,7 @@ fn pull_unsaved_confirmation(
     source_set: &str,
     local: LocalChanges,
     call: &Map<String, Value>,
+    target: Option<&[u8]>,
 ) -> Option<HumanChoice> {
     let question = pull_unsaved_question(source_set, local)?;
     let (description, cancel, facts) = match local {
@@ -1344,13 +1401,14 @@ fn pull_unsaved_confirmation(
             json!({"sourceSet": source_set, "underGit": false}),
         ),
     };
-    let mut choice = HumanChoice::confirmation(
+    let mut choice = HumanChoice::confirmation_for_target(
         PULL_UNSAVED_CODE,
         question,
         "Перезаписать исходники",
         description,
         "unica.run",
         call,
+        target,
     )
     .with_data(facts);
     choice.cancel_description = cancel;
@@ -1364,12 +1422,14 @@ fn pull_unsaved_unconfirmed(
     source_set: &str,
     local: LocalChanges,
     call: &Map<String, Value>,
+    target: Option<&[u8]>,
 ) -> DomainResult {
     let mut rejection = reject(
         RefusalCode::Cancelled,
         "pull with force:true replaces the whole source set, which has unsaved changes or is not under git; it runs only with the person's confirmation, it was not given, and the sources are unchanged",
     );
-    rejection.human_choice = pull_unsaved_confirmation(source_set, local, call).map(Box::new);
+    rejection.human_choice =
+        pull_unsaved_confirmation(source_set, local, call, target).map(Box::new);
     rejection
 }
 
@@ -1628,7 +1688,7 @@ fn applied_result(
     if !up_to_date {
         result.changed.push(json!({"path": target, "kind": state}));
     }
-    note_runner_warnings(&mut result, envelope);
+    note_config_warnings(&mut result, envelope);
     result
 }
 
@@ -1666,7 +1726,7 @@ fn preview_result(
         "args": {"op": OPERATION, "args": public_arguments(prepared), "dryRun": false},
         "reason": "execute with the current arguments",
     }));
-    note_runner_warnings(&mut result, envelope);
+    note_config_warnings(&mut result, envelope);
     result
 }
 
@@ -1753,6 +1813,15 @@ fn validate_envelope(
             format!("v8-runner {phase} reported an unknown export mode"),
         )
     })?;
+    if prepared.operation() == OPERATION
+        && prepared.arguments.mode == ExportMode::Full
+        && performed_mode != "full"
+    {
+        return Err(reject(
+            RefusalCode::InvalidResult,
+            format!("v8-runner {phase} did not confirm a full export for pull with force:true"),
+        ));
+    }
     let mode_reason = mode_reason(&data["mode_reason"]).map_err(|()| {
         reject(
             RefusalCode::InvalidResult,
@@ -2009,8 +2078,7 @@ mod medium_tests {
             fetch: false,
             drop: None,
             accept: None,
-            git_before_pull: None,
-            call: super::super::v13_infobase_another_copy::with_consent(&Map::new()),
+            replacement: None,
         }
     }
 
@@ -2078,6 +2146,33 @@ mod medium_tests {
             "warnings": [],
             "steps": [],
         })
+    }
+
+    /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+    #[test]
+    fn forced_pull_rejects_a_non_full_plan_or_receipt() {
+        let root = workspace();
+        let root = root.path();
+        for dry_run in [true, false] {
+            for mode in ["INCREMENTAL", "PARTIAL", "UNKNOWN"] {
+                let mut reply = envelope(root, "main", "FULL", None, !dry_run);
+                reply["data"]["mode"] = json!(mode);
+                let runner = SequenceRunner::new(vec![process(reply, true)]);
+                let request = prepared(root, ExportMode::Full, Some("main"), None, dry_run);
+                let result = run(root, &request, &runner);
+                assert!(!result.ok, "{mode} dry_run={dry_run}: {result:?}");
+                assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+                assert!(result.data.is_none() && result.changed.is_empty());
+                assert_eq!(runner.call_count(), 1);
+                assert_eq!(
+                    result
+                        .warnings
+                        .iter()
+                        .any(|w| w["code"] == "partial_export_possible"),
+                    !dry_run
+                );
+            }
+        }
     }
 
     fn failure(code: &str, message: &str) -> Value {
@@ -2357,15 +2452,9 @@ mod medium_tests {
         assert!(result.changed.is_empty());
     }
 
-    /// Живые конверты раннера 0.14.0: `pull` копии в базу другой рабочей копии
-    /// идёт с предупреждением раннера. Ответ называет его своим предупреждением
-    /// и выходом к своей базе, без прозы раннера. Проверяется путь
-    /// предупреждения, а не форма данных: конверт 0.14 без обязательного
-    /// в 0.15 `requested_mode` отвергается, поэтому поле добавлено в тесте
-    /// (`tests/fixtures/v8_runner_014/README.md`).
     /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
     #[test]
-    fn captured_pull_into_the_infobase_of_another_copy_names_it() {
+    fn pull_checks_the_receipt_without_a_separate_ownership_request() {
         let root = workspace();
         fs::create_dir_all(root.path().join("main")).unwrap();
         let target = normalize_path_identity(root.path()).unwrap().join("main");
@@ -2394,7 +2483,7 @@ mod medium_tests {
             &runner,
         );
         assert!(result.ok, "{result:?}");
-        super::super::v13_source_import::tests::assert_another_copy_is_named(&result);
+        assert!(result.human_choice.is_none());
 
         let runner = SequenceRunner::new(vec![process(applied, true)]);
         let result = run(
@@ -2403,18 +2492,9 @@ mod medium_tests {
             &runner,
         );
         assert!(result.ok, "{result:?}");
-        super::super::v13_source_import::tests::assert_another_copy_is_named(&result);
-
-        // Без согласия человека исполнение после превью отменяется с вопросом.
-        let mut unasked = prepared(root.path(), ExportMode::Full, Some("main"), None, false);
-        unasked.call = Map::new();
-        let runner = SequenceRunner::new(vec![process(preview, true)]);
-        let refused = run(root.path(), &unasked, &runner);
-        assert_eq!(refused.diagnostics[0]["code"], "cancelled", "{refused:?}");
-        assert_eq!(
-            refused.human_choice.as_deref().expect("a question").code,
-            "infobase.another_copy"
-        );
+        assert!(result.human_choice.is_none());
+        assert_eq!(runner.call_count(), 1);
+        assert!(!runner.joined_args(0).contains("--dry-run"));
     }
     /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
     #[test]
@@ -2548,10 +2628,40 @@ mod medium_tests {
             .joined_args(0)
             .ends_with("--extension Sales --dry-run"));
     }
+    /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+    /// rule: INV.RUNTIME.FETCH-LEAVES-THE-WORKING-COPY
+    #[test]
+    fn source_exports_reject_malformed_extension_names() {
+        let root = workspace();
+        for op in ["fetch", "pull"] {
+            for name in ["", ".A", "A.", "A..B", "A.1B", "A/B", r"A\B"] {
+                let request = InvocationRequest::new(
+                    ToolIdentity::Run,
+                    json!({"op": op, "args": {"sourceSet": "Sales", "extension": name}, "dryRun": true}),
+                    root.path().display().to_string(),
+                    7000,
+                )
+                .unwrap();
+                let parsed = if op == "fetch" {
+                    PreparedSourceExport::parse_fetch(&request)
+                } else {
+                    PreparedSourceExport::parse(&request)
+                };
+                let error = parsed
+                    .err()
+                    .unwrap_or_else(|| panic!("{op} accepted {name:?}"));
+                assert_eq!(error.diagnostics[0]["code"], "bad_value", "{error:?}");
+            }
+        }
+    }
+
     #[test]
     fn preview_accepts_cyrillic_extension_source_set_from_public_run_request() {
-        for name in ["Доработки", "ДемонстрационноеРасширениеПримера1"]
-        {
+        for name in [
+            "Доработки",
+            "ДемонстрационноеРасширениеПримера1",
+            "Демо.Документ",
+        ] {
             let root = workspace();
             let config = root.path().join(CONFIG_NAME);
             let yaml = fs::read_to_string(&config).unwrap().replace("Sales", name);
@@ -2575,6 +2685,7 @@ mod medium_tests {
             let result = run(root.path(), &prepared, &runner);
             assert!(result.ok, "{result:?}");
             assert_eq!(result.data.as_ref().unwrap()["plan"]["sourceSet"], name);
+            assert_eq!(result.data.as_ref().unwrap()["plan"]["extension"], name);
             assert_eq!(result.data.as_ref().unwrap()["plan"]["target"], name);
             assert!(runner
                 .joined_args(0)
@@ -3022,6 +3133,250 @@ mod medium_tests {
         .unwrap()
     }
 
+    mod repeated_force_pull {
+        use super::*;
+        use std::cell::Cell;
+        use std::collections::BTreeMap;
+
+        enum Step {
+            Preview,
+            Create,
+            TruncatedPreview,
+            PartialFailure,
+            Update,
+        }
+
+        // Менять файлы может только исполнитель, в момент вызова соответствующей команды.
+        struct Runner<'a> {
+            root: &'a Path,
+            step: Step,
+            called: Cell<bool>,
+        }
+
+        impl ProcessRunner for Runner<'_> {
+            fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
+                assert!(!self.called.replace(true), "pull started a second runner");
+                assert_eq!(command.cwd, self.root);
+                let preview = matches!(self.step, Step::Preview | Step::TruncatedPreview);
+                let config = self.root.join(CONFIG_NAME);
+                let mut expected = vec![
+                    "--config",
+                    config.to_str().unwrap(),
+                    "--json-message",
+                    "pull",
+                    "--force",
+                ];
+                if preview {
+                    expected.push("--dry-run");
+                }
+                assert_eq!(command.args, expected);
+
+                let target = self.root.join("main");
+                match self.step {
+                    Step::Preview | Step::TruncatedPreview => {}
+                    Step::Create => {
+                        fs::create_dir(&target).unwrap();
+                        fs::write(target.join("Configuration.xml"), b"version A").unwrap();
+                        fs::write(target.join("Old.bsl"), b"old").unwrap();
+                    }
+                    Step::PartialFailure => {
+                        fs::write(target.join("Configuration.xml"), b"partial").unwrap();
+                        return Ok(process(
+                            failure("platform_failure", "export interrupted"),
+                            false,
+                        ));
+                    }
+                    Step::Update => {
+                        fs::remove_file(target.join("Old.bsl")).unwrap();
+                        fs::write(target.join("Configuration.xml"), b"version B").unwrap();
+                        fs::write(target.join("New.bsl"), b"new").unwrap();
+                    }
+                }
+                let mut output = process(envelope(self.root, "main", "FULL", None, !preview), true);
+                output.stdout_truncated = matches!(self.step, Step::TruncatedPreview);
+                Ok(output)
+            }
+        }
+
+        // Учитываем и пустые каталоги, в том числе recovery внутри .unica-dump-guard-*.
+        fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+            let mut entries = BTreeMap::new();
+            let mut pending = vec![root.to_path_buf()];
+            while let Some(dir) = pending.pop() {
+                for entry in fs::read_dir(dir).unwrap() {
+                    let entry = entry.unwrap();
+                    let path = entry.path();
+                    let relative = path.strip_prefix(root).unwrap().to_path_buf();
+                    if relative == Path::new(".git") {
+                        continue;
+                    }
+                    let kind = entry.file_type().unwrap();
+                    if kind.is_dir() {
+                        entries.insert(relative, None);
+                        pending.push(path);
+                    } else {
+                        assert!(kind.is_file(), "{path:?}");
+                        entries.insert(relative, Some(fs::read(path).unwrap()));
+                    }
+                }
+            }
+            entries
+        }
+
+        struct Project {
+            dir: tempfile::TempDir,
+            initial: BTreeMap<PathBuf, Option<Vec<u8>>>,
+        }
+
+        impl Project {
+            fn after_first_pull() -> Self {
+                let dir = workspace();
+                git(dir.path(), &["init", "-q"]);
+                fs::create_dir(dir.path().join("Sales")).unwrap();
+                fs::write(dir.path().join("Sales/Configuration.xml"), b"neighbor").unwrap();
+                let initial = snapshot(dir.path());
+                let project = Self { dir, initial };
+
+                let call = project.preview(false);
+                let result = project.execute(call, Step::Create);
+                assert_receipt(&result, "created");
+                project.assert_files(b"version A", "Old.bsl", b"old");
+                project
+            }
+
+            fn execute(&self, call: Value, step: Step) -> DomainResult {
+                let root = self.dir.path();
+                let prepared = match prepare(&pull_request(root, call)) {
+                    Preparation::Ready(prepared) => prepared,
+                    Preparation::Rejected(error) => panic!("pull refused: {error:?}"),
+                    Preparation::NotApplicable => panic!("pull not recognized"),
+                };
+                let runner = Runner {
+                    root,
+                    step,
+                    called: Cell::new(false),
+                };
+                let result = execute_with_resolved_runner(
+                    &prepared,
+                    &runner,
+                    CancellationToken::new(),
+                    &tool(root),
+                    VERSION,
+                );
+                assert!(runner.called.get(), "{result:?}");
+                result
+            }
+
+            fn preview(&self, exists: bool) -> Value {
+                let before = snapshot(self.dir.path());
+                let result = self.execute(preview_call(), Step::Preview);
+                assert_eq!(snapshot(self.dir.path()), before);
+                assert!(result.ok && result.changed.is_empty(), "{result:?}");
+                let plan = &result.data.as_ref().unwrap()["plan"];
+                assert_eq!(plan["target"], "main");
+                assert_eq!(plan["targetExists"], exists);
+                assert_eq!(plan["localChanges"]["files"], if exists { 2 } else { 0 });
+                next_apply(&result)
+            }
+
+            fn confirm(&self, call: Value, before: &[u8]) -> Value {
+                let Preparation::Rejected(question) = prepare(&pull_request(self.dir.path(), call))
+                else {
+                    panic!("overwriting untracked files requires consent");
+                };
+                assert_eq!(question.diagnostics[0]["code"], "cancelled");
+                let choice = question.human_choice.unwrap();
+                assert_eq!(choice.code, "source.pull_unsaved");
+                assert_eq!(
+                    choice.data,
+                    Some(json!({"sourceSet":"main","underGit":true,"files":2}))
+                );
+                self.assert_files(before, "Old.bsl", b"old");
+                Value::Object(choice.options[0].arguments.clone())
+            }
+
+            fn assert_files(&self, config: &[u8], name: &str, bytes: &[u8]) {
+                let mut expected = self.initial.clone();
+                expected.insert("main".into(), None);
+                expected.insert("main/Configuration.xml".into(), Some(config.to_vec()));
+                expected.insert(Path::new("main").join(name), Some(bytes.to_vec()));
+                assert_eq!(snapshot(self.dir.path()), expected);
+            }
+        }
+
+        fn preview_call() -> Value {
+            json!({"op":"pull","args":{"force":true},"dryRun":true})
+        }
+
+        fn next_apply(result: &DomainResult) -> Value {
+            assert_eq!(result.next[0]["tool"], "unica.run");
+            let call = result.next[0]["args"].clone();
+            assert_eq!(
+                call,
+                json!({"op":"pull","args":{"force":true},"dryRun":false})
+            );
+            call
+        }
+
+        fn assert_receipt(result: &DomainResult, state: &str) {
+            assert!(result.ok, "{result:?}");
+            let data = result.data.as_ref().unwrap();
+            assert_eq!(data["sourceSet"], "main");
+            assert_eq!(data["target"], "main");
+            assert_eq!(data["state"], state);
+            assert_eq!(result.changed, vec![json!({"path":"main","kind":state})]);
+        }
+
+        /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+        /// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+        #[test]
+        fn confirmed_repeat_updates_the_same_set_without_leaving_recovery() {
+            let project = Project::after_first_pull();
+            let call = project.preview(true);
+            project.assert_files(b"version A", "Old.bsl", b"old");
+            let confirmed = project.confirm(call, b"version A");
+            let result = project.execute(confirmed, Step::Update);
+
+            assert_receipt(&result, "updated");
+            project.assert_files(b"version B", "New.bsl", b"new");
+        }
+
+        /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+        #[test]
+        fn truncated_repeat_preview_leaves_the_first_export_intact() {
+            let project = Project::after_first_pull();
+            let result = project.execute(preview_call(), Step::TruncatedPreview);
+
+            assert!(!result.ok, "{result:?}");
+            assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+            assert!(result.changed.is_empty() && result.artifacts.is_empty());
+            assert!(result.warnings.is_empty() && result.next.is_empty());
+            project.assert_files(b"version A", "Old.bsl", b"old");
+        }
+
+        /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+        /// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+        #[test]
+        fn failed_repeat_leaves_partial_files_and_offers_a_confirmed_retry() {
+            let project = Project::after_first_pull();
+            let call = project.preview(true);
+            project.assert_files(b"version A", "Old.bsl", b"old");
+            let confirmed = project.confirm(call, b"version A");
+            let failed = project.execute(confirmed, Step::PartialFailure);
+
+            assert!(!failed.ok, "{failed:?}");
+            assert_eq!(failed.diagnostics[0]["code"], "provider_unavailable");
+            assert_eq!(failed.warnings[0]["code"], "partial_export_possible");
+            project.assert_files(b"partial", "Old.bsl", b"old");
+
+            let retry = project.confirm(next_apply(&failed), b"partial");
+            let result = project.execute(retry, Step::Update);
+
+            assert_receipt(&result, "updated");
+            project.assert_files(b"version B", "New.bsl", b"new");
+        }
+    }
+
     /// Проект под git с набором `main`, сохранённым в коммите.
     fn committed_workspace() -> tempfile::TempDir {
         let root = workspace();
@@ -3178,6 +3533,74 @@ mod medium_tests {
             PreparedSourceExport::parse(&pull_request(root.path(), unasked.clone()))
                 .unwrap_or_else(|refused| panic!("{unasked} is not asked: {refused:?}"));
         }
+    }
+
+    /// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+    #[test]
+    fn confirmation_target_full_pull_tracks_the_directory() {
+        let root = committed_workspace();
+        let config = root.path().join(CONFIG_NAME);
+        let original = fs::read_to_string(&config).unwrap();
+        let set = |path: &str| {
+            fs::write(
+                &config,
+                original.replace("path: main", &format!("path: {path}")),
+            )
+            .unwrap()
+        };
+        let a = root.path().join("main/Configuration.xml");
+        let b = root.path().join("other/Configuration.xml");
+        fs::create_dir(root.path().join("other")).unwrap();
+        fs::write(&a, "A").unwrap();
+        fs::write(&b, "B").unwrap();
+        let parse = |call| PreparedSourceExport::parse(&pull_request(root.path(), call));
+        let first = parse(json!({"op":"pull","args":{"force":true},"dryRun":false})).unwrap_err();
+        let answer = Value::Object(first.human_choice.unwrap().options[0].arguments.clone());
+        set("./main");
+        let approved = parse(answer.clone()).unwrap();
+        let pinned = super::super::runner::PinnedRunner::default();
+        approved.bind_replacement(&pinned);
+        let cancellation = CancellationToken::new();
+        let lock = super::super::runner::lock_working_copy(root.path(), &cancellation).unwrap();
+        set("other");
+        drop(lock);
+        let runner = SequenceRunner::new(vec![]);
+        let result = run(root.path(), &approved, &runner);
+        assert_eq!(result.diagnostics[0]["code"], "concurrent_change");
+        assert_eq!(runner.call_count(), 0);
+        assert!(invoke_runner(
+            &approved,
+            &tool(root.path()),
+            &pinned,
+            &cancellation,
+            false,
+            &[]
+        )
+        .is_err());
+        assert!(pinned.dispatch_refused());
+        let refused = parse(answer.clone()).unwrap_err();
+        assert_eq!(refused.human_choice.unwrap().code, "source.pull_unsaved");
+        assert_eq!(fs::read_to_string(&a).unwrap(), "A");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "B");
+        git(root.path(), &["add", "other/Configuration.xml"]);
+        git(
+            root.path(),
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=",
+                "commit",
+                "-qm",
+                "clean B",
+            ],
+        );
+        assert_eq!(
+            parse(answer.clone()).unwrap_err().diagnostics[0]["code"],
+            "concurrent_change"
+        );
+        set("absent");
+        assert!(parse(answer).is_err());
     }
 
     /// Набор не под git: правки проверить нельзя, и полный `pull` спрашивает

@@ -108,37 +108,47 @@ impl HttpDownloader {
         // Сервер вправе забыть про диапазон и ответить `200` целым файлом. Так
         // делают зеркала и прокси. Дописать такой ответ к недокачанному файлу
         // значит склеить мусор, поэтому продолжаем только после `206`.
-        let resumed = response.status() == 206;
-        let mut output = if resumed {
-            OpenOptions::new().append(true).open(destination)?
+        let length = response.header("Content-Length");
+        let (mut output, mut saved, range_end, total) = if response.status() == 206 {
+            let range = response
+                .header("Content-Range")
+                .and_then(|value| resumed_range(value, received, length))
+                .ok_or_else(|| {
+                    BootstrapError::of(
+                        Failure::Network,
+                        format!(
+                            "invalid response range from {} for a prefix of {received} bytes",
+                            diagnostic_url(url)
+                        ),
+                    )
+                })?;
+            let file = OpenOptions::new().append(true).open(destination)?;
+            (file, received, Some(range.end), range.total)
         } else {
-            File::create(destination)?
+            let total = length.and_then(|value| value.parse::<u64>().ok());
+            (File::create(destination)?, 0, None, total)
         };
-        let start = if resumed { received } else { 0 };
-        // Сервер обещает длину остатка; вызывающему нужен весь файл.
-        let total = response
-            .header("Content-Length")
-            .and_then(|value| value.parse::<u64>().ok())
-            .map(|remaining| start + remaining);
-        observer.transferred(start, total);
+        observer.transferred(saved, total);
 
         let mut reader = response.into_reader();
         let mut buffer = vec![0_u8; CHUNK];
-        let mut moved = 0_u64;
         loop {
-            let read = reader.read(&mut buffer).map_err(|error| {
-                BootstrapError::of(
-                    Failure::Network,
-                    format!(
-                        "failed to read runtime asset {} after {} bytes: {error}",
-                        diagnostic_url(url),
-                        start + moved
-                    ),
-                )
-            })?;
+            // После последнего обещанного байта проверяем EOF. Даже если
+            // лишний байт пришёл отдельной порцией, в файл он не попадёт.
+            let capacity =
+                range_end.map_or(CHUNK, |end| (end - saved).clamp(1, CHUNK as u64) as usize);
+            let read = reader
+                .read(&mut buffer[..capacity])
+                .map_err(|error| incomplete_download(url, saved, total, error))?;
             if read == 0 {
                 break;
             }
+            let next = saved
+                .checked_add(read as u64)
+                .filter(|next| range_end.is_none_or(|end| *next <= end))
+                .ok_or_else(|| {
+                    incomplete_download(url, saved, total, "response exceeds its range")
+                })?;
             output.write_all(&buffer[..read]).map_err(|error| {
                 BootstrapError::of(
                     Failure::Disk,
@@ -148,12 +158,79 @@ impl HttpDownloader {
                     ),
                 )
             })?;
-            moved += read as u64;
-            observer.transferred(start + moved, total);
+            saved = next;
+            observer.transferred(saved, total);
         }
         output.sync_all()?;
+
+        // Ответ может быть полным в пределах своего диапазона, но не
+        // содержать весь хвост файла. Только готовая копия уходит на SHA-256.
+        // Для 206 с размером * конец диапазона не подтверждает конец файла.
+        // Следующая попытка продолжит с saved или получит 416 перед сверкой суммы.
+        if range_end.is_some() && total.is_none() {
+            return Err(incomplete_download(url, saved, total, "unknown full size"));
+        }
+        if range_end.is_some_and(|end| saved < end) || total.is_some_and(|size| saved < size) {
+            return Err(incomplete_download(url, saved, total, "missing bytes"));
+        }
         Ok(())
     }
+}
+
+struct ResumedRange {
+    /// Смещение сразу за последним байтом этого ответа.
+    end: u64,
+    total: Option<u64>,
+}
+
+fn resumed_range(value: &str, saved: u64, length: Option<&str>) -> Option<ResumedRange> {
+    fn decimal(value: &str) -> Option<u64> {
+        if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        value.parse().ok()
+    }
+
+    let (unit, range) = value.split_once(' ')?;
+    let (bounds, size) = range.split_once('/')?;
+    let (first, last) = bounds.split_once('-')?;
+    if saved == 0 || !unit.eq_ignore_ascii_case("bytes") || decimal(first)? != saved {
+        return None;
+    }
+
+    let end = decimal(last)?.checked_add(1)?;
+    if end <= saved || length.is_some_and(|len| decimal(len) != Some(end - saved)) {
+        return None;
+    }
+    let total = if size == "*" {
+        None
+    } else {
+        Some(decimal(size)?)
+    };
+    if total.is_some_and(|size| end > size) {
+        return None;
+    }
+    Some(ResumedRange { end, total })
+}
+
+fn incomplete_download(
+    url: &str,
+    saved: u64,
+    total: Option<u64>,
+    reason: impl std::fmt::Display,
+) -> BootstrapError {
+    let count = match total {
+        Some(size) => format!("{saved} of {size} bytes"),
+        None => format!("{saved} bytes"),
+    };
+    BootstrapError::of(
+        Failure::Network,
+        format!(
+            "incomplete runtime asset from {}: saved {count}: {reason}",
+            diagnostic_url(url)
+        ),
+    )
+    .with_cure(Failure::Network.cure())
 }
 
 /// Перевести сетевой отказ в отказ загрузчика: класс задаёт код выхода,
@@ -203,6 +280,8 @@ impl Downloader for HttpDownloader {
 
 #[cfg(test)]
 mod medium_tests {
+    mod partial_response;
+
     use super::*;
 
     use std::io::{BufRead, BufReader, Write};

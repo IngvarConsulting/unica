@@ -1100,9 +1100,9 @@ use unica_daemon_protocol::protocol_v5::{
 use unica_execution::invocation::normalized_arguments_hash;
 use unica_execution::receipt_ledger::{
     receipt_key_digest, request_scope_hash, CancelResolution, CommittedDirectPublication,
-    OriginalCutoffDescriptor, ReceiptKey, ReceiptLedgerPort, ReceiptRecordHeader, ReceiptState,
-    ReceiptTaskProjection, ReceiptTerminalOutcome, ReceiptVersion, RequestIdentity, ReserveOutcome,
-    ReservedPhase, ReservedReceipt, V5CanonicalTerminal, V5ToolIdentity,
+    OriginalCutoffDescriptor, ReceiptKey, ReceiptKeyDigest, ReceiptLedgerPort, ReceiptRecordHeader,
+    ReceiptState, ReceiptTaskProjection, ReceiptTerminalOutcome, ReceiptVersion, RequestIdentity,
+    ReserveOutcome, ReservedPhase, ReservedReceipt, V5CanonicalTerminal, V5ToolIdentity,
     MAX_RECEIPT_ENTITLEMENT_BYTES,
 };
 use unica_execution_contract::invocation::{DomainResult, InvocationFailure};
@@ -8589,6 +8589,7 @@ enum MaterializationRace {
 struct MaterializationRaceHooks {
     hold_point: Option<V5PausePoint>,
     hold_before_task: bool,
+    cancel_lock: mpsc::Sender<(ReceiptKeyDigest, bool)>,
     hold_cancel_write: bool,
     cancel_write_held: Mutex<mpsc::Sender<()>>,
     cancel_write_gate: (Mutex<bool>, std::sync::Condvar),
@@ -8600,15 +8601,23 @@ struct MaterializationRaceHooks {
     materialize_gate: (Mutex<bool>, std::sync::Condvar),
     start_gate: (Mutex<bool>, std::sync::Condvar),
     creates: AtomicUsize,
+    gate_timed_out: AtomicBool,
     fail_stopped: AtomicBool,
 }
 
 impl MaterializationRaceHooks {
-    fn wait_gate(gate: &(Mutex<bool>, std::sync::Condvar)) {
+    fn wait_gate(gate: &(Mutex<bool>, std::sync::Condvar)) -> bool {
         let (lock, changed) = gate;
-        let _ = changed
-            .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(30), |open| !*open)
+        let (open, _) = changed
+            .wait_timeout_while(lock.lock().unwrap(), TEST_STEP, |open| !*open)
             .unwrap();
+        *open
+    }
+
+    fn hold(&self, gate: &(Mutex<bool>, std::sync::Condvar)) {
+        if !Self::wait_gate(gate) {
+            self.gate_timed_out.store(true, Ordering::SeqCst);
+        }
     }
 
     fn open_gate(gate: &(Mutex<bool>, std::sync::Condvar)) {
@@ -8623,11 +8632,17 @@ impl V5RuntimeHooks<CanonicalInvocationHost> for MaterializationRaceHooks {
         self
     }
 
+    fn cancel_key_lock(&self, digest: &ReceiptKeyDigest, busy: &dyn Fn() -> bool) {
+        if !self.hold_before_task {
+            let _ = self.cancel_lock.send((digest.clone(), busy()));
+        }
+    }
+
     fn pause(&self, point: V5PausePoint, _deadline: Instant) -> Result<(), ReceiptLedgerError> {
         if Some(point) == self.hold_point && self.attempt_passes.fetch_add(1, Ordering::SeqCst) == 0
         {
             let _ = self.attempt_held.lock().unwrap().send(());
-            Self::wait_gate(&self.attempt_gate);
+            self.hold(&self.attempt_gate);
         }
         if self.hold_before_task
             && point == V5PausePoint::BeforeTaskStoreCreate
@@ -8635,17 +8650,17 @@ impl V5RuntimeHooks<CanonicalInvocationHost> for MaterializationRaceHooks {
         {
             // The handoff is committed, its Task does not exist yet.
             let _ = self.materializing.lock().unwrap().send(());
-            Self::wait_gate(&self.materialize_gate);
+            self.hold(&self.materialize_gate);
         }
         if point == V5PausePoint::AfterFalseCancelObservation {
-            Self::wait_gate(&self.start_gate);
+            self.hold(&self.start_gate);
         }
         if self.hold_cancel_write
             && point == V5PausePoint::BeforeTaskCancelWrite
             && !*self.cancel_write_gate.0.lock().unwrap()
         {
             let _ = self.cancel_write_held.lock().unwrap().send(());
-            Self::wait_gate(&self.cancel_write_gate);
+            self.hold(&self.cancel_write_gate);
         }
         Ok(())
     }
@@ -8660,7 +8675,7 @@ impl V5RuntimeHooks<CanonicalInvocationHost> for MaterializationRaceHooks {
             && self.creates.fetch_add(1, Ordering::SeqCst) == 0
         {
             let _ = self.materializing.lock().unwrap().send(());
-            Self::wait_gate(&self.materialize_gate);
+            self.hold(&self.materialize_gate);
         }
     }
 
@@ -8762,6 +8777,7 @@ fn cancel_during_task_materialization_by(
         entered: Mutex::new(entered_tx),
     });
     let (held_tx, held_rx) = mpsc::channel();
+    let (cancel_lock, cancel_lock_rx) = mpsc::channel();
     let (cancel_write_tx, cancel_write_rx) = mpsc::channel();
     let (started_tx, started_rx) = mpsc::channel();
     let (materializing_tx, materializing_rx) = mpsc::channel();
@@ -8774,6 +8790,7 @@ fn cancel_during_task_materialization_by(
             | MaterializationRace::PromisedAdmission => None,
         },
         hold_before_task: race == MaterializationRace::InlineCutoffMarkedBeforeTask,
+        cancel_lock,
         hold_cancel_write: cancel_races_start,
         cancel_write_held: Mutex::new(cancel_write_tx),
         cancel_write_gate: (Mutex::new(false), std::sync::Condvar::new()),
@@ -8785,6 +8802,7 @@ fn cancel_during_task_materialization_by(
         materialize_gate: (Mutex::new(false), std::sync::Condvar::new()),
         start_gate: (Mutex::new(false), std::sync::Condvar::new()),
         creates: AtomicUsize::new(0),
+        gate_timed_out: AtomicBool::new(false),
         fail_stopped: AtomicBool::new(false),
     });
     let canonical_runtime = Arc::new(V5CanonicalInvocationRuntime::new(
@@ -8874,14 +8892,20 @@ fn cancel_during_task_materialization_by(
     let mut cancel_session = owner
         .connect_peer_before(Instant::now() + TEST_STEP)
         .expect("connect the cancel session");
+    let expected_digest = receipt_key_digest(&key);
     let cancel_key = key.clone();
     let cancel = thread::spawn(move || match cancel_by {
         CancelBy::ExactKey => cancel_session.cancel_invocation(cancel_key),
         CancelBy::TaskId => cancel_session.cancel_task(task_id),
     });
-    // A cancel that does not wait for the handoff lands in the window now.
-    thread::sleep(Duration::from_millis(200));
-    MaterializationRaceHooks::open_gate(&hooks.materialize_gate);
+
+    // Между созданием записи и публикацией связи отмена встречает занятый ключ.
+    let contention = (!hooks.hold_before_task).then(|| {
+        let observed = cancel_lock_rx.recv_timeout(TEST_STEP);
+        MaterializationRaceHooks::open_gate(&hooks.materialize_gate);
+        observed
+    });
+
     if cancel_races_start {
         cancel_write_rx
             .recv_timeout(TEST_STEP)
@@ -8893,16 +8917,20 @@ fn cancel_during_task_materialization_by(
         MaterializationRaceHooks::open_gate(&hooks.cancel_write_gate);
     }
 
-    let cancelled = cancel
-        .join()
-        .expect("cancel thread")
-        .expect("cancel answered");
+    let cancelled = cancel.join();
+    if hooks.hold_before_task {
+        // До создания записи ключ свободен. Сначала отмена помечает передачу.
+        MaterializationRaceHooks::open_gate(&hooks.materialize_gate);
+    }
+    let cancelled = cancelled.expect("cancel thread").expect("cancel answered");
+
     if let Some(submit) = submit.take() {
         answered = Some(submitted_task_snapshot(
             submit.join().expect("submit thread"),
         ));
     }
     assert_eq!(answered.expect("submit answered").task_id(), task_id);
+
     MaterializationRaceHooks::open_gate(&hooks.attempt_gate);
     MaterializationRaceHooks::open_gate(&hooks.start_gate);
     assert!(
@@ -8915,11 +8943,13 @@ fn cancel_during_task_materialization_by(
         ),
         "{race:?}/{cancel_by:?}: the cancel reaches the Task: {cancelled:?}"
     );
+
     let terminal = wait_task_terminal(&mut owner, task_id, Duration::from_secs(30));
     assert!(
         matches!(terminal, V5DaemonTaskSnapshot::Cancelled { .. }),
         "{race:?}/{cancel_by:?}: the Task ends cancelled: {terminal:?}"
     );
+
     let recovered = owner
         .recover_invocation_receipt(key)
         .expect("recover the call");
@@ -8932,6 +8962,7 @@ fn cancel_during_task_materialization_by(
         ),
         "{race:?}: recovery reads the Task, not a stray cancel row: {recovered:?}"
     );
+
     if inline || cancel_races_start {
         // The execution was already running, or may be: the cancel stops it.
         assert_eq!(
@@ -8948,10 +8979,12 @@ fn cancel_during_task_materialization_by(
         );
         assert_eq!(service.executions.load(Ordering::SeqCst), 0);
     }
+
     assert!(
         !hooks.fail_stopped.load(Ordering::SeqCst),
         "{race:?}/{cancel_by:?}: the daemon stopped"
     );
+
     drop(owner);
     drop(admission);
     stop.store(true, Ordering::SeqCst);
@@ -8959,6 +8992,16 @@ fn cancel_during_task_materialization_by(
         .join()
         .expect("daemon thread did not panic")
         .expect("daemon exits cleanly");
+
+    assert!(
+        !hooks.gate_timed_out.load(Ordering::SeqCst),
+        "{race:?}/{cancel_by:?}: the fixture released a gate on timeout"
+    );
+    if let Some(observation) = contention {
+        let (digest, busy) = observation.expect("cancel reached the key lock");
+        assert_eq!(digest, expected_digest, "{race:?}/{cancel_by:?}: wrong key");
+        assert!(busy, "{race:?}/{cancel_by:?}: cancel missed the handoff");
+    }
 }
 
 /// rule: INV.APP.DAEMON-INVOCATION-OWNERSHIP

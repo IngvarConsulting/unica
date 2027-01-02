@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -84,6 +85,14 @@ class DesignerTests(unittest.TestCase):
             self.assertNotEqual(bench.identity(state(**changes), False), original)
         self.assertEqual(bench.identity(state(attached=True), True), original)
 
+    def test_optional_attachment_still_requires_an_observed_boolean(self):
+        for value in (None, 0, "true", 1):
+            with self.subTest(value=value), self.assertRaises(RuntimeError):
+                bench.identity(state(attached=value), None)
+        for value in (True, False):
+            self.assertEqual(bench.identity(state(attached=value), None),
+                             bench.identity(state(attached=value), value))
+
     def test_push_failure_stops_before_launch(self):
         host = Mock()
         host.run.side_effect = [{"plan": {"steps": [STEP]}}, RuntimeError("push failed")]
@@ -106,10 +115,15 @@ class DesignerTests(unittest.TestCase):
               patch.object(bench, "thin_client", client),
               patch.object(bench, "edit"),
               patch.object(bench, "observe", side_effect=lambda *args: bench.CLOCK())):
-            read = Mock()
-            bench.cycle(host, Path(directory), read, 2)
-        self.assertEqual(read.call_args_list, [call(True), call(False), call(False), call(True)])
-        self.assertEqual(events, ["preview", "push", "launch", "exit", "preview", "push"])
+            for attached in (True, False):
+                with self.subTest(attached=attached):
+                    events.clear()
+                    read = Mock(return_value=attached)
+                    row = bench.cycle(host, Path(directory), read, 2)
+                    self.assertIs(row["attached"], attached)
+                    self.assertEqual(read.call_args_list,
+                                     [call(True), call(None), call(attached), call(True)])
+                    self.assertEqual(events, ["preview", "push", "launch", "exit", "preview", "push"])
 
     def replies(self, events):
         def run(op, args, dry=False):
@@ -150,6 +164,66 @@ class DesignerTests(unittest.TestCase):
             marker.write_text("old", encoding="utf8")
             with self.assertRaisesRegex(RuntimeError, "different version"):
                 bench.observe(marker, "new", bench.CLOCK() + 1)
+
+    def test_measure_separates_preparation_polls_and_runner_observations(self):
+        pending = []
+
+        def respond(method, params):
+            if method == "initialize":
+                return {}
+            self.assertEqual(method, "tools/call")
+            args = params["arguments"]
+            if params["name"] == "unica.task.result":
+                self.assertEqual(args["taskId"], "t")
+                data = pending.pop(0)
+            else:
+                self.assertEqual(params["name"], "unica.run")
+                self.assertFalse(pending)
+                data = dict(op=args["op"], dryRun=args["dryRun"])
+                if args["op"] == "launch":
+                    data.update(pid=17)
+                elif args["op"] == "push" and args["dryRun"]:
+                    data.update(plan={"steps": [STEP]})
+                elif args["op"] == "push":
+                    pending.extend([{"task": {"taskId": "t", "status": "working"}},
+                                    dict(data, **push())])
+                    data = {"task": {"taskId": "t", "status": "queued"}}
+            return {"structuredContent": {"ok": True, "data": data}}
+
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(bench.threading, "Thread"),
+              patch.object(bench.Designer, "request", side_effect=respond),
+              patch.object(bench.Designer, "send"),
+              patch.object(bench, "session") as session,
+              patch.object(bench, "provision", return_value={}),
+              patch.object(bench, "status", return_value=("same", True)) as status,
+              patch.object(bench, "thin_client"),
+              patch.object(bench, "edit"),
+              patch.object(bench, "observe", side_effect=lambda *args: bench.CLOCK())):
+            root = Path(directory)
+            for file in ["unica.exe", "v8-runner-windows-x86_64/v8-runner.exe"]:
+                path = root / "bin/win-x64" / file
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            session.return_value.__enter__.return_value = bench.Designer(None, root)
+            report = bench.measure(root, root, "8.5.4.2028", 1)
+            rows = [json.loads(line) for line in (root / "cycles.jsonl").read_bytes().splitlines()]
+
+        self.assertFalse(pending)
+        prep = report["preparation"]
+        self.assertEqual(prep["create"], {"mcp.infobase.create.preview": 1,
+                                          "mcp.infobase.create.execute": 1})
+        update = {"mcp.push.preview": 1, "mcp.push.execute": 1, "mcp.task.result": 2}
+        self.assertEqual(prep["firstUpdate"]["requests"], update)
+        self.assertEqual(prep["retainedUpdate"]["requests"], {**update, "runner.agent.status": 1})
+        self.assertEqual(status.call_count, 13)
+        self.assertEqual([r["warmup"] for r in rows], [True, False, False])
+        for row in rows:
+            self.assertEqual(row["requests"], {
+                "mcp.push.preview": 2, "mcp.push.execute": 2, "mcp.launch.execute": 1,
+                "mcp.task.result": 4, "runner.agent.status": 4,
+            })
+        self.assertEqual(report["unobserved"], ["runnerPushProcesses", "sourceFileReads"])
 
     def test_summary_excludes_the_warmup(self):
         fields = ("preview", "push", "launch", "status", "enter", "tail", "ready",

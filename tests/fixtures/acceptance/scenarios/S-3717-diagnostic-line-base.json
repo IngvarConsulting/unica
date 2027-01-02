@@ -1,0 +1,28 @@
+{
+  "id": "S-3717-diagnostic-line-base",
+  "issue": 3717,
+  "area": "Код BSL",
+  "task": "Прочитать находку на второй физической строке модуля и узнать основание нумерации её диапазона.",
+  "workspace": "tests/fixtures/acceptance/workspace-diagnostics",
+  "profile": "delivery",
+  "driver": "bsl-analyzer-diagnostics",
+  "evaluation": "plain",
+  "wire": [
+    {
+      "tool": "unica.check",
+      "args": {"at": "main:CommonModule.Пример"},
+      "expect": ["ok"],
+      "status": "passed",
+      "validators": ["bsl"],
+      "diagnostic": "UnusedLocalVariable",
+      "assertions": [
+        {"pointer": "/data/diagnostics/0/focus/kind", "eq": "sourceRange"},
+        {"pointer": "/data/diagnostics/0/focus/range/startLine", "eq": 1},
+        {"pointer": "/data/diagnostics/0/focus/range/startColumn", "eq": 10},
+        {"pointer": "/data/diagnostics/0/focus/range/endLine", "eq": 1},
+        {"pointer": "/data/diagnostics/0/focus/range/endColumn", "eq": 16},
+        {"pointer": "/data/diagnostics/0/focus/range/lineBase", "eq": 0}
+      ]
+    }
+  ]
+}

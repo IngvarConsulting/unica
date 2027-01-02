@@ -285,6 +285,7 @@ pub struct MetadataFocus {
 pub enum DiagnosticFocus {
     Target,
     SourceRange {
+        #[serde(serialize_with = "serialize_focus_range")]
         range: DiagnosticRange,
     },
     Metadata {
@@ -294,6 +295,25 @@ pub enum DiagnosticFocus {
         #[serde(skip_serializing_if = "Option::is_none")]
         language: Option<String>,
     },
+}
+
+fn serialize_focus_range<S>(range: &DiagnosticRange, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FocusRange<'a> {
+        #[serde(flatten)]
+        range: &'a DiagnosticRange,
+        line_base: u8,
+    }
+
+    FocusRange {
+        range,
+        line_base: 0,
+    }
+    .serialize(serializer)
 }
 
 impl From<MetadataFocus> for DiagnosticFocus {
@@ -867,6 +887,35 @@ mod tests {
                 "endLine": 0,
                 "endColumn": 9
             })
+        );
+    }
+
+    /// rule: INV.APP.DIAGNOSTIC-FOCUS
+    #[test]
+    fn source_focus_reports_the_base_of_a_first_line_caret() {
+        let range = DiagnosticRange {
+            start_line: 0,
+            start_column: 2,
+            end_line: 0,
+            end_column: 2,
+        };
+
+        assert_eq!(
+            serde_json::to_value(DiagnosticFocus::SourceRange { range }).unwrap(),
+            json!({
+                "kind": "sourceRange",
+                "range": {
+                    "startLine": 0,
+                    "startColumn": 2,
+                    "endLine": 0,
+                    "endColumn": 2,
+                    "lineBase": 0
+                }
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticFocus::Target).unwrap(),
+            json!({"kind": "target"})
         );
     }
 

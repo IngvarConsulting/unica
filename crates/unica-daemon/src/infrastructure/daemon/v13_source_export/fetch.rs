@@ -158,16 +158,7 @@ impl PreparedSourceExport {
                 ))
             }
         };
-        let extension = match args.get("extension") {
-            None => None,
-            Some(Value::String(value)) if valid_1c_identifier(value) => Some(value.clone()),
-            Some(_) => {
-                return Err(reject_fetch(
-                    RefusalCode::BadValue,
-                    "fetch extension must be a non-empty 1C identifier",
-                ))
-            }
-        };
+        let extension = parse_export_extension(FETCH, args)?;
         let context = discover_context(request).map_err(retag)?;
         Ok(Self {
             arguments: ExportArguments {
@@ -181,8 +172,7 @@ impl PreparedSourceExport {
             fetch: true,
             drop: None,
             accept: None,
-            git_before_pull: None,
-            call: request.arguments().clone(),
+            replacement: None,
         })
     }
 }
@@ -245,8 +235,7 @@ impl PreparedSourceExport {
             fetch: true,
             drop: (operation == FETCH_DROP).then(|| id.clone()),
             accept: (operation == FETCH_ACCEPT).then_some(id),
-            git_before_pull: None,
-            call: request.arguments().clone(),
+            replacement: None,
         })
     }
 }
@@ -751,7 +740,7 @@ fn execute_with_tool(
     result
         .changed
         .push(json!({"path": snapshot, "kind": "created"}));
-    note_runner_warnings(&mut result, &envelope);
+    note_config_warnings(&mut result, &envelope);
     result.warnings.append(&mut warnings);
     result
 }
@@ -838,7 +827,7 @@ fn preview(
         "args": {"op": FETCH, "args": fetch_arguments(prepared), "dryRun": false},
         "reason": "execute with the current arguments",
     }));
-    note_runner_warnings(&mut result, &envelope);
+    note_config_warnings(&mut result, &envelope);
     result
 }
 

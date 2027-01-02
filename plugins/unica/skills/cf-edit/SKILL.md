@@ -85,8 +85,10 @@ allowed-tools:
 у корня нет.
 Эти правки описаны в `/unica:interface-edit`.
 
-`panels.set` и `homePage.set` заменяют документ целиком: что не названо,
-того не будет. Текущая раскладка лежит в `view` корня, в `panels` и
+`panels.set` и `homePage.set` заменяют раскладку целиком. Пропущенная
+колонка станет пустой. Если не передать `mainSectionCommandInterface`,
+положение команд основного раздела сохранится. Текущая раскладка лежит
+в `view` корня, в `panels` и
 `homePage`, и принимается операцией обратно как есть. Если в `panels` есть
 `unknown` — панели, которых Unica не знает, — `panels.set` отказывает, а не
 теряет их. У корня расширения
@@ -133,6 +135,12 @@ allowed-tools:
 }
 ```
 
+В Git-проекте план удаления использует снимок после `git add`. Если нового
+объекта нет в индексе или удаление затронет изменения состава конфигурации
+вне индекса, подготовка плана завершится отказом. Предложи пользователю
+проверить изменения и добавить в индекс объект и его регистрацию.
+После этого запроси план заново. Коммит не требуется.
+
 Перед удалением роли, общей формы, хранилища настроек или языка основной
 конфигурации проверь назначения в корне. Если объект назначен, отказ
 покажет адрес, например `main:Configuration`, и имя свойства.
@@ -166,14 +174,31 @@ allowed-tools:
 `height` по умолчанию 10, `common` — видимость для ролей вне списка, по
 умолчанию `true`.
 
+Чтобы переместить команды основного раздела, прочитайте `main:Configuration`.
+Скопируйте `data.props.homePage` в `args.values` и измените только
+`mainSectionCommandInterface`. Сохраните шаблон и колонки с настройками
+видимости. В `main:Configuration.Can.homePage.set` список значений доступен
+в `data.props.contract.argsSchema.properties.values.properties.mainSectionCommandInterface.enum`.
+
+- `Top` — сверху.
+- `Bottom` — снизу.
+- `DontUse` — не показывать. Это значение возвращается и для страницы
+  без явной настройки. Если самой страницы нет, `homePage` равен `null`.
+
+Если у элемента `MACommandInterfaceDisplays` есть дополнительные атрибуты
+или одноимённый элемент принадлежит другому пространству имён, `homePage.set`
+возвращает `invalid_source` на этапе предпросмотра. Файл остаётся без изменений
+даже при смене только шаблона.
+
 ```json
 {
   "op": "homePage.set",
   "args": {"values": {
     "template": "TwoColumnsEqualWidth",
-    "left": [{"form": "CommonForm.РабочийСтол", "height": 15,
-              "common": false, "roles": [{"role": "Role.Менеджер", "visible": true}]}],
-    "right": [{"form": "Catalog.Товары.Form.ФормаСписка"}]
+    "mainSectionCommandInterface": "Bottom",
+    "left": [{"form": "main:CommonForm.ОбщаяФорма", "height": 15,
+              "common": false, "roles": [{"role": "Role.SalesReader", "visible": true}]}],
+    "right": [{"form": "main:DataProcessor.Обработка.Form.Форма"}]
   }}
 }
 ```
