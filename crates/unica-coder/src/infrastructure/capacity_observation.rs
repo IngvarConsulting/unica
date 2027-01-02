@@ -337,11 +337,12 @@ impl Drop for CapacityWriterGuard {
         // Normal short-lived daemons must not discard the entire interval.
         // Diagnostic I/O cannot hold shutdown indefinitely if the filesystem stalls.
         let _ = self.stop.send(());
-        if !matches!(
-            self.flushed.recv_timeout(SHUTDOWN_FLUSH_WAIT),
-            Ok(CapacityFlushResult::Saved | CapacityFlushResult::Unauthorized)
-        ) {
-            eprintln!("local capacity observation: shutdown snapshot was not saved");
+        match self.flushed.recv_timeout(SHUTDOWN_FLUSH_WAIT) {
+            Ok(CapacityFlushResult::Saved | CapacityFlushResult::Unauthorized) => {}
+            Ok(CapacityFlushResult::WriteFailed) => {
+                eprintln!("local capacity observation: shutdown snapshot was not saved");
+            }
+            Err(_) => eprintln!("local capacity observation: shutdown was not acknowledged"),
         }
     }
 }
@@ -443,11 +444,18 @@ fn background_flush_loop(
             write_failure_reported = result == CapacityFlushResult::WriteFailed;
         }
         if stopping {
-            // Unix directory clones share the lock's open file description.
-            // End every retained access before acknowledging ownership release.
             drop(retained);
+            // A child between fork and exec can still hold the same open file
+            // description. Closing our descriptors alone would leave it locked.
+            if let Err(error) = writer_lock.unlock() {
+                eprintln!("local capacity observation: failed to release writer lock: {error}");
+                return;
+            }
             drop(writer_lock);
-            let _ = flushed.send(result);
+
+            if flushed.send(result).is_err() {
+                return;
+            }
             #[cfg(any(test, feature = "test-support"))]
             if let Some(after_ack) = after_ack {
                 after_ack(result);
@@ -694,6 +702,9 @@ mod tests {
         let writer_lock =
             open_state_ownership_lock(&directory, OsStr::new(WRITER_LOCK_NAME)).unwrap();
         writer_lock.try_lock_exclusive().unwrap();
+        drop(directory);
+        // Model the descriptor a concurrently spawned child retains until exec.
+        let inherited = writer_lock.try_clone().unwrap();
 
         let observer = Arc::new(CapacityObserver::default());
         observer.record_find(42, 1, true);
@@ -715,7 +726,15 @@ mod tests {
             completed.recv_timeout(SHUTDOWN_FLUSH_WAIT),
             Ok(CapacityFlushResult::Unauthorized)
         ));
+
+        let replacement = start_background_writer(
+            &state,
+            Arc::new(CapacityObserver::default()),
+            Arc::new(|| false),
+        );
+        drop(inherited);
         worker.join().unwrap();
+        drop(replacement.expect("the inherited descriptor must not extend ownership"));
         assert_eq!(
             std::fs::read(state.path().join(DIRECTORY_NAME).join(SNAPSHOT_NAME)).unwrap(),
             before
@@ -775,12 +794,19 @@ mod tests {
                 })),
             )
             .unwrap();
-            assert!(start_background_writer(
+
+            let conflict = start_background_writer(
                 &state,
                 Arc::new(CapacityObserver::default()),
                 Arc::new(|| true),
             )
-            .is_err());
+            .err()
+            .expect("a second writer acquired ownership before shutdown");
+            assert!(
+                unica_workspace::state_fs::is_file_lock_contended(&conflict),
+                "{conflict}"
+            );
+
             // A fixture-owned directory makes the final staging file creation fail.
             let failed_stage = state.path().join(DIRECTORY_NAME).join(STAGING_NAME);
             if expected == CapacityFlushResult::WriteFailed {
@@ -797,11 +823,15 @@ mod tests {
                 Arc::new(CapacityObserver::default()),
                 Arc::new(|| true),
             );
+
             // Always release and join the parked worker before checking the result.
-            resume.send(()).unwrap();
+            let resumed = resume.send(());
             worker.join().unwrap();
-            assert_eq!(observed.unwrap(), expected);
-            assert!(replacement.is_ok(), "{expected:?}: {:?}", replacement.err());
+            assert_eq!(observed.expect("shutdown was not acknowledged"), expected);
+            resumed.expect("worker returned before the replacement attempt");
+            drop(replacement.unwrap_or_else(|error| {
+                panic!("replacement failed after acknowledged {expected:?} shutdown: {error}")
+            }));
         }
     }
 
