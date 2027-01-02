@@ -3598,6 +3598,18 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         self.project_holder_reply(&before, reply, deadline)
     }
 
+    fn cancel_stripe(&self, digest: &ReceiptKeyDigest) -> MutexGuard<'_, ()> {
+        #[cfg(feature = "test-support")]
+        self.hooks.cancel_key_lock(digest, &|| {
+            matches!(
+                self.submit_fences.stripe_mutex(digest).try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            )
+        });
+
+        self.submit_fences.stripe(digest)
+    }
+
     fn cancel_invocation_canonical(
         &self,
         key: ReceiptKey,
@@ -3652,7 +3664,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         // gate, never inside it.
         let digest = crate::receipt_ledger::receipt_key_digest(&key);
         let step = {
-            let _stripe = self.submit_fences.stripe(&digest);
+            let _stripe = self.cancel_stripe(&digest);
             {
                 let _task_terminal_gate = self
                     .task_terminal_coordinator
@@ -6881,9 +6893,7 @@ impl<H: InvocationHost> V5ReceiptRuntime<H> {
         // through its link after it, never a half-published Task (#1399).
         // Taken before the terminal gate, never inside it.
         let digest = self.stored_task_key_digest(task_id, deadline)?;
-        let _key_lock = digest
-            .as_ref()
-            .map(|digest| self.submit_fences.stripe(digest));
+        let _key_lock = digest.as_ref().map(|digest| self.cancel_stripe(digest));
         // An attempt still running in this process ends a Task that has not
         // begun itself once it hears the cancel, as after an exact-key cancel:
         // a terminal published here would move the Task under it. Only a Task

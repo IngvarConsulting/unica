@@ -818,12 +818,16 @@ impl Default for SubmitFences {
 impl SubmitFences {
     /// Замок ключа: под ним резерв квитанции и постановка преграды.
     pub(super) fn stripe(&self, digest: &ReceiptKeyDigest) -> MutexGuard<'_, ()> {
+        self.stripe_mutex(digest)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn stripe_mutex(&self, digest: &ReceiptKeyDigest) -> &Mutex<()> {
         let index = digest.as_str().bytes().take(4).fold(0usize, |hash, byte| {
             hash.wrapping_mul(31).wrapping_add(byte.into())
         }) % self.stripes.len();
-        self.stripes[index]
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        &self.stripes[index]
     }
 
     fn table(&self) -> MutexGuard<'_, HashMap<ReceiptKeyDigest, std::time::Instant>> {

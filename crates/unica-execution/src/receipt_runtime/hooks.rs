@@ -9,6 +9,8 @@
 //! runtime can be observed or paused.
 
 use super::ports::InvocationHost;
+#[cfg(feature = "test-support")]
+use super::ReceiptKeyDigest;
 use super::V5ReceiptRuntime;
 use crate::invocation_store_v5::V5StoredInvocationRecord;
 use crate::receipt_ledger::{
@@ -186,6 +188,10 @@ pub trait V5RuntimeHooks<H: InvocationHost>: Send + Sync {
     }
 
     // --- observation ---
+
+    /// Проверка конкуренции за ключ перед захватом блокировки отменой.
+    #[cfg(feature = "test-support")]
+    fn cancel_key_lock(&self, digest: &ReceiptKeyDigest, busy: &dyn Fn() -> bool) {}
 
     /// Observes a real authenticated Task wait before its result is awaited.
     fn wait_task_received(&self, task_id: unica_execution_contract::invocation::TaskId) {}
