@@ -146,7 +146,7 @@ fn a_development_checkout_has_nothing_to_prefetch_and_says_so() {
         plugin_root.join("runtime-manifest.json"),
         serde_json::to_vec(&serde_json::json!({
             "schemaVersion": 2,
-            "pluginVersion": "0.8.0",
+            "pluginVersion": "development",
             "development": true,
             "source": { "repository": "https://github.com/IngvarConsulting/unica", "commit": "workspace" },
             "release": { "repository": "https://github.com/IngvarConsulting/unica", "tag": "workspace" },
