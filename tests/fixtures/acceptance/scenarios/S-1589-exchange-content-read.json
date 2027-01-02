@@ -1,0 +1,503 @@
+{
+  "id": "S-1589-exchange-content-read",
+  "issue": 1589,
+  "area": "Метаданные",
+  "task": "Узнать состав планов обмена и режим регистрации каждого объекта, отличить пустой состав от неполного.",
+  "workspace": "tests/fixtures/acceptance/workspace-exchange-read",
+  "journey": {
+    "client": "agent",
+    "request": "Какие объекты входят в план обмена Mixed, у каких включена авторегистрация и есть ли объекты в Empty и Missing?",
+    "outcome": "В Mixed входят справочник Goods, документ Order и константа Prefix. Авторегистрация включена только у Order. Планы Empty и Missing пусты.",
+    "last": 12
+  },
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/next/0/args/at",
+          "eq": "cf:Configuration"
+        }
+      ],
+      "captures": {
+        "config": {
+          "pointer": "/next/0/args/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.config"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/5/at",
+          "eq": "cf:ExchangePlan"
+        }
+      ],
+      "captures": {
+        "plans": {
+          "pointer": "/data/branches/5/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.plans"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items/0/at",
+          "eq": "cf:ExchangePlan.Broken"
+        },
+        {
+          "pointer": "/data/items/1/at",
+          "eq": "cf:ExchangePlan.Empty"
+        },
+        {
+          "pointer": "/data/items/2/at",
+          "eq": "cf:ExchangePlan.Missing"
+        },
+        {
+          "pointer": "/data/items/3/at",
+          "eq": "cf:ExchangePlan.Mixed"
+        }
+      ],
+      "captures": {
+        "Broken": {
+          "pointer": "/data/items/0/at"
+        },
+        "Empty": {
+          "pointer": "/data/items/1/at"
+        },
+        "Missing": {
+          "pointer": "/data/items/2/at"
+        },
+        "Mixed": {
+          "pointer": "/data/items/3/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.Mixed"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/5/at",
+          "eq": "cf:ExchangePlan.Mixed.Relation"
+        },
+        {
+          "pointer": "/data/branches/5/count",
+          "eq": 4
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "MixedLinks": {
+          "pointer": "/data/branches/5/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.MixedLinks",
+        "limit": 1
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 4
+        },
+        {
+          "pointer": "/data/offset",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "inputByString",
+              "at": "cf:ExchangePlan.Mixed.StandardAttribute.Code",
+              "kind": "StandardAttribute"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "page1": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.MixedLinks",
+        "limit": 1,
+        "cursor": "$capture.page1"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 4
+        },
+        {
+          "pointer": "/data/offset",
+          "eq": 1
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "cf:Catalog.Goods",
+              "kind": "Catalog",
+              "autoRecord": "Deny"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "page2": {
+          "pointer": "/cursor"
+        },
+        "goods": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.MixedLinks",
+        "limit": 1,
+        "cursor": "$capture.page2"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 4
+        },
+        {
+          "pointer": "/data/offset",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "cf:Document.Order",
+              "kind": "Document",
+              "autoRecord": "Allow"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "page3": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.MixedLinks",
+        "limit": 1,
+        "cursor": "$capture.page3"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 4
+        },
+        {
+          "pointer": "/data/offset",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "cf:Constant.Prefix",
+              "kind": "Constant",
+              "autoRecord": "Deny"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.Empty"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/5/at",
+          "eq": "cf:ExchangePlan.Empty.Relation"
+        },
+        {
+          "pointer": "/data/branches/5/count",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "EmptyLinks": {
+          "pointer": "/data/branches/5/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.EmptyLinks"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/offset",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/items",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.Missing"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/5/at",
+          "eq": "cf:ExchangePlan.Missing.Relation"
+        },
+        {
+          "pointer": "/data/branches/5/count",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        }
+      ],
+      "captures": {
+        "MissingLinks": {
+          "pointer": "/data/branches/5/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.MissingLinks"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/offset",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/items",
+          "eq": []
+        },
+        {
+          "pointer": "/data/limits",
+          "absent": true
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.Broken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/branches/5/at",
+          "eq": "cf:ExchangePlan.Broken.Relation"
+        },
+        {
+          "pointer": "/data/branches/5/count",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "relations.content"
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "AutoRecord"
+        }
+      ],
+      "captures": {
+        "BrokenLinks": {
+          "pointer": "/data/branches/5/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.BrokenLinks"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/total",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/offset",
+          "eq": 0
+        },
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "cf:Catalog.Goods",
+              "kind": "Catalog",
+              "autoRecord": "Deny"
+            },
+            {
+              "relation": "content",
+              "at": "cf:Constant.Prefix",
+              "kind": "Constant",
+              "autoRecord": "Deny"
+            }
+          ]
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "relations.content"
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        },
+        {
+          "pointer": "/data/limits/0",
+          "contains": "AutoRecord"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.goods"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/kind",
+          "eq": "Catalog"
+        },
+        {
+          "pointer": "/data/at",
+          "eq": "cf:Catalog.Goods"
+        }
+      ]
+    }
+  ]
+}

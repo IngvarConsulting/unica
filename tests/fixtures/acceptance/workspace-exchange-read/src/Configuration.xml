@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20">
+    <Configuration uuid="e538ec42-e293-4d28-8351-d949abb5239f">
+        <Properties>
+            <Name>ReadExchange</Name>
+            <CompatibilityMode>Version8_3_27</CompatibilityMode>
+        </Properties>
+        <ChildObjects>
+            <ExchangePlan>Broken</ExchangePlan>
+            <ExchangePlan>Empty</ExchangePlan>
+            <ExchangePlan>Missing</ExchangePlan>
+            <ExchangePlan>Mixed</ExchangePlan>
+            <Catalog>Goods</Catalog>
+            <Document>Order</Document>
+            <Constant>Prefix</Constant>
+        </ChildObjects>
+    </Configuration>
+</MetaDataObject>

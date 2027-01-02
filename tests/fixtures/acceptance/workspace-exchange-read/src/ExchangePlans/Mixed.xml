@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20">
+    <ExchangePlan uuid="a8eb1556-2206-4190-ba7b-02340ec73a99">
+        <Properties>
+            <Name>Mixed</Name>
+            <InputByString><xr:Field>ExchangePlan.Mixed.StandardAttribute.Code</xr:Field></InputByString>
+            <BasedOn/>
+            <DataLockFields/>
+            <DistributedInfoBase>false</DistributedInfoBase>
+        </Properties>
+        <ChildObjects></ChildObjects>
+    </ExchangePlan>
+</MetaDataObject>

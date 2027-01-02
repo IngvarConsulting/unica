@@ -221,7 +221,11 @@ fn project_metadata(
         if matches!(address.segments(), [owner] if owner.kind() == NodeKind::ScheduledJob) {
             branches.push(BranchRef::new(format!("{address}.Schedule"), 1));
         }
-        if !relations.is_empty() {
+        // У плана обмена состав читают и при нуле доступных связей.
+        // О неполном составе сообщают limits владельца и ветви.
+        if !relations.is_empty()
+            || matches!(address.segments(), [owner] if owner.kind() == NodeKind::ExchangePlan)
+        {
             branches.push(BranchRef::new(
                 format!("{}.{}", address, NodeKind::Relation.as_str()),
                 relations.len(),

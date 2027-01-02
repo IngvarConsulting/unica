@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20">
+    <ExchangePlan uuid="cbe49428-b343-405d-b2ee-1582cb3879c0">
+        <Properties>
+            <Name>Empty</Name>
+            <InputByString></InputByString>
+            <BasedOn/>
+            <DataLockFields/>
+            <DistributedInfoBase>false</DistributedInfoBase>
+        </Properties>
+        <ChildObjects></ChildObjects>
+    </ExchangePlan>
+</MetaDataObject>

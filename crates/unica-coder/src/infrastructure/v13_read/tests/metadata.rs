@@ -1800,9 +1800,19 @@ fn metadata_tabular_section_attribute_consumes_the_complete_suffix() {
     assert_eq!(data["title"], "Quantity");
 }
 
+/// rule: INV.SOURCE.RELATIONS-ANSWER-IN-ONE-BRANCH
+/// rule: INV.SOURCE.INCOMPLETE-METADATA-READ
 #[test]
 fn exchange_content_relations_preserve_modes_treat_missing_as_empty_and_mark_damage() {
-    for variant in ["full", "missing", "empty", "damaged", "directory"] {
+    for variant in [
+        "full",
+        "missing",
+        "empty",
+        "damaged",
+        "directory",
+        "unsupported",
+        "invalid",
+    ] {
         let fixture = RealReaderFixture::new();
         let config_path = fixture.source.join("Configuration.xml");
         let config = fs::read_to_string(&config_path).unwrap();
@@ -1824,21 +1834,31 @@ fn exchange_content_relations_preserve_modes_treat_missing_as_empty_and_mark_dam
         let contents = match variant {
             "full" => format!("{good}<Item><Metadata>Document.Order</Metadata><AutoRecord>Allow</AutoRecord></Item>"),
             "damaged" => format!("{good}<Item><Metadata>Document.Order</Metadata><AutoRecord>Unknown</AutoRecord></Item>"),
+            "unsupported" => format!("{good}<Unknown/>"),
             _ => String::new(),
         };
         let xml = format!(
             r#"<ExchangePlanContent xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20">{contents}</ExchangePlanContent>"#
         );
+        let xml = if variant == "invalid" {
+            "<".to_owned()
+        } else {
+            xml
+        };
         if variant == "directory" {
             fs::create_dir_all(&path).unwrap();
         } else if variant != "missing" {
             write(&path, &xml);
         }
         let service = fixture.view_service();
-        for suffix in ["", ".Relation"] {
-            let result = service.view(
-                ViewRequest::new(&format!("main:ExchangePlan.ExchangeNodes{suffix}")).unwrap(),
-            );
+        let expected = match variant {
+            "full" => 2,
+            "damaged" | "unsupported" => 1,
+            _ => 0,
+        };
+        let mut at = "main:ExchangePlan.ExchangeNodes".to_owned();
+        for owner in [true, false] {
+            let result = service.view(ViewRequest::new(&at).unwrap());
             assert!(result.ok, "{variant}: the call failed");
             let data = result.data.unwrap();
             let limits = data["limits"]
@@ -1850,24 +1870,25 @@ fn exchange_content_relations_preserve_modes_treat_missing_as_empty_and_mark_dam
                 .collect::<Vec<_>>();
             assert_eq!(
                 !limits.is_empty(),
-                matches!(variant, "damaged" | "directory"),
+                matches!(variant, "damaged" | "directory" | "unsupported" | "invalid"),
                 "{variant}: unexpected answer"
             );
-            if suffix == ".Relation" {
+            if owner {
+                let branch = data["branches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|branch| branch["at"] == "main:ExchangePlan.ExchangeNodes.Relation")
+                    .unwrap_or_else(|| panic!("{variant}: owner must expose Relation"));
+                at = branch["at"].as_str().unwrap().to_owned();
+                assert_eq!(branch["count"], expected);
+            } else {
                 let entries = data["items"].as_array().unwrap();
                 let content = entries
                     .iter()
                     .filter(|item| item["relation"] == "content")
                     .collect::<Vec<_>>();
-                assert_eq!(
-                    content.len(),
-                    match variant {
-                        "full" => 2,
-                        "damaged" => 1,
-                        _ => 0,
-                    },
-                    "unexpected answer"
-                );
+                assert_eq!(content.len(), expected, "{variant}: unexpected answer");
                 if !content.is_empty() {
                     assert_eq!(content[0]["at"], "main:Catalog.Items");
                     assert_eq!(content[0]["autoRecord"], "Deny");
