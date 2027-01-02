@@ -1,11 +1,13 @@
 //! Real stdio boundaries: host context must reach the shared daemon per call.
 #[path = "support/frontend_process.rs"]
 mod frontend_process;
+#[path = "support/linked_worktree.rs"]
+mod linked_worktree;
 
 use frontend_process::{production_identity, read_endpoint, spawn_owned_daemon, OwnedProcess};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -170,7 +172,11 @@ impl Frontend {
 }
 
 fn view_params(location: Option<Value>) -> Value {
-    let mut params = json!({"name":"unica.view", "arguments":{}});
+    tool_params("unica.view", json!({}), location)
+}
+
+fn tool_params(name: &str, arguments: Value, location: Option<Value>) -> Value {
+    let mut params = json!({"name":name, "arguments":arguments});
     if let Some(location) = location {
         let fixture = contract();
         params["_meta"] = json!({fixture["metadataKey"].as_str().unwrap(): {
@@ -236,13 +242,9 @@ fn stdio_call_uses_host_workspace_instead_of_plugin_cwd() {
     );
 }
 
-/// rule: INV.WORKSPACE.HOST-CONTEXT
-#[test]
-fn two_frontends_and_interleaved_calls_keep_their_workspace_on_one_daemon() {
-    let root = tempfile::tempdir().unwrap();
-    let plugin = workspace(root.path(), "plugin");
-    let project_a = workspace(root.path(), "project A");
-    let project_b = root.path().join("worktree B");
+fn linked_worktrees(root: &Path, branch: Option<&str>) -> (PathBuf, PathBuf) {
+    let project_a = workspace(root, "project A");
+    let project_b = root.join("worktree B");
     let git = |args: &[&str]| {
         let output = Command::new("git")
             .current_dir(&project_a)
@@ -269,14 +271,22 @@ fn two_frontends_and_interleaved_calls_keep_their_workspace_on_one_daemon() {
         "-m",
         "Fixture",
     ]);
-    git(&[
-        "worktree",
-        "add",
-        "--detach",
-        project_b.to_str().unwrap(),
-        "HEAD",
-    ]);
-    let project_b = std::fs::canonicalize(project_b).unwrap();
+    let mut args = vec!["worktree", "add"];
+    match branch {
+        Some(name) => args.extend(["-b", name]),
+        None => args.push("--detach"),
+    }
+    args.extend([project_b.to_str().unwrap(), "HEAD"]);
+    git(&args);
+    (project_a, std::fs::canonicalize(project_b).unwrap())
+}
+
+/// rule: INV.WORKSPACE.HOST-CONTEXT
+#[test]
+fn two_frontends_and_interleaved_calls_keep_their_workspace_on_one_daemon() {
+    let root = tempfile::tempdir().unwrap();
+    let plugin = workspace(root.path(), "plugin");
+    let (project_a, project_b) = linked_worktrees(root.path(), None);
     // Only B has a source root: checking config state detects crossed data as well as paths.
     std::fs::create_dir_all(project_b.join("src/cf")).unwrap();
     std::fs::write(
