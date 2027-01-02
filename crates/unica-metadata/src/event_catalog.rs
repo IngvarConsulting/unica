@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use unica_source_contract::format_identity::PlatformLine;
+use unica_source_contract::ScriptVariant;
 
 /// One versioned possible-event record. The registry owns applicability and
 /// exact expected shape; module projection only evaluates source evidence
@@ -25,6 +26,22 @@ pub struct PlatformEventSpec {
     pub source_page_id: String,
     #[serde(skip, default = "platform_binding")]
     pub binding: BindingFact,
+}
+
+impl PlatformEventSpec {
+    pub fn handler_for_variant(&self, script_variant: ScriptVariant) -> &str {
+        match script_variant {
+            ScriptVariant::Russian => &self.handler_ru,
+            ScriptVariant::English => &self.handler_en,
+        }
+    }
+
+    pub fn signature_for_variant(&self, script_variant: ScriptVariant) -> &str {
+        match script_variant {
+            ScriptVariant::Russian => &self.signature_ru,
+            ScriptVariant::English => &self.signature_en,
+        }
+    }
 }
 
 const fn platform_binding() -> BindingFact {

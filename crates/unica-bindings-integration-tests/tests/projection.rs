@@ -20,6 +20,7 @@ mod tests {
     use unica_bsl_parser::parse as parse_bsl_syntax;
     use unica_forms::events::{FormDefinitionKind, FormElementKind};
     use unica_forms_designer::event_context::context_from_root;
+    use unica_source_contract::ScriptVariant;
 
     /// Declared parameters of a test handler, all required. The slice lives
     /// for the test process, like the handler facts that borrow it.
@@ -170,7 +171,13 @@ mod tests {
         bindings: &[FormEventBindingInput],
         methods: &[FormMethodFact<'_>],
     ) -> Vec<unica_bsl::projection::EventProjection> {
-        project_form_owner_events_with_context(&default_form_context(), owners, bindings, methods)
+        project_form_owner_events_with_context(
+            &default_form_context(),
+            owners,
+            bindings,
+            methods,
+            ScriptVariant::Russian,
+        )
     }
 
     fn project(at: &str, source: Option<&str>) -> unica_bsl::projection::ModuleProjectionSet {
@@ -190,6 +197,7 @@ mod tests {
             });
         project_module(ModuleProjectionRequest {
             platform: profile,
+            script_variant: ScriptVariant::Russian,
             at: &at,
             capability,
             title: format!("{} module", capability.role().as_str()),
@@ -853,10 +861,16 @@ mod tests {
         );
         let owner = FormEventOwnerInput::new(FormBindingOwner::Form, "main:CommonForm.Test");
 
-        let event = project_form_owner_events_with_context(&context, &[owner], &[], &[])
-            .into_iter()
-            .find(|event| event.event_id == "OnOpen")
-            .unwrap();
+        let event = project_form_owner_events_with_context(
+            &context,
+            &[owner],
+            &[],
+            &[],
+            ScriptVariant::Russian,
+        )
+        .into_iter()
+        .find(|event| event.event_id == "OnOpen")
+        .unwrap();
 
         assert_eq!(event.state, EventState::Available);
         assert_eq!(
@@ -879,10 +893,16 @@ mod tests {
         );
         let owner = FormEventOwnerInput::new(FormBindingOwner::Form, "main:CommonForm.Test");
 
-        let event = project_form_owner_events_with_context(&context, &[owner], &[], &[])
-            .into_iter()
-            .find(|event| event.event_id == "OnOpen")
-            .unwrap();
+        let event = project_form_owner_events_with_context(
+            &context,
+            &[owner],
+            &[],
+            &[],
+            ScriptVariant::Russian,
+        )
+        .into_iter()
+        .find(|event| event.event_id == "OnOpen")
+        .unwrap();
 
         assert_eq!(event.state, EventState::Available);
         assert!(event.can.is_empty(), "{event:?}");
@@ -908,6 +928,7 @@ mod tests {
             &[owner],
             std::slice::from_ref(&binding),
             &[],
+            ScriptVariant::Russian,
         )
         .into_iter()
         .find(|event| event.event_id == "OnOpen")
@@ -1226,10 +1247,16 @@ mod tests {
             ),
         ];
 
-        let event = project_form_owner_events_with_context(&context, &[owner], &bindings, &[])
-            .into_iter()
-            .next()
-            .unwrap();
+        let event = project_form_owner_events_with_context(
+            &context,
+            &[owner],
+            &bindings,
+            &[],
+            ScriptVariant::Russian,
+        )
+        .into_iter()
+        .next()
+        .unwrap();
 
         assert_eq!(event.event_id, "Execute");
         assert_eq!(event.state, EventState::Invalid);
@@ -1251,8 +1278,13 @@ mod tests {
         assert_eq!(document_context.definition, FormDefinitionKind::Regular);
         let form =
             FormEventOwnerInput::new(FormBindingOwner::Form, "main:Document.Order.Form.Main");
-        let document_events =
-            project_form_owner_events_with_context(&document_context, &[form], &[], &[]);
+        let document_events = project_form_owner_events_with_context(
+            &document_context,
+            &[form],
+            &[],
+            &[],
+            ScriptVariant::Russian,
+        );
         assert_eq!(
             document_events
                 .iter()
@@ -1313,8 +1345,13 @@ mod tests {
             "main:Catalog.Items.Form.List.Item.List",
         )
         .with_data_path("List");
-        let table_events =
-            project_form_owner_events_with_context(&dynamic_context, &[table], &[], &[]);
+        let table_events = project_form_owner_events_with_context(
+            &dynamic_context,
+            &[table],
+            &[],
+            &[],
+            ScriptVariant::Russian,
+        );
         assert_eq!(
             table_events
                 .iter()
@@ -1564,6 +1601,7 @@ mod tests {
             }
             let projection = project_module(ModuleProjectionRequest {
                 platform: profile,
+            script_variant: ScriptVariant::Russian,
                 at: &at, capability, title: "Probe".into(), rev: "fixture", source: Some("#Если Сервер Тогда\nПроцедура Test() Экспорт\nСообщить(1);\nКонецПроцедуры\n#КонецЕсли"),
                 common_module: Some(props), handles: &[], declarative_bindings: &[], extension_targets: &[], platform_event_write: PlatformEventWriteCapability::Unproved,
             }).unwrap();
@@ -1587,6 +1625,7 @@ mod tests {
         let profile = PlatformProfile::v8_3_27();
         let error = project_module(ModuleProjectionRequest {
             platform: profile,
+            script_variant: ScriptVariant::Russian,
             at: &at,
             capability: profile.module_capability(&at).unwrap(),
             title: "Общий модуль".to_string(),
@@ -1626,6 +1665,7 @@ mod tests {
         let profile = PlatformProfile::v8_3_27();
         let projection = project_module(ModuleProjectionRequest {
             platform: profile,
+            script_variant: ScriptVariant::Russian,
             at: &at,
             capability: profile.module_capability(&at).unwrap(),
             title: "Модуль формы".to_string(),
@@ -1863,6 +1903,7 @@ mod tests {
         let profile = PlatformProfile::v8_3_27();
         let projection = project_module(ModuleProjectionRequest {
             platform: profile,
+            script_variant: ScriptVariant::Russian,
             at: &at,
             capability: profile.module_capability(&at).unwrap(),
             title: "Расширение".to_string(),

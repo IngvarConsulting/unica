@@ -2,6 +2,7 @@
 
 use super::*;
 use unica_bsl::projection::EventState;
+use unica_source_contract::ScriptVariant;
 
 /// Declared source of a managed form table row.
 #[derive(Debug, PartialEq, Eq)]
@@ -73,11 +74,12 @@ fn form_event_projections(
     form_at: &QualifiedAddress,
     data: &FormInfoData,
     module: &ModuleProjectionSet,
+    script_variant: ScriptVariant,
 ) -> Result<Vec<EventProjection>, ViewError> {
     let mut evidence = FormEventEvidence::from_info(data);
     evidence.context.metadata_owner = form_at.segments().first().map(AddressSegment::kind);
     let inputs = form_semantic_inputs(&form_at.to_string(), &evidence);
-    project_property_events_from_projection(&evidence, &inputs, module)
+    project_property_events_from_projection(&evidence, &inputs, module, script_variant)
         .map_err(|error| ViewError::new(error.code(), error.to_string()))
 }
 
@@ -156,7 +158,7 @@ impl<'a> LogicalViewReadAuthority<'a> {
         })?;
         let data = self.form_data(&target, admitted)?;
         let mut bindings = BTreeMap::<String, Vec<Value>>::new();
-        for event in form_event_projections(&form_at, &data, module)? {
+        for event in form_event_projections(&form_at, &data, module, ScriptVariant::Russian)? {
             if !matches!(event.state, EventState::Implemented | EventState::Invalid)
                 || QualifiedAddress::parse(&event.at).is_err()
             {
@@ -283,7 +285,8 @@ impl<'a> LogicalViewReadAuthority<'a> {
         })?;
         self.verify_module_owner(&module_at, capability, admitted)?;
         let module = self.module_projection(&module_at, capability, admitted)?;
-        let events = form_event_projections(&form_at, &data, &module)?;
+        let events =
+            form_event_projections(&form_at, &data, &module, self.script_variant_for_events()?)?;
         let payload = crate::infrastructure::v13_read_port::form_payload_value(&data)?;
         let projected =
             crate::infrastructure::v13_read_projection::project_typed_payload_with_form_events(
