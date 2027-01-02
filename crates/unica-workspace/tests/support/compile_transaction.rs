@@ -1,17 +1,11 @@
 use super::*;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) fn temp_root(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock must follow epoch")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "unica-compile-transaction-{name}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&root).expect("temporary root must be created");
-    root
+    tempfile::Builder::new()
+        .prefix(&format!("unica-compile-transaction-{name}-"))
+        .tempdir()
+        .expect("temporary root must be created")
+        .keep()
 }
 
 pub(super) fn configuration_bytes() -> Vec<u8> {
