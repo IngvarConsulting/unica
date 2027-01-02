@@ -3476,6 +3476,7 @@ fn canonical_delivery_fixture_binary() -> Option<(std::path::PathBuf, String)> {
 }
 
 /// rule: INV.RUNTIME.RUNNER-ONE-CAPABILITIES
+/// rule: CTR.WIRE.DEPENDENCY-INSTALL
 #[test]
 fn canonical_run_and_role_search_require_explicit_engine_install() {
     const CHILD: &str = "UNICA_CANONICAL_DELIVERY_SUCCESS_CHILD";
@@ -3507,7 +3508,7 @@ fn canonical_run_and_role_search_require_explicit_engine_install() {
         let root = std::path::PathBuf::from(std::env::var_os(ROOT).unwrap());
         let workspace = root.join("workspace");
         let plugin = root.join("plugin");
-        let cache = root.join("cache");
+        let cache = root.join("cache-parent/cache");
         std::fs::create_dir_all(workspace.join("src")).unwrap();
         std::fs::create_dir_all(plugin.join("third-party")).unwrap();
         std::fs::write(workspace.join("v8project.yaml"), "format: DESIGNER\nsource-set:\n  - name: main\n    type: CONFIGURATION\n    path: src\ninfobase:\n  connection: 'File=base'\n").unwrap();
@@ -3621,17 +3622,19 @@ fn main() {
         std::fs::write(&release_path, release.to_string()).unwrap();
         let target = crate::infrastructure::current_target_id().unwrap();
         let suffix = std::env::consts::EXE_SUFFIX;
-        std::fs::write(plugin.join("third-party/manifest.json"), serde_json::json!({
-                "schemaVersion": 2,
-                "artifactAssets": {
-                    "v8-runner": {"sha256": digest},
-                    "bsl-analyzer": {"sha256": digest},
-                },
-                "tools": [
-                    {"name": "v8-runner", "version": RUNNER_VERSION, "binaryPath": format!("bin/{target}/v8-runner{suffix}"), "deliveredPath": format!("bin/{target}/v8-runner{suffix}"), "sha256": digest},
-                    {"name": "bsl-analyzer", "version": "0.2.67", "binaryPath": format!("bin/{target}/bsl-analyzer{suffix}"), "deliveredPath": format!("bin/{target}/bsl-analyzer{suffix}"), "sha256": digest},
-                ],
-            }).to_string()).unwrap();
+        let core_path = plugin.join("third-party/manifest.json");
+        let core = serde_json::json!({
+            "schemaVersion": 2,
+            "artifactAssets": {
+                "v8-runner": {"sha256": digest},
+                "bsl-analyzer": {"sha256": digest},
+            },
+            "tools": [
+                {"name": "v8-runner", "version": RUNNER_VERSION, "binaryPath": format!("bin/{target}/v8-runner{suffix}"), "deliveredPath": format!("bin/{target}/v8-runner{suffix}"), "sha256": digest},
+                {"name": "bsl-analyzer", "version": "0.2.67", "binaryPath": format!("bin/{target}/bsl-analyzer{suffix}"), "deliveredPath": format!("bin/{target}/bsl-analyzer{suffix}"), "sha256": digest},
+            ],
+        });
+        std::fs::write(&core_path, core.to_string()).unwrap();
         std::env::set_var("UNICA_PLUGIN_ROOT", &plugin);
         std::env::set_var("UNICA_ARTIFACT_CACHE", &cache);
         std::env::set_var("UNICA_PROVIDER_STATE_DIR", root.join("provider-state"));
@@ -3652,6 +3655,68 @@ fn main() {
         .with_delivery_downloader_for_test(downloader.clone());
         assert!(!cache.join("v8-runner").exists());
         assert!(!cache.join("bsl-analyzer").exists());
+
+        let assert_engine_states = |runner, analyzer| {
+            let result = submit_canonical(
+                &runtime,
+                &workspace,
+                ToolIdentity::View,
+                serde_json::json!({}),
+            );
+            assert!(result.ok, "{result:?}");
+            let dependencies = result.data.as_ref().unwrap()["dependencies"]
+                .as_array()
+                .unwrap();
+            for (name, version, state) in [
+                ("v8-runner", RUNNER_VERSION, runner),
+                ("bsl-analyzer", "0.2.67", analyzer),
+            ] {
+                let entry = dependencies
+                    .iter()
+                    .find(|row| row["component"] == name)
+                    .unwrap();
+                assert_eq!(entry["pinnedVersion"], version);
+                assert_eq!(entry["state"], state, "{entry}");
+                let action = crate::application::v13::dependencies::install_action(
+                    crate::application::v13::dependencies::Component::named(name).unwrap(),
+                );
+                assert_eq!(entry.get("can"), (state == "missing").then_some(&action));
+                assert_eq!(result.next.contains(&action), state == "missing");
+            }
+        };
+        assert_engine_states("missing", "missing");
+        let cache_parent = cache.parent().unwrap();
+        std::fs::write(cache_parent, b"blocks the cache parent").unwrap();
+        assert_engine_states("unavailable", "unavailable");
+        std::fs::remove_file(cache_parent).unwrap();
+        std::fs::create_dir(cache_parent).unwrap();
+        std::fs::write(&cache, b"blocks the cache root").unwrap();
+        assert_engine_states("unavailable", "unavailable");
+        std::fs::remove_file(&cache).unwrap();
+
+        for (field, value) in [
+            ("asset/sha256", serde_json::json!("f".repeat(64))),
+            ("files/0/path", serde_json::json!("different-runner")),
+            ("files/0/sha256", serde_json::json!("f".repeat(64))),
+        ] {
+            let mut changed = release.clone();
+            let pointer = format!("/artifacts/v8-runner/targets/{target}/{field}");
+            *changed.pointer_mut(&pointer).unwrap() = value;
+            std::fs::write(&release_path, changed.to_string()).unwrap();
+            assert_engine_states("unavailable", "missing");
+        }
+        let mut incoherent_core = core.clone();
+        let mut incoherent_release = release.clone();
+        let binary_sha = serde_json::json!("e".repeat(64));
+        incoherent_core["tools"][0]["sha256"] = binary_sha.clone();
+        incoherent_release["artifacts"]["v8-runner"]["targets"][target]["files"][0]["sha256"] =
+            binary_sha;
+        std::fs::write(&core_path, incoherent_core.to_string()).unwrap();
+        std::fs::write(&release_path, incoherent_release.to_string()).unwrap();
+        assert_engine_states("unavailable", "missing");
+        std::fs::write(&core_path, core.to_string()).unwrap();
+        std::fs::write(&release_path, release.to_string()).unwrap();
+        assert!(!cache.exists(), "view wrote to the artifact cache");
 
         let supports_start =
             crate::application::v13::tool_catalog::PINNED_RUNNER.debug_server_start_v2;
@@ -3722,6 +3787,10 @@ fn main() {
         assert!(!root.join("run").exists());
         assert!(!root.join("search").exists());
 
+        let adjacent = plugin.join(format!("bin/{target}/v8-runner{suffix}"));
+        std::fs::create_dir_all(adjacent.parent().unwrap()).unwrap();
+        std::fs::write(&adjacent, b"corrupt adjacent runner").unwrap();
+        assert_engine_states("missing", "missing");
         let installed = run_task(
             ToolIdentity::DependenciesInstall,
             serde_json::json!({"components":["v8-runner", "bsl-analyzer"]}),
@@ -3735,6 +3804,34 @@ fn main() {
             2
         );
         assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(std::fs::read(adjacent).unwrap(), b"corrupt adjacent runner");
+        assert_engine_states("installed", "installed");
+
+        let components = &installed.data.as_ref().unwrap()["components"];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let runner = components[0]["path"].as_str().unwrap();
+            let metadata = std::fs::metadata(runner).unwrap();
+            std::fs::set_permissions(runner, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_engine_states("unavailable", "installed");
+            if metadata.uid() != 0 {
+                std::fs::set_permissions(runner, std::fs::Permissions::from_mode(0o645)).unwrap();
+                assert_engine_states("unavailable", "installed");
+            }
+            std::fs::set_permissions(runner, metadata.permissions()).unwrap();
+        }
+        let analyzer = components[1]["path"].as_str().unwrap();
+        std::fs::write(analyzer, b"corrupt cached analyzer").unwrap();
+        assert_engine_states("installed", "missing");
+        let repaired = run_task(
+            ToolIdentity::DependenciesInstall,
+            serde_json::json!({"components":["bsl-analyzer"]}),
+        );
+        assert!(repaired.ok, "{repaired:?}");
+        assert_eq!(std::fs::read(analyzer).unwrap(), bytes);
+        assert_engine_states("installed", "installed");
+        let deliveries = 3;
         let reused = run_task(
             ToolIdentity::DependenciesInstall,
             serde_json::json!({"components":["bsl-analyzer"]}),
@@ -3744,7 +3841,10 @@ fn main() {
             reused.data.as_ref().unwrap()["components"][0]["reused"],
             true
         );
-        assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
+            downloader.1.load(std::sync::atomic::Ordering::SeqCst),
+            deliveries
+        );
 
         let request = InvocationRequest::new(
             ToolIdentity::Run,
@@ -3775,12 +3875,18 @@ fn main() {
                 std::fs::canonicalize(executed).unwrap(),
                 std::fs::canonicalize(program).unwrap()
             );
-            assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 2);
+            assert_eq!(
+                downloader.1.load(std::sync::atomic::Ordering::SeqCst),
+                deliveries
+            );
         } else {
             let start = direct_v5(&runtime, request).unwrap();
             assert_eq!(start.diagnostics[0]["code"], "unsupported_operation");
             assert!(!root.join("debug-start").exists());
-            assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 2);
+            assert_eq!(
+                downloader.1.load(std::sync::atomic::Ordering::SeqCst),
+                deliveries
+            );
         }
 
         let request = InvocationRequest::new(
@@ -3884,7 +3990,10 @@ fn main() {
                 .join(target)
                 .is_dir());
         }
-        assert_eq!(downloader.1.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
+            downloader.1.load(std::sync::atomic::Ordering::SeqCst),
+            deliveries
+        );
         // The real service normally lives for hours. Wait for its short
         // idle shutdown before the parent removes this isolated tempdir.
         let services = workspace.join(".build/unica/services");

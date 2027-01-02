@@ -242,19 +242,28 @@ pub(super) fn add_workspace_dependencies(
         });
     let mut entries = Vec::new();
     for component in Component::ALL {
-        let Some(pin) = component.framework() else {
-            continue;
-        };
-        let state = match directory
-            .as_ref()
-            .map(|path| read_receipt(path, component, &pin, cancellation))
-        {
-            Some(CachedFramework::Verified(_)) => "installed",
-            Some(CachedFramework::Missing) if runner_available => "missing",
-            _ => "unavailable",
+        let (version, state) = if let Some(pin) = component.framework() {
+            let state = match directory
+                .as_ref()
+                .map(|path| read_receipt(path, component, &pin, cancellation))
+            {
+                Some(CachedFramework::Verified(_)) => "installed",
+                Some(CachedFramework::Missing) if runner_available => "missing",
+                _ => "unavailable",
+            };
+            (Some(pin.tag.to_owned()), state)
+        } else if let Some(root) = plugin.as_deref() {
+            let name = component.name();
+            let pin = bundled_tools::bundled_tool_version(root, name).ok();
+            let state = pin.as_deref().map_or("unavailable", |version| {
+                engine_state(root, name, version, cancellation)
+            });
+            (pin, state)
+        } else {
+            (None, "unavailable")
         };
         let mut entry =
-            json!({"component": component.name(), "pinnedVersion": pin.tag, "state": state});
+            json!({"component": component.name(), "pinnedVersion": version, "state": state});
         if state == "missing" {
             let action = install_action(component);
             entry["can"] = action.clone();
@@ -264,6 +273,36 @@ pub(super) fn add_workspace_dependencies(
     }
     if let Some(Value::Object(data)) = result.data.as_mut() {
         data.insert("dependencies".into(), Value::Array(entries));
+    }
+}
+
+fn engine_state(root: &Path, name: &str, pin: &str, stop: &CancellationToken) -> &'static str {
+    // Locate the manifest-selected file first and hash it once through the retained root.
+    // The dry-run fallback carries warnings and cannot prove an installed engine.
+    let located = bundled_tools::resolve_bundled_tool_with_root(root, name, false)
+        .ok()
+        .filter(|(tool, _)| tool.warnings.is_empty() && tool.missing.is_none());
+    if let Some((tool, install_root)) = located {
+        let proof = bundled_tools::bundled_tool_sha256(root, name).and_then(|expected| {
+            installed_engine_hash(&install_root, &tool.program, stop)
+                .map(|actual| (expected, actual))
+        });
+        match proof {
+            Some((expected, actual)) if actual.eq_ignore_ascii_case(&expected) => {
+                #[cfg(unix)]
+                if !bundled_tools::can_execute_bundled_tool(&tool.program) {
+                    return "unavailable";
+                }
+                return "installed";
+            }
+            None => return "unavailable",
+            Some(_) => {}
+        }
+    }
+    if !stop.is_cancelled() && bundled_tools::can_deliver_engine(root, name, pin) {
+        "missing"
+    } else {
+        "unavailable"
     }
 }
 

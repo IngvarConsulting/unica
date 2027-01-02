@@ -1,0 +1,22 @@
+{
+  "id": "S-3715-root-engine-dependencies",
+  "issue": 3715,
+  "area": "Закреплённые зависимости",
+  "task": "Прочитать список зависимостей рабочего пространства и проверить, что в нём есть оба поставляемых движка с закреплёнными версиями и состояниями.",
+  "workspace": "tests/fixtures/acceptance/workspace-git-search",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/dependencies/2/component", "eq": "v8-runner"},
+        {"pointer": "/data/dependencies/2/pinnedVersion", "notEq": null},
+        {"pointer": "/data/dependencies/2/state", "notEq": null},
+        {"pointer": "/data/dependencies/3/component", "eq": "bsl-analyzer"},
+        {"pointer": "/data/dependencies/3/pinnedVersion", "notEq": null},
+        {"pointer": "/data/dependencies/3/state", "notEq": null}
+      ]
+    }
+  ]
+}

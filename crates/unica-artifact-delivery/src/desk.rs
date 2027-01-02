@@ -7,6 +7,7 @@ use crate::{
     HttpDownloader, RuntimeInstaller, RuntimeManifest,
 };
 use serde_json::json;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -389,6 +390,32 @@ impl EngineOrder {
 impl PreparedEngineOrder {
     pub fn identity(&self) -> &DeliveryWorkKey {
         &self.identity
+    }
+
+    pub fn manifest(&self) -> &RuntimeManifest {
+        &self.manifest
+    }
+
+    /// Check the installer's first required directory without creating a cache.
+    pub fn cache_path_allows_delivery(&self) -> bool {
+        if !self.cache_root.is_absolute() {
+            return false;
+        }
+        let locks = self.cache_root.join(crate::cache::DELIVERY_LOCK_DIRECTORY);
+        for path in locks.ancestors() {
+            match std::fs::metadata(path) {
+                Ok(metadata) => return metadata.is_dir(),
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    // A dangling alias is occupied even when its target is absent.
+                    if !matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound)
+                    {
+                        return false;
+                    }
+                }
+                Err(_) => return false,
+            }
+        }
+        false
     }
 
     /// Доставить артефакт тем же установщиком, что ставит ядро.
