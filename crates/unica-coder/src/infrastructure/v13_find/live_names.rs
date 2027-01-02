@@ -108,6 +108,7 @@ impl WorkspaceFindDirectoryBuilder {
             .unwrap_or_default();
         let omitted = start.omitted;
         let mut build = DirectoryBuild {
+            walks: Vec::new(),
             documents: Vec::new(),
             fact_bytes: 0,
             attempted_entries: 0,

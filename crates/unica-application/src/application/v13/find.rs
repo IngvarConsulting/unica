@@ -139,6 +139,10 @@ pub enum FindFactKind {
 }
 
 impl FindFactKind {
+    const fn supports_nearest(self) -> bool {
+        matches!(self, Self::Name | Self::Address)
+    }
+
     const fn reason(self) -> &'static str {
         match self {
             Self::Name => "name",
@@ -505,12 +509,13 @@ impl FindIndex {
                 .is_none_or(|kind| kind == &document.kind)
                 && request.contains_address(&document.at)
         });
+        let mut repeated = RepeatedFacts::default();
         let mut direct = Vec::new();
         for (index, document) in eligible.clone().enumerate() {
             if index % 128 == 0 {
                 checkpoint()?;
             }
-            if let Some(candidate) = best_direct_match(document, &query) {
+            if let Some(candidate) = best_direct_match(document, &query, &mut repeated, &mut []) {
                 direct.push(candidate);
             }
         }
@@ -529,12 +534,13 @@ impl FindIndex {
             });
         }
 
+        let nearest_query = nearest_query(&query);
         let mut nearest = Vec::new();
         for (index, document) in eligible.enumerate() {
             if index % 128 == 0 {
                 checkpoint()?;
             }
-            if let Some(candidate) = nearest_match(document, &query) {
+            if let Some(candidate) = nearest_match(document, &nearest_query, &[]) {
                 nearest.push(candidate);
             }
         }
@@ -576,22 +582,27 @@ impl FindIndex {
     }
 }
 
+mod indexed;
+pub use indexed::{IndexedName, NameKeys};
+
 /// One page of the ranked answer of [`FindIndex::find_all_checked`], built
 /// while the layout is walked. Each document is scored as it is read and
 /// dropped; only the `keep` best candidates ranked after the previous page's
 /// last item stay, so memory follows the page size at any depth. Every
 /// match still counts toward the total and a fingerprint that does not
 /// depend on the order it was met in.
-/// Nearest names are scored on a second walk, only when nothing matched
-/// directly.
+/// Until the first direct match the same heap holds suggestions. Switching
+/// to direct ranking discards their count, cursor evidence and size estimates.
 pub struct NameRanker {
     request: FindRequest,
     query: String,
+    nearest_query: Vec<char>,
+    repeated: RepeatedFacts,
     watched: HashMap<String, bool>,
     keep: usize,
     /// The rank of the last item the previous page showed.
     after: Option<(usize, String)>,
-    nearest_pass: bool,
+    suggesting: bool,
     best: BinaryHeap<Ranked>,
     matched: usize,
     fingerprint: [u64; 4],
@@ -667,13 +678,16 @@ impl NameRanker {
         keep: usize,
         after: Option<(usize, String)>,
     ) -> Self {
+        let query = normalize(&request.query);
         Self {
-            query: normalize(&request.query),
+            nearest_query: nearest_query(&query),
+            repeated: RepeatedFacts::default(),
+            query,
             request,
             watched: watched.into_iter().map(|at| (at, false)).collect(),
             keep,
             after,
-            nearest_pass: false,
+            suggesting: true,
             best: BinaryHeap::new(),
             matched: 0,
             fingerprint: [0; 4],
@@ -682,28 +696,44 @@ impl NameRanker {
         }
     }
 
-    pub fn offer(&mut self, document: FindDocument) {
-        if !self.nearest_pass {
-            if let Some(present) = self.watched.get_mut(&document.at) {
-                *present = true;
-            }
+    fn eligible(&mut self, at: &str, kind: &str) -> bool {
+        if let Some(present) = self.watched.get_mut(at) {
+            *present = true;
         }
-        let eligible = self
-            .request
-            .kind
-            .as_ref()
-            .is_none_or(|kind| kind == &document.kind)
-            && self.request.contains_address(&document.at);
-        if !eligible {
+        self.request.accepts_name_kind(kind, at)
+    }
+
+    fn admit_direct(&mut self, score: usize, candidate: FindCandidate) {
+        if self.suggesting {
+            // A direct match before the cursor still excludes all suggestions.
+            self.suggesting = false;
+            self.best.clear();
+            self.matched = 0;
+            self.fingerprint = [0; 4];
+            self.largest_item_bytes = 0;
+            self.largest_address_bytes = 0;
+        }
+        self.admit(score, candidate);
+    }
+
+    pub fn offer(&mut self, document: FindDocument) {
+        if !self.eligible(&document.at, &document.kind) {
             return;
         }
-        let found = if self.nearest_pass {
-            nearest_match(&document, &self.query)
+        // The direct pass already normalizes the name and address. Keep at most
+        // those two strings until this document has been scored for suggestions.
+        let mut values = [String::new(), String::new()];
+        let saved: &mut [String] = if self.suggesting && self.nearest_query.len() <= NEAREST_BOUND {
+            &mut values
         } else {
-            best_direct_match(&document, &self.query)
+            &mut []
         };
-        if let Some(found) = found {
-            self.admit(found.score, found.into_candidate());
+        if let Some(found) = best_direct_match(&document, &self.query, &mut self.repeated, saved) {
+            self.admit_direct(found.score, found.into_candidate());
+        } else if self.suggesting {
+            if let Some(found) = nearest_match(&document, &self.nearest_query, saved) {
+                self.admit(found.score, found.into_candidate());
+            }
         }
     }
 
@@ -741,25 +771,6 @@ impl NameRanker {
         self.best.push(ranked);
     }
 
-    /// Whether a second walk for nearest names is the answer.
-    pub fn needs_nearest_pass(&self) -> bool {
-        !self.nearest_pass && self.matched == 0
-    }
-
-    /// The same question for the second walk; watched addresses keep what
-    /// the first walk saw.
-    pub fn into_nearest_pass(self) -> Self {
-        Self {
-            nearest_pass: true,
-            best: BinaryHeap::new(),
-            matched: 0,
-            fingerprint: [0; 4],
-            largest_item_bytes: 0,
-            largest_address_bytes: 0,
-            ..self
-        }
-    }
-
     /// The watched addresses the walk met.
     pub fn watched_presence(&self) -> HashSet<String> {
         self.watched
@@ -783,7 +794,7 @@ impl NameRanker {
                 .into_iter()
                 .map(|ranked| (ranked.score, ranked.candidate))
                 .collect(),
-            nearest: self.nearest_pass && self.matched > 0,
+            nearest: self.suggesting && self.matched > 0,
             matched: self.matched,
             fingerprint: fingerprint.finalize().into(),
             largest_item_bytes: self.largest_item_bytes,
@@ -817,25 +828,74 @@ fn scored_order(left: &ScoredCandidate<'_>, right: &ScoredCandidate<'_>) -> Orde
         .then_with(|| left.document.at.cmp(&right.document.at))
 }
 
-fn best_direct_match<'a>(document: &'a FindDocument, query: &str) -> Option<ScoredCandidate<'a>> {
+// Consecutive fields usually share a descriptor path and a kind. Keep only
+// the last value of each, local to this ranking pass.
+#[derive(Default)]
+struct RepeatedFacts {
+    path: NormalizedFact,
+    kind: NormalizedFact,
+}
+
+#[derive(Default)]
+struct NormalizedFact {
+    raw: String,
+    normalized: String,
+}
+
+impl NormalizedFact {
+    fn get(&mut self, value: &str) -> &str {
+        if self.raw != value {
+            self.raw.clear();
+            self.raw.push_str(value);
+            self.normalized = normalize(value);
+        }
+        &self.normalized
+    }
+}
+
+fn direct_score(kind: FindFactKind, value: &str, query: &str) -> Option<usize> {
+    Some(if value == query {
+        0
+    } else if kind == FindFactKind::ExportPath && query.ends_with(value) {
+        // The caller pasted an absolute or workspace-relative path;
+        // the stored path is its tail.
+        5
+    } else if value.starts_with(query) {
+        10 + value.len().saturating_sub(query.len())
+    } else if value.contains(query) {
+        100 + value.len().saturating_sub(query.len())
+    } else {
+        return None;
+    })
+}
+
+fn best_direct_match<'a>(
+    document: &'a FindDocument,
+    query: &str,
+    repeated: &mut RepeatedFacts,
+    saved: &mut [String],
+) -> Option<ScoredCandidate<'a>> {
+    let mut next = 0;
     document
         .facts
         .iter()
         .filter_map(|fact| {
-            let value = normalize(&fact.value);
-            let score = if value == query {
-                0
-            } else if fact.kind == FindFactKind::ExportPath && query.ends_with(&value) {
-                // The caller pasted an absolute or workspace-relative path;
-                // the stored path is its tail.
-                5
-            } else if value.starts_with(query) {
-                10 + value.len().saturating_sub(query.len())
-            } else if value.contains(query) {
-                100 + value.len().saturating_sub(query.len())
-            } else {
-                return None;
+            let normalized;
+            let value = match fact.kind {
+                FindFactKind::ExportPath => repeated.path.get(&fact.value),
+                FindFactKind::Kind => repeated.kind.get(&fact.value),
+                kind if next < saved.len() && kind.supports_nearest() => {
+                    let slot = &mut saved[next];
+                    next += 1;
+                    *slot = normalize(&fact.value);
+                    slot.as_str()
+                }
+                _ => {
+                    normalized = normalize(&fact.value);
+                    &normalized
+                }
             };
+            let score = direct_score(fact.kind, value, query)?;
             Some(ScoredCandidate {
                 document,
                 score,
@@ -845,14 +905,30 @@ fn best_direct_match<'a>(document: &'a FindDocument, query: &str) -> Option<Scor
         .min_by(scored_order)
 }
 
-fn nearest_match<'a>(document: &'a FindDocument, query: &str) -> Option<ScoredCandidate<'a>> {
+fn nearest_match<'a>(
+    document: &'a FindDocument,
+    query: &[char],
+    saved: &[String],
+) -> Option<ScoredCandidate<'a>> {
+    if query.len() > NEAREST_BOUND {
+        return None;
+    }
     document
         .facts
         .iter()
-        .filter(|fact| matches!(fact.kind, FindFactKind::Name | FindFactKind::Address))
-        .filter_map(|fact| {
-            let value = normalize(&fact.value);
-            let score = bounded_levenshtein(query, &value, 32)?;
+        .filter(|fact| fact.kind.supports_nearest())
+        .enumerate()
+        .filter_map(|(index, fact)| {
+            // Both passes visit eligible facts in order, even when a value
+            // exceeds the distance bound. Extra facts still participate.
+            let normalized;
+            let value = if let Some(value) = saved.get(index) {
+                value
+            } else {
+                normalized = normalize(&fact.value);
+                &normalized
+            };
+            let score = bounded_levenshtein(query, value)?;
             Some(ScoredCandidate {
                 document,
                 score,
@@ -878,25 +954,39 @@ pub fn normalize_layout_path(path: &str) -> String {
     }
 }
 
-fn bounded_levenshtein(left: &str, right: &str, bound: usize) -> Option<usize> {
-    let left = left.chars().take(bound + 1).collect::<Vec<_>>();
-    let right = right.chars().take(bound + 1).collect::<Vec<_>>();
-    if left.len() > bound || right.len() > bound {
+// resource-limit: find.nearest-input-chars
+// class: step
+// unit: chars
+// scope: request
+// value: 32
+// resource: Длина каждой нормализованной строки для вычисления расстояния Левенштейна.
+// status: unproven
+// origin: cec3ddf7c
+// problem: неизвестно
+// on-reach: При превышении хотя бы одной строкой пара исключается из подсказок. Прямой поиск сохраняется.
+const NEAREST_BOUND: usize = 32;
+
+fn nearest_query(query: &str) -> Vec<char> {
+    query.chars().take(NEAREST_BOUND + 1).collect()
+}
+
+fn bounded_levenshtein(query: &[char], value: &str) -> Option<usize> {
+    if query.len() > NEAREST_BOUND || value.chars().nth(NEAREST_BOUND).is_some() {
         return None;
     }
-    let mut previous = (0..=right.len()).collect::<Vec<_>>();
-    for (left_index, left_char) in left.iter().enumerate() {
-        let mut current = vec![left_index + 1];
-        for (right_index, right_char) in right.iter().enumerate() {
-            current.push(
-                (previous[right_index + 1] + 1)
-                    .min(current[right_index] + 1)
-                    .min(previous[right_index] + usize::from(left_char != right_char)),
-            );
+    // One row of the edit-distance matrix. Save the diagonal before
+    // overwriting each cell. The bound counts Unicode scalars, not bytes.
+    let mut row: [usize; NEAREST_BOUND + 1] = std::array::from_fn(|i| i);
+    for (i, ch) in value.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, &expected) in query.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (above.min(row[j]) + 1).min(diagonal + usize::from(ch != expected));
+            diagonal = above;
         }
-        previous = current;
     }
-    previous.last().copied()
+    Some(row[query.len()])
 }
 
 #[cfg(test)]
@@ -1061,6 +1151,200 @@ mod tests {
                 .candidates()
                 .len(),
             150,
+        );
+    }
+
+    #[test]
+    fn name_search_distance_matches_full_unicode_matrix() {
+        fn reference(a: &str, b: &str) -> Option<usize> {
+            let a: Vec<_> = a.chars().collect();
+            let b: Vec<_> = b.chars().collect();
+            if a.len() > 32 || b.len() > 32 {
+                return None;
+            }
+            let mut cells = vec![vec![0; b.len() + 1]; a.len() + 1];
+            for (i, row) in cells.iter_mut().enumerate() {
+                row[0] = i;
+            }
+            for (j, cell) in cells[0].iter_mut().enumerate() {
+                *cell = j;
+            }
+            for (i, x) in a.iter().enumerate() {
+                for (j, y) in b.iter().enumerate() {
+                    cells[i + 1][j + 1] = (cells[i][j + 1] + 1)
+                        .min(cells[i + 1][j] + 1)
+                        .min(cells[i][j] + usize::from(x != y));
+                }
+            }
+            Some(cells[a.len()][b.len()])
+        }
+
+        let mut values: Vec<_> = ["", "Я", "Ёж", " Ёж ", "İ", "ΟΣ", "А🦀Б", "Валюта", "Валюты"]
+            .into_iter()
+            .map(super::normalize)
+            .collect();
+        for n in [31, 32, 33] {
+            values.push("ю".repeat(n));
+            values.push("🦀".repeat(n));
+        }
+        values.push(super::normalize(&"İ".repeat(17)));
+        for a in &values {
+            let query = super::nearest_query(a);
+            for b in &values {
+                assert_eq!(
+                    super::bounded_levenshtein(&query, b),
+                    reference(a, b),
+                    "{a:?} {b:?}"
+                );
+            }
+        }
+    }
+
+    /// rule: INV.WIRE.SEARCH-CORPUS
+    #[test]
+    fn name_search_repeated_paths_and_kinds_preserve_order_and_page_evidence() {
+        let docs: Vec<_> = [
+            ("Catalog", "  ΟΣ/ΟΣ.xml "),
+            ("Catalog", "  ΟΣ/ΟΣ.xml "),
+            ("Document", "Другой.xml"),
+            ("Catalog", "ΟΣ/ΟΣ.xml"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (kind, path))| {
+            FindDocument::new(
+                format!("main:{kind}.N{i}"),
+                kind,
+                "Ёж",
+                vec![
+                    FindFact::new(FindFactKind::Name, "Ёж"),
+                    FindFact::new(FindFactKind::ExportPath, path),
+                    FindFact::new(FindFactKind::Synonym, "Ёж"),
+                ],
+            )
+        })
+        .collect();
+        let index = FindIndex::new(docs.clone());
+        for (query, reason, score, expected) in [
+            ("ος/οσ.xml", "exportPath", 0, vec![0, 1, 3]),
+            ("catalog", "kind", 0, vec![0, 1, 3]),
+            ("ёж", "name", 0, vec![0, 1, 3, 2]),
+            ("еж", "nearest:name", 1, vec![0, 1, 3, 2]),
+        ] {
+            let request = FindRequest::new(query).unwrap();
+            let rank = |after| {
+                let mut ranker = super::NameRanker::new(request.clone(), [], 10, after);
+                for doc in &docs {
+                    ranker.offer(doc.clone());
+                }
+                ranker.finish()
+            };
+            let full = rank(None);
+            let indexed = index.find(request.clone());
+            assert_eq!(full.nearest, score == 1);
+            assert_eq!(indexed.is_nearest(), full.nearest);
+            assert_eq!(indexed.candidates().len(), expected.len());
+            assert_eq!(full.matched, expected.len());
+            for (pos, i) in expected.into_iter().enumerate() {
+                let (actual, candidate) = &full.candidates[pos];
+                assert_eq!(*actual, score);
+                assert_eq!(candidate.at(), docs[i].at());
+                assert_eq!(candidate.reason(), reason);
+                assert_eq!(candidate, &indexed.candidates()[pos]);
+            }
+            let tail = rank(Some((score, docs[0].at().to_string())));
+            assert_eq!(tail.candidates, full.candidates[1..]);
+            assert_eq!(tail.matched, full.matched);
+            assert_eq!(tail.fingerprint, full.fingerprint);
+        }
+    }
+
+    /// rule: INV.WIRE.SEARCH-CORPUS
+    #[test]
+    fn nearest_reuses_normalized_facts_in_order_and_scores_extra_names() {
+        let docs = [
+            FindDocument::new(
+                "main:Catalog.A",
+                "Catalog",
+                "A",
+                vec![
+                    FindFact::new(FindFactKind::Name, "İ".repeat(17)),
+                    FindFact::new(FindFactKind::Synonym, "Other"),
+                    FindFact::new(FindFactKind::Name, "  ΟΣ  "),
+                    FindFact::new(FindFactKind::Name, "Ёж"),
+                ],
+            ),
+            FindDocument::new(
+                "main:Catalog.B",
+                "Catalog",
+                "B",
+                vec![FindFact::new(FindFactKind::Name, "İ".repeat(16))],
+            ),
+        ];
+        let mut saved = [String::new(), String::new()];
+        assert!(super::best_direct_match(
+            &docs[0],
+            "ёжъ",
+            &mut super::RepeatedFacts::default(),
+            &mut saved,
+        )
+        .is_none());
+        assert_eq!(saved, ["i\u{307}".repeat(17), "ος".to_owned()]);
+
+        for query in [
+            "ёжъ".to_owned(),
+            "οςъ".to_owned(),
+            "main:Catalog.C".to_owned(),
+            "i\u{307}".repeat(15) + "x",
+        ] {
+            let request = FindRequest::new(&query).unwrap();
+            let chars = super::nearest_query(&super::normalize(&query));
+            let mut reference = super::NameRanker::new(request.clone(), [], docs.len(), None);
+            for doc in &docs {
+                let found = super::nearest_match(doc, &chars, &[]).unwrap();
+                reference.admit(found.score, found.into_candidate());
+            }
+            let full = reference.finish();
+            let (score, first) = &full.candidates[0];
+            for after in [None, Some((*score, first.at().to_owned()))] {
+                let mut ranker = super::NameRanker::new(request.clone(), [], 1, after.clone());
+                for doc in docs.iter().rev() {
+                    ranker.offer(doc.clone());
+                }
+                let mut expected = full.clone();
+                expected.candidates = vec![full.candidates[usize::from(after.is_some())].clone()];
+                assert_eq!(ranker.finish(), expected);
+            }
+        }
+    }
+
+    /// rule: INV.WIRE.SEARCH-CORPUS
+    #[test]
+    fn late_direct_match_before_cursor_discards_all_suggestion_evidence() {
+        let rank = |names: &[&str]| {
+            let mut ranker = super::NameRanker::new(
+                FindRequest::new("Items").unwrap(),
+                [],
+                1,
+                Some((0, "main:Catalog.Z".to_owned())),
+            );
+            for name in names {
+                ranker.offer(FindDocument::new(
+                    format!("main:Catalog.{name}"),
+                    "Catalog",
+                    *name,
+                    vec![FindFact::new(FindFactKind::Name, *name)],
+                ));
+            }
+            ranker.finish()
+        };
+        let direct = rank(&["Items"]);
+        assert_eq!(direct.matched, 1);
+        assert!(direct.candidates.is_empty());
+        assert!(!direct.nearest);
+        assert_eq!(
+            rank(&["LongSuggestion", "Item", "Items", "Another"]),
+            direct
         );
     }
 

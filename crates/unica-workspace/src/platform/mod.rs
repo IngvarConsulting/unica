@@ -10,3 +10,13 @@ pub(crate) mod testing;
 pub(crate) mod filesystem_contract_tests;
 
 pub(crate) mod state_stream;
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(crate) mod name_oplocks;
+#[cfg(not(all(windows, target_pointer_width = "64")))]
+pub(crate) mod name_oplocks {
+    pub struct WalkGuard;
+    pub fn begin_work(_: Box<dyn Fn() -> bool>) -> WalkGuard {
+        WalkGuard
+    }
+}

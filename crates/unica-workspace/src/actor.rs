@@ -2150,6 +2150,9 @@ impl<R, C> WorkspaceActor<R, C> {
         &self.context
     }
 
+    pub fn name_publications(&self) -> crate::project_history::NamePublications {
+        self.mutation_lane.publications.for_names()
+    }
     pub fn bind_provider_root(
         &self,
         source_set_name: &str,

@@ -1760,6 +1760,64 @@ fn scoped_text_search_does_not_need_a_projected_view_of_the_root() {
     mcp.finish();
 }
 
+/// rule: INV.WIRE.SEARCH-CORPUS
+#[test]
+fn names_search_sees_saved_apply_only_in_the_changed_source_set() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path();
+    copy_tree(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/acceptance/workspace-metadata-members"),
+        workspace,
+    );
+    copy_tree(&workspace.join("src"), &workspace.join("second"));
+    let mut manifest = std::fs::OpenOptions::new()
+        .append(true)
+        .open(workspace.join("v8project.yaml"))
+        .unwrap();
+    writeln!(
+        manifest,
+        "\n  - name: other\n    type: CONFIGURATION\n    path: second"
+    )
+    .unwrap();
+    drop(manifest);
+    let mut mcp = McpProcess::start(workspace);
+    initialize_body_mcp(&mut mcp);
+    let lookup = |mcp: &mut McpProcess, id| {
+        let reply = mcp.completed_tool_call(call_tool(
+            id,
+            "unica.search",
+            json!({"corpus":"names","query":"CreatedHere"}),
+        ));
+        assert_eq!(reply["ok"], true, "{reply:#}");
+        reply["data"]["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["reason"] == "name")
+            .map(|item| item["at"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(lookup(&mut mcp, 2).is_empty());
+    let plan = mcp.completed_tool_call(call_tool(
+        3,
+        "unica.apply",
+        json!({
+            "at":"other:Configuration",
+            "ops":[{"op":"object.create","args":{"values":{"kind":"Catalog","name":"CreatedHere"}}}]
+        }),
+    ));
+    assert_eq!(plan["ok"], true, "{plan:#}");
+    assert!(lookup(&mut mcp, 4).is_empty());
+    let saved = mcp.completed_tool_call(call_tool(
+        5,
+        "unica.apply",
+        json!({"executionToken":plan["data"]["executionToken"]}),
+    ));
+    assert_eq!(saved["ok"], true, "{saved:#}");
+    assert_eq!(lookup(&mut mcp, 6), ["other:Catalog.CreatedHere"]);
+}
+
 /// rule: INV.APP.SEARCH-CURSOR-OWNER
 /// rule: INV.WIRE.SEARCH-CORPUS
 #[test]
