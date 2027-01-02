@@ -1420,7 +1420,7 @@ fn edit_rejects_relation_target_cross_products() {
 
 #[test]
 fn schema_and_parser_follow_every_owner_relation_profile() {
-    use unica_metadata::{metadata_relation_specs, MetaRelationTargetPolicy};
+    use unica_metadata::{metadata_relation_specs, MetaRelation, MetaRelationTargetPolicy};
 
     let add_schema = unica_metadata::request::metadata_input_schema(
         unica_metadata::request::MetadataOperation::Add,
@@ -1439,7 +1439,11 @@ fn schema_and_parser_follow_every_owner_relation_profile() {
                     json!({"metadataPath": format!("{}.Target", kinds[0].as_str())})
                 }
                 MetaRelationTargetPolicy::SameOwnerField => json!({
-                    "fieldPath": format!("{}.Attribute.Code", owner),
+                    "fieldPath": if spec.relation == MetaRelation::DataLockFields {
+                        format!("{owner}.StandardAttribute.Code")
+                    } else {
+                        format!("{owner}.Attribute.Code")
+                    },
                 }),
                 MetaRelationTargetPolicy::EventSources => {
                     json!({"kind": "family", "sourceClass": "catalogObject"})
@@ -1448,7 +1452,7 @@ fn schema_and_parser_follow_every_owner_relation_profile() {
             let operation = json!({
                 "op": "editRelations",
                 "relation": spec.relation.as_str(),
-                "mode": "replace",
+                "mode": if spec.relation == MetaRelation::DataLockFields { "add" } else { "replace" },
                 "targets": [target],
             });
             let add_call = json!({
@@ -2673,7 +2677,7 @@ fn parse_all_five_edit_operations_and_every_collection_into_closed_domain_varian
                 json!({"metadataPath": "InformationRegister.Entries"}),
             ),
             MetaRelation::BasedOn => ("Document.Order", json!({"metadataPath": "Catalog.Items"})),
-            MetaRelation::InputByString => (
+            MetaRelation::InputByString | MetaRelation::DataLockFields => (
                 "Catalog.Items",
                 json!({"fieldPath": "Catalog.Items.StandardAttribute.Code"}),
             ),
@@ -2685,6 +2689,23 @@ fn parse_all_five_edit_operations_and_every_collection_into_closed_domain_varian
         let modes = RelationEditMode::ALL;
         for mode in modes {
             let mode_name = mode.as_str();
+            if !relation.supports_mode(*mode) {
+                let call = json!({
+                    "sourceSet": "main", "metadataPath": metadata_path,
+                    "operations": [{"op":"editRelations", "relation":relation_name,
+                                    "mode":mode_name, "targets":[target]}]
+                });
+                assert!(!validate_schema_and_parse(
+                    unica_metadata::request::MetadataOperation::Edit,
+                    &call
+                ));
+                assert!(unica_metadata::request::parse_metadata_request(
+                    unica_metadata::request::MetadataOperation::Edit,
+                    &object(call),
+                )
+                .is_err());
+                continue;
+            }
             let unica_metadata::request::MetadataRequest::Edit(request) =
                 unica_metadata::request::parse_metadata_request(
                     unica_metadata::request::MetadataOperation::Edit,

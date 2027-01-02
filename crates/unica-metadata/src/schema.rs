@@ -166,8 +166,11 @@ pub fn metadata_relation_operation_schema() -> Value {
 }
 
 /// Canonical relation values narrowed by the metadata owner's capability profile.
-pub fn metadata_relation_values_schema(owner: Option<MetadataKind>) -> Value {
-    let relations = owner.map_or_else(
+pub fn metadata_relation_values_schema(
+    owner: Option<MetadataKind>,
+    mode: RelationEditMode,
+) -> Value {
+    let mut relations = owner.map_or_else(
         || MetaRelation::ALL.to_vec(),
         |owner| {
             metadata_relation_specs(owner)
@@ -176,6 +179,7 @@ pub fn metadata_relation_values_schema(owner: Option<MetadataKind>) -> Value {
                 .collect()
         },
     );
+    relations.retain(|relation| relation.supports_mode(mode));
     let mut schema = metadata_relation_operation_schema();
     let properties = schema["properties"].as_object_mut().unwrap();
     properties.remove("op");
@@ -208,6 +212,12 @@ pub fn metadata_relation_values_schema(owner: Option<MetadataKind>) -> Value {
 fn metadata_relation_schema_branch(relation: MetaRelation) -> Value {
     let mut fields = relation_fields();
     fields["relation"] = json!({"const": relation.as_str()});
+    fields["mode"]["enum"] = json!(RelationEditMode::ALL
+        .iter()
+        .copied()
+        .filter(|mode| relation.supports_mode(*mode))
+        .map(RelationEditMode::as_str)
+        .collect::<Vec<_>>());
     fields["targets"] = if relation == MetaRelation::Source {
         json!({
             "type": "array",
@@ -272,8 +282,12 @@ fn metadata_relation_target_schema(relation: MetaRelation) -> Value {
         }
         MetaRelationTargetPolicy::SameOwnerField => {
             let mut schema = metadata_relation_field_target_input_schema().clone();
-            schema["properties"]["fieldPath"]["pattern"] =
-                json!(r"^[^.]+\.[^.]+\.(Attribute|StandardAttribute)\.[^.]+$");
+            let pattern = if relation == MetaRelation::DataLockFields {
+                r"^Catalog\.[^.]+\.StandardAttribute\.Code$"
+            } else {
+                r"^[^.]+\.[^.]+\.(Attribute|StandardAttribute)\.[^.]+$"
+            };
+            schema["properties"]["fieldPath"]["pattern"] = json!(pattern);
             schema
         }
         MetaRelationTargetPolicy::EventSources => metadata_event_source_target_schema(),
@@ -656,7 +670,7 @@ mod tests {
     #[test]
     fn relation_values_schema_follows_each_owner_without_empty_alternatives() {
         for owner in MetadataKind::ALL.iter().copied() {
-            let schema = metadata_relation_values_schema(Some(owner));
+            let schema = metadata_relation_values_schema(Some(owner), RelationEditMode::Add);
             let validator = jsonschema::validator_for(&schema).expect("contextual relation schema");
             let relations = metadata_relation_specs(owner)
                 .iter()
@@ -692,13 +706,15 @@ mod tests {
     #[test]
     fn raw_relation_union_does_not_preempt_owner_or_event_source_correlation() {
         let raw = jsonschema::validator_for(metadata_relation_values_input_schema()).unwrap();
-        let catalog = jsonschema::validator_for(&metadata_relation_values_schema(Some(
-            MetadataKind::Catalog,
-        )))
+        let catalog = jsonschema::validator_for(&metadata_relation_values_schema(
+            Some(MetadataKind::Catalog),
+            RelationEditMode::Add,
+        ))
         .unwrap();
-        let source = jsonschema::validator_for(&metadata_relation_values_schema(Some(
-            MetadataKind::EventSubscription,
-        )))
+        let source = jsonschema::validator_for(&metadata_relation_values_schema(
+            Some(MetadataKind::EventSubscription),
+            RelationEditMode::Add,
+        ))
         .unwrap();
         for values in [
             json!({"relation": "owners", "targets": [{"fieldPath": "Catalog.Items.Attribute.Code"}]}),

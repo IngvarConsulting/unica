@@ -3112,6 +3112,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn typed_catalog_image_refuses_a_lock_on_disabled_code() {
+        let native = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/acceptance/workspace-object-data-lock/src/Catalogs/Codes.xml"
+        ));
+        let disabled = native
+            .replace("<CodeLength>9</CodeLength>", "<CodeLength>0</CodeLength>")
+            .replace(
+                "\t\t\t\t<xr:Field>Catalog.Codes.StandardAttribute.Code</xr:Field>\r\n",
+                "",
+            );
+        let field =
+            unica_metadata::MetadataFieldPath::parse("Catalog.Codes.StandardAttribute.Code")
+                .unwrap();
+        let operation = MetaEditOperation::edit_relation_targets(
+            MetaRelation::DataLockFields,
+            RelationEditMode::Add,
+            vec![unica_metadata::MetaRelationTarget::Field(field)],
+        )
+        .unwrap();
+
+        let target = MetadataAddress::parse_logical("Catalog.Codes").unwrap();
+        let root = Path::new("/unused");
+        let context = WorkspaceContext {
+            cwd: root.into(),
+            workspace_root: root.into(),
+            cache_root: root.join(".build"),
+            workspace_epoch: 0,
+        };
+        let failure = build_typed_operation_post_image(
+            TypedOperationDependencyScope::new(
+                "main",
+                root,
+                &root.join("Configuration.xml"),
+                b"",
+                false,
+            ),
+            &root.join("Catalogs/Codes.xml"),
+            &target,
+            disabled.as_bytes(),
+            &[operation],
+            &context,
+        )
+        .err()
+        .expect("the complete typed image cannot lock on disabled Code");
+
+        assert_eq!(
+            failure.diagnostics[0].code,
+            MetaDiagnosticCode::ValidationFailed
+        );
+        assert_eq!(
+            failure.diagnostics[0].field.as_deref(),
+            Some("relations.dataLockFields")
+        );
+    }
+
+    #[test]
     fn typed_relation_registry_matches_template_nodes_and_guards_private_images() {
         use unica_metadata::{
             metadata_relation_spec, MetaRelationTarget, MetaRelationTargetPolicy,
@@ -3129,6 +3186,7 @@ pub(crate) mod tests {
                     MetaRelation::RegisterRecords => "RegisterRecords",
                     MetaRelation::BasedOn => "BasedOn",
                     MetaRelation::InputByString => "InputByString",
+                    MetaRelation::DataLockFields => "DataLockFields",
                     MetaRelation::Source => "Source",
                 };
                 let document = Document::parse(&template).unwrap();
@@ -3140,7 +3198,10 @@ pub(crate) mod tests {
                         })
                 });
                 let spec = metadata_relation_spec(*kind, *relation);
-                assert_eq!(has_node, spec.is_some(), "{} {tag}", kind.as_str());
+                let writable_node = has_node
+                    && (*relation != MetaRelation::DataLockFields
+                        || *kind == MetadataKind::Catalog);
+                assert_eq!(writable_node, spec.is_some(), "{} {tag}", kind.as_str());
 
                 let owner = format!("{}.Owner", kind.as_str());
                 let target = match spec.map(|spec| spec.target_policy) {
@@ -3151,10 +3212,14 @@ pub(crate) mod tests {
                         )))
                     }
                     Some(MetaRelationTargetPolicy::SameOwnerField) => {
-                        let field = unica_metadata_designer::template_catalog::metadata_standard_attribute_names(kind.as_str())
-                            .first()
-                            .copied()
-                            .expect("every inputByString owner has a standard field");
+                        let field = if *relation == MetaRelation::DataLockFields {
+                            "Code"
+                        } else {
+                            unica_metadata_designer::template_catalog::metadata_standard_attribute_names(kind.as_str())
+                                .first()
+                                .copied()
+                                .expect("every inputByString owner has a standard field")
+                        };
                         MetaRelationTarget::Field(
                             unica_metadata::MetadataFieldPath::parse(&format!(
                                 "{owner}.StandardAttribute.{field}"
@@ -3166,12 +3231,14 @@ pub(crate) mod tests {
                         MetaRelationTarget::EventSource(catalog_family())
                     }
                     None => match relation {
-                        MetaRelation::InputByString => MetaRelationTarget::Field(
-                            unica_metadata::MetadataFieldPath::parse(&format!(
-                                "{owner}.StandardAttribute.Name"
-                            ))
-                            .unwrap(),
-                        ),
+                        MetaRelation::InputByString | MetaRelation::DataLockFields => {
+                            MetaRelationTarget::Field(
+                                unica_metadata::MetadataFieldPath::parse(&format!(
+                                    "{owner}.StandardAttribute.Name"
+                                ))
+                                .unwrap(),
+                            )
+                        }
                         MetaRelation::Owners => {
                             MetaRelationTarget::Object(metadata_reference("Catalog.Target"))
                         }
@@ -3186,7 +3253,11 @@ pub(crate) mod tests {
                 };
                 let operation = MetaEditOperation::edit_relation_targets(
                     *relation,
-                    RelationEditMode::Replace,
+                    if *relation == MetaRelation::DataLockFields {
+                        RelationEditMode::Add
+                    } else {
+                        RelationEditMode::Replace
+                    },
                     vec![target],
                 )
                 .unwrap();

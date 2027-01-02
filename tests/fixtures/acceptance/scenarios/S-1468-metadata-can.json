@@ -298,7 +298,8 @@
           "eq": [
             "owners",
             "basedOn",
-            "inputByString"
+            "inputByString",
+            "dataLockFields"
           ]
         }
       ]
@@ -337,7 +338,8 @@
           "eq": [
             "owners",
             "basedOn",
-            "inputByString"
+            "inputByString",
+            "dataLockFields"
           ]
         }
       ]

@@ -1367,6 +1367,7 @@ pub fn typed_operation_effect_value(
                 MetaRelation::RegisterRecords => serde_json::to_value(relations.register_records),
                 MetaRelation::BasedOn => serde_json::to_value(relations.based_on),
                 MetaRelation::InputByString => serde_json::to_value(relations.input_by_string),
+                MetaRelation::DataLockFields => serde_json::to_value(relations.data_lock_fields),
                 MetaRelation::Source => serde_json::to_value(relations.source),
             }
             .map_err(|_| {
@@ -3655,21 +3656,17 @@ pub fn apply_typed_relations(
     mode: RelationEditMode,
     targets: &[unica_metadata::MetaRelationTarget],
 ) -> Result<(), MetaDiagnostic> {
-    if relation == MetaRelation::Source {
-        return apply_typed_event_subscription_source(xml_text, mode, targets);
-    }
     let tag = match relation {
+        MetaRelation::DataLockFields => {
+            return crate::catalog_data_lock::edit(xml_text, mode, targets)
+        }
+        MetaRelation::Source => {
+            return apply_typed_event_subscription_source(xml_text, mode, targets)
+        }
         MetaRelation::Owners => "Owners",
         MetaRelation::RegisterRecords => "RegisterRecords",
         MetaRelation::BasedOn => "BasedOn",
         MetaRelation::InputByString => "InputByString",
-        MetaRelation::Source => {
-            return Err(typed_diagnostic(
-                MetaDiagnosticCode::InvalidArguments,
-                "EventSubscription Source requires replace mode",
-                Some("relation"),
-            ))
-        }
     };
     let item_tag = if relation == MetaRelation::InputByString {
         "xr:Field"
