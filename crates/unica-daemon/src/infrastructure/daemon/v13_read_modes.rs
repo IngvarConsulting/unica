@@ -270,6 +270,23 @@ pub(super) fn operation_node_with(
             color,
         ),
     );
+    use unica_metadata::apply_operations::MetadataOperation;
+    if matches!(
+        descriptor.operation::<MetadataOperation>(),
+        Some(
+            MetadataOperation::AttributeSet
+                | MetadataOperation::DimensionSet
+                | MetadataOperation::ResourceSet
+        )
+    ) {
+        if let Some(contract) = &mut contract {
+            let ty = data
+                .get("props")
+                .and_then(|props| props.get("type"))
+                .unwrap_or(&Value::Null);
+            unica_metadata::narrow_member_choice_schema(&mut contract.schema, ty);
+        }
+    }
     // Командная панель принимает только кнопки: её контракт `item.add`
     // публикует один вид, как и отвечает писатель (#1447).
     let command_bar = data

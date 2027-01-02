@@ -23,6 +23,7 @@ fn operation(name: &str, value: &str) -> MetaEditOperation {
             deny_incomplete_values: None,
             type_reduction_mode: Some(value.into()),
             color: None,
+            choice: Default::default(),
         }],
     }
 }

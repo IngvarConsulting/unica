@@ -438,6 +438,19 @@ impl unica_operations::FamilyOperation for MetadataOperation {
                 extension,
             );
         }
+        if site.source().kind() != unica_source_contract::SourceSetKind::Configuration
+            || !site.source().is_writable()
+        {
+            if let Some(values) = contract
+                .schema
+                .pointer_mut("/properties/values/properties")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                for property in crate::MemberChoiceProperty::ALL {
+                    values.remove(property.argument());
+                }
+            }
+        }
         Some(contract)
     }
 }
@@ -1251,6 +1264,7 @@ mod tests {
                         main_filter: None,
                         type_reduction_mode: None,
                         color: None,
+                        choice: Default::default(),
                     }],
                 },
             )

@@ -30,6 +30,7 @@ fn deny(name: &str, value: bool) -> MetaEditOperation {
             main_filter: None,
             type_reduction_mode: None,
             color: None,
+            choice: Default::default(),
         }],
     }
 }

@@ -2417,6 +2417,7 @@ fn plan_apply(
             &mut staged.proposal(),
         )?);
     }
+    let mut member_choices = unica_metadata_designer::planner::MemberChoicePlan::default();
     let code_type_plan = unica_metadata_designer::planner::PredefinedCodeTypePlan::from_operations(
         parsed.iter().filter_map(|operation| match operation {
             ParsedApplyOperation::Metadata(operation) => Some(operation),
@@ -2592,6 +2593,7 @@ fn plan_apply(
                         &authority,
                         &operations,
                         &code_type_plan,
+                        &mut member_choices,
                     )?;
                     let conflicts = proposal.into_conflicts();
                     if conflicts.contains(std::path::Path::new("Configuration.xml")) {
@@ -2613,6 +2615,7 @@ fn plan_apply(
                         &authority,
                         &operations,
                         &code_type_plan,
+                        &mut member_choices,
                     )?
                 };
                 provisional.extend(planned);
@@ -2656,26 +2659,18 @@ fn plan_apply(
     }
 
     code_type_plan.validate_final(&mut staged.proposal(), binding.source_kind())?;
-    let metadata_operations = parsed.iter().filter_map(|operation| match operation {
-        ParsedApplyOperation::Metadata(operation) => {
-            Some((operation.index(), operation.operation()))
-        }
-        _ => None,
-    });
-    unica_metadata_designer::planner::validate_final_numerators(
-        &mut staged.proposal(),
-        metadata_operations.clone(),
-    )?;
-    unica_metadata_designer::planner::validate_final_executable_creates(
+    unica_metadata_designer::planner::validate_final_metadata(
         &mut staged.proposal(),
         binding.source_set_name(),
         binding.source_kind(),
-        metadata_operations,
-    )?;
-    unica_metadata_designer::planner::validate_final_object_integrity(
-        &mut staged.proposal(),
-        binding.source_set_name(),
-        binding.source_kind(),
+        parsed.iter().filter_map(|operation| match operation {
+            ParsedApplyOperation::Metadata(operation) => {
+                Some((operation.index(), operation.operation()))
+            }
+            _ => None,
+        }),
+        &member_choices,
+        unica_forms_designer::standard_choice::validate,
     )?;
     let dcs_edits = parsed
         .iter()
