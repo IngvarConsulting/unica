@@ -4709,10 +4709,11 @@ fn main() {
             }
         }));
 
+        // Both requests start and initialize a fresh analyzer before dispatch.
         let first = runtime.test_handle_bsl_mcp(
             "unica.code.search",
             json!({}),
-            2,
+            SERVICE_REQUEST_TIMEOUT.as_secs(),
             0,
             &CancellationToken::new(),
         );
@@ -4720,11 +4721,20 @@ fn main() {
         let first_pid = wait_for_recorded_pid(&pid_file);
         wait_for_file(&terminal_marker, Duration::from_secs(5));
         wait_for_runtime_reader_terminal(&runtime, Duration::from_secs(5));
+        {
+            let mut analyzer = runtime.test_analyzer().lock().unwrap();
+            let session = analyzer.as_mut().expect("first analyzer session");
+            assert_eq!(session.test_child_pid(), first_pid);
+            assert!(
+                !session.test_poll_owned_leader_exit().unwrap(),
+                "the reader must stop while the analyzer is still alive"
+            );
+        }
 
         let second = runtime.test_handle_bsl_mcp(
             "unica.code.search",
             json!({}),
-            2,
+            SERVICE_REQUEST_TIMEOUT.as_secs(),
             0,
             &CancellationToken::new(),
         );
@@ -4734,6 +4744,8 @@ fn main() {
         let pids = pids.lines().collect::<Vec<_>>();
         assert_eq!(pids.len(), 2, "{pids:?}");
         assert_ne!(pids[0], pids[1]);
+        assert_eq!(first.result_text.as_deref(), Some(pids[0]));
+        assert_eq!(second.result_text.as_deref(), Some(pids[1]));
         cleanup(&context);
     }
 
@@ -4746,24 +4758,24 @@ fn main() {
         fs::create_dir_all(&context.cache_root).unwrap();
         fs::write(
             &source,
-            r#"use std::{env, fs::{self, OpenOptions}, io::{self, BufRead, Write}, thread, time::Duration};
+            r#"use std::{env, fs::{self, OpenOptions}, io::{self, BufRead, Write}};
 fn main() {
     let pid_file = env::args().nth(1).unwrap();
     let marker = env::args().nth(2).unwrap();
     let first = fs::read_to_string(&pid_file).unwrap_or_default().lines().count() == 0;
-    writeln!(OpenOptions::new().create(true).append(true).open(&pid_file).unwrap(), "{}", std::process::id()).unwrap();
+    let pid = std::process::id();
+    writeln!(OpenOptions::new().create(true).append(true).open(&pid_file).unwrap(), "{pid}").unwrap();
     for (index, line) in io::stdin().lock().lines().enumerate() {
         line.unwrap();
         match index {
             0 => println!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{}}}}"),
             2 => {
-                println!("{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}");
+                println!("{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{pid}\"}}]}}}}");
                 io::stdout().flush().unwrap();
                 if first {
                     println!("malformed-after-success");
                     io::stdout().flush().unwrap();
                     fs::write(&marker, b"malformed-written").unwrap();
-                    thread::sleep(Duration::from_secs(30));
                 }
             }
             _ => {}
