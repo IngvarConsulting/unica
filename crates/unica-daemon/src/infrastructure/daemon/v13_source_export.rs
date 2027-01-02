@@ -1813,6 +1813,15 @@ fn validate_envelope(
             format!("v8-runner {phase} reported an unknown export mode"),
         )
     })?;
+    if prepared.operation() == OPERATION
+        && prepared.arguments.mode == ExportMode::Full
+        && performed_mode != "full"
+    {
+        return Err(reject(
+            RefusalCode::InvalidResult,
+            format!("v8-runner {phase} did not confirm a full export for pull with force:true"),
+        ));
+    }
     let mode_reason = mode_reason(&data["mode_reason"]).map_err(|()| {
         reject(
             RefusalCode::InvalidResult,
@@ -2137,6 +2146,33 @@ mod medium_tests {
             "warnings": [],
             "steps": [],
         })
+    }
+
+    /// rule: INV.WIRE.SOURCE-EXPORT-TARGET-STAYS-INSIDE-THE-WORKSPACE
+    #[test]
+    fn forced_pull_rejects_a_non_full_plan_or_receipt() {
+        let root = workspace();
+        let root = root.path();
+        for dry_run in [true, false] {
+            for mode in ["INCREMENTAL", "PARTIAL", "UNKNOWN"] {
+                let mut reply = envelope(root, "main", "FULL", None, !dry_run);
+                reply["data"]["mode"] = json!(mode);
+                let runner = SequenceRunner::new(vec![process(reply, true)]);
+                let request = prepared(root, ExportMode::Full, Some("main"), None, dry_run);
+                let result = run(root, &request, &runner);
+                assert!(!result.ok, "{mode} dry_run={dry_run}: {result:?}");
+                assert_eq!(result.diagnostics[0]["code"], "invalid_result");
+                assert!(result.data.is_none() && result.changed.is_empty());
+                assert_eq!(runner.call_count(), 1);
+                assert_eq!(
+                    result
+                        .warnings
+                        .iter()
+                        .any(|w| w["code"] == "partial_export_possible"),
+                    !dry_run
+                );
+            }
+        }
     }
 
     fn failure(code: &str, message: &str) -> Value {

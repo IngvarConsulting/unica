@@ -1349,6 +1349,7 @@ pub(in super::super) mod tests {
     use unica_refusal::Outcome;
 
     struct SequenceRunner {
+        before_reply: Option<fn(&ProcessCommand)>,
         outputs: Mutex<Vec<ProcessOutput>>,
         calls: Mutex<Vec<ProcessCommand>>,
     }
@@ -1356,6 +1357,7 @@ pub(in super::super) mod tests {
     impl SequenceRunner {
         fn new(outputs: Vec<ProcessOutput>) -> Self {
             Self {
+                before_reply: None,
                 outputs: Mutex::new(outputs.into_iter().rev().collect()),
                 calls: Mutex::new(Vec::new()),
             }
@@ -1394,6 +1396,9 @@ pub(in super::super) mod tests {
 
         fn run(&self, command: &ProcessCommand) -> Result<ProcessOutput, String> {
             self.calls.lock().unwrap().push(command.clone());
+            if let Some(before_reply) = self.before_reply {
+                before_reply(command);
+            }
             Ok(self.outputs.lock().unwrap().pop().expect("runner output"))
         }
     }
@@ -1787,6 +1792,7 @@ source-set:
     }
 
     // rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
     #[test]
     fn overwrite_rechecks_the_graph_at_dispatch_after_the_initial_capture() {
         use super::super::super::runner::{lock_working_copy, PinnedRunner};
@@ -1866,6 +1872,7 @@ source-set:
     }
 
     // rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
     #[test]
     fn overwrite_does_not_follow_a_change_of_source_set_kind() {
         let root = workspace();
@@ -1901,6 +1908,7 @@ source-set:
     }
 
     /// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
     #[test]
     fn overwrite_covers_dependencies_and_stops_on_a_changed_selection() {
         let root = dependency_project();
@@ -1937,6 +1945,7 @@ source-set:
     }
 
     /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
     #[test]
     fn divergence_on_a_dependency_keeps_previous_effects_and_targets_that_dependency() {
         let root = dependency_project();
@@ -1994,6 +2003,7 @@ source-set:
     }
 
     /// rule: INV.RUNTIME.DESTRUCTIVE-CONFIRMATION
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
     #[test]
     fn changed_graph_with_the_same_write_set_invalidates_confirmation_and_admission() {
         let root = dependency_project();
@@ -2185,6 +2195,47 @@ source-set:
 
     fn run(root: &Path, prepared: &PreparedSourceImport, runner: &SequenceRunner) -> DomainResult {
         execute_with_resolved_runner(prepared, runner, CancellationToken::new(), &tool(root))
+    }
+
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
+    #[test]
+    fn push_preview_rejects_a_plan_if_the_connection_changed_while_planning() {
+        for name in [CONFIG_NAME, LOCAL_CONFIG_NAME] {
+            let root = workspace();
+            if name == LOCAL_CONFIG_NAME {
+                fs::write(
+                    root.path().join(name),
+                    "infobases:\n  origin:\n    connection: 'File=build/ib'\n",
+                )
+                .unwrap();
+            }
+            let mut runner = SequenceRunner::new(vec![process(
+                envelope(&[("main", full()), ("ext-sales", partial(3))], false),
+                true,
+            )]);
+            runner.before_reply = Some(|command| {
+                assert!(command.args.iter().any(|arg| arg == "--dry-run"));
+                let local = command.cwd.join(LOCAL_CONFIG_NAME);
+                let path = if local.exists() {
+                    local
+                } else {
+                    command.cwd.join(CONFIG_NAME)
+                };
+                let old = fs::read_to_string(&path).unwrap();
+                fs::write(path, old.replace("File=build/ib", "File=build/db")).unwrap();
+            });
+            let result = run(
+                root.path(),
+                &prepared(root.path(), None, false, true),
+                &runner,
+            );
+            assert_eq!(
+                result.diagnostics[0]["code"], "concurrent_change",
+                "{result:?}"
+            );
+            assert!(result.data.is_none() && result.changed.is_empty());
+            assert_eq!(runner.call_count(), 1);
+        }
     }
 
     /// Перед вызовом раннера рабочая копия подготовлена: приватной копии
@@ -3503,6 +3554,7 @@ source-set:
     }
 
     /// rule: INV.RUNTIME.RUNNER-BASE-REFUSALS
+    /// rule: INV.WIRE.SOURCE-IMPORT-APPLIES-THE-PREVIEWED-MODES
     #[test]
     fn execution_invokes_push_once_and_checks_its_actual_set() {
         let root = workspace();
