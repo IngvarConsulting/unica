@@ -3577,8 +3577,10 @@ fn literal_search_engines_agree_on_matches_order_and_addresses() {
         json!({"query":"Needle","limit":3}),
         json!({"query":"needle","ignoreCase":true,"limit":2}),
         json!({"query":"процедура","ignoreCase":true}),
-        // A regular expression is read by the walk in either case.
+        // Git can preselect `Need`, while the complete regex decides each hit.
         json!({"query":"Need(le|ed)","regex":true,"limit":4}),
+        // Neither alternative alone is a safe Git pattern.
+        json!({"query":"Needle|ПРОЦЕДУРА","regex":true,"limit":4}),
     ] {
         let walk = text_search_pages(workspace.path(), TextEngine::Walk, question.clone());
         let git = text_search_pages(workspace.path(), TextEngine::Git, question.clone());

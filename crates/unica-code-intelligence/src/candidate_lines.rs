@@ -1,4 +1,4 @@
-//! Port of candidate lines for the literal text search.
+//! Port of candidate lines for BSL text search.
 //!
 //! An engine selects candidate lines of one source root; it decides no
 //! match, column or address. The caller re-matches every line it receives
@@ -19,6 +19,9 @@ pub enum CandidatePattern {
     Fixed(String),
     /// A POSIX extended expression matched byte-wise (`-E`, `LC_ALL=C`).
     Extended(String),
+    /// One required ASCII byte string and lines at the read limit. The second
+    /// alternative preserves the walk's coverage for potentially unread lines.
+    FixedWithLongLines(String),
 }
 
 /// Which part of the source root the engine reads.

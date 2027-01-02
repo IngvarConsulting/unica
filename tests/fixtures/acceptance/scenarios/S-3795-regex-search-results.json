@@ -1,0 +1,147 @@
+{
+  "id": "S-3795-regex-search-results",
+  "issue": 3795,
+  "area": "Поиск",
+  "workspace": "tests/fixtures/acceptance/workspace-git-search",
+  "task": "В Git-выгрузке найти строки регулярным выражением в одном модуле, прочитать все страницы и открыть последнюю найденную строку. Второе выражение должно найти обе альтернативы в той же области.",
+  "wire": [
+    {
+      "tool": "unica.search",
+      "args": {
+        "query": "CorpusGitNeedle [135]",
+        "scope": "main:CommonModule.SearchProbe",
+        "limit": 2,
+        "regex": true
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches",
+          "eq": [
+            {
+              "scope": "main:CommonModule.SearchProbe",
+              "line": 1,
+              "column": 4,
+              "snippet": "// CorpusGitNeedle 1",
+              "at": "main:CommonModule.SearchProbe.Body#L1"
+            },
+            {
+              "scope": "main:CommonModule.SearchProbe",
+              "line": 3,
+              "column": 4,
+              "snippet": "// CorpusGitNeedle 3",
+              "at": "main:CommonModule.SearchProbe.Body#L3"
+            }
+          ]
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "limit"
+        },
+        {
+          "pointer": "/data/totals/matches",
+          "eq": 3
+        },
+        {
+          "pointer": "/data/mode",
+          "eq": "regex"
+        }
+      ],
+      "captures": {
+        "cursor": {
+          "pointer": "/cursor"
+        }
+      }
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "query": "CorpusGitNeedle [135]",
+        "scope": "main:CommonModule.SearchProbe",
+        "limit": 2,
+        "cursor": "$capture.cursor",
+        "regex": true
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/matches",
+          "eq": [
+            {
+              "scope": "main:CommonModule.SearchProbe",
+              "line": 5,
+              "column": 4,
+              "snippet": "// CorpusGitNeedle 5",
+              "at": "main:CommonModule.SearchProbe.Body#L5"
+            }
+          ]
+        },
+        {
+          "pointer": "/page/stoppedBy",
+          "eq": "complete"
+        },
+        {
+          "pointer": "/data/totals",
+          "absent": true
+        },
+        {
+          "pointer": "/cursor",
+          "absent": true
+        },
+        {
+          "pointer": "/data/fileCoverage/complete",
+          "eq": true
+        }
+      ],
+      "captures": {
+        "hit": {
+          "pointer": "/data/matches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.hit"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/sourceText",
+          "contains": "// CorpusGitNeedle 5"
+        }
+      ]
+    },
+    {
+      "tool": "unica.search",
+      "args": {
+        "query": "(?:CorpusGitNeedle 2|CorpusGitNeedle 4)$",
+        "regex": true,
+        "scope": "main:CommonModule.SearchProbe"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/totals/matches",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/matches/0/line",
+          "eq": 2
+        },
+        {
+          "pointer": "/data/matches/1/line",
+          "eq": 4
+        }
+      ]
+    }
+  ]
+}
