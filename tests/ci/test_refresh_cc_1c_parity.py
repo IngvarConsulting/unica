@@ -79,10 +79,11 @@ class RefreshFixture:
             self._git("checkout-index", "--", donor_script)
         self._write_accepted_snapshot(self.initial_commit)
 
-    def _git(self, *arguments: str) -> str:
+    def _git(self, *arguments: str, input_text: str | None = None) -> str:
         result = subprocess.run(
             ["git", *arguments],
             cwd=self.upstream,
+            input=input_text,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -132,6 +133,9 @@ class RefreshFixture:
 
     def commit(self, message: str) -> str:
         self._git("add", "-A")
+        return self._commit_index(message)
+
+    def _commit_index(self, message: str) -> str:
         self._git("-c", "commit.gpgsign=false", "commit", "-m", message)
         return self._git("rev-parse", "HEAD")
 
@@ -158,9 +162,11 @@ class RefreshFixture:
         return self.commit("remove case")
 
     def add_script_symlink(self) -> str:
-        scripts = self.upstream / ".claude" / "skills" / self.donor_skill / "scripts"
-        (scripts / "linked.py").symlink_to(f"{self.donor_skill}.py")
-        return self.commit("symlink")
+        # prepare reads the Git tree, so the checkout need not support symlinks.
+        path = f".claude/skills/{self.donor_skill}/scripts/linked.py"
+        blob = self._git("hash-object", "-w", "--stdin", input_text=f"{self.donor_skill}.py")
+        self._git("update-index", "--add", "--cacheinfo", f"120000,{blob},{path}")
+        return self._commit_index("symlink")
 
     def _write_accepted_snapshot(self, commit: str) -> None:
         case_dir = f"cases/{self.case_scope}"
@@ -485,7 +491,10 @@ class RefreshCc1cParityTests(unittest.TestCase):
         result = fixture.prepare(target)
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("symlink", result.stderr)
+        self.assertIn(
+            f"donor symlink is forbidden: .claude/skills/{fixture.donor_skill}/scripts/linked.py",
+            result.stderr,
+        )
 
     def test_removed_case_requires_explicit_review(self) -> None:
         fixture = self.fixture()
