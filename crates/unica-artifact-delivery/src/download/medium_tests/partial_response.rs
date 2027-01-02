@@ -213,10 +213,12 @@ fn only_the_full_size_in_the_range_is_a_known_total() {
             let scratch = Scratch::new();
             fs::write(&scratch.0, &FILE[..4]).unwrap();
             let watched = Watched::default();
-            Reply::new(4, &head, &FILE[4..])
-                .transfer(&scratch.0, &watched)
-                .unwrap();
-
+            let result = Reply::new(4, &head, &FILE[4..]).transfer(&scratch.0, &watched);
+            if total.is_some() {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().failure(), Failure::Network);
+            }
             assert_progress(watched, 4, 10, total);
             assert_eq!(fs::read(&scratch.0).unwrap(), FILE);
         }
@@ -436,6 +438,59 @@ fn a_range_past_the_end_still_requires_the_checksum() {
         } else {
             assert_eq!(result.unwrap_err().failure(), Failure::Checksum);
             assert!(!cache.join("engine").try_exists().unwrap());
+        }
+    }
+}
+
+/// rule: INV.PKG.RESUMABLE-DOWNLOAD
+/// rule: INV.PKG.CORRUPT-ARCHIVE-NOT-READY
+#[test]
+fn an_unknown_total_keeps_the_range_until_the_next_request_confirms_the_end() {
+    for head in [
+        "206 Partial Content\r\nContent-Range: bytes 4-6/*",
+        "206 Partial Content\r\nContent-Range: bytes 4-6/*\r\nContent-Length: 3",
+    ] {
+        let scratch = Scratch::new();
+        let cache = &scratch.0;
+        let first = Reply::new(0, "200 OK\r\nContent-Length: 10", b"0123");
+        assert_eq!(
+            install(cache, first).unwrap_err().failure(),
+            Failure::Network
+        );
+        let short = Reply::new(4, head, b"456");
+        assert_eq!(
+            install(cache, short).unwrap_err().failure(),
+            Failure::Network
+        );
+        assert!(!cache.join("engine").exists());
+        let root = install(cache, TAIL).unwrap();
+        assert_eq!(fs::read(root.join("engine")).unwrap(), FILE);
+    }
+    for tail in [b"456789", b"45678!"] {
+        let scratch = Scratch::new();
+        let cache = &scratch.0;
+        let first = Reply::new(0, "200 OK\r\nContent-Length: 10", b"0123");
+        assert_eq!(
+            install(cache, first).unwrap_err().failure(),
+            Failure::Network
+        );
+        let unknown = Reply::new(4, "206 Partial Content\r\nContent-Range: bytes 4-9/*", tail);
+        assert_eq!(
+            install(cache, unknown).unwrap_err().failure(),
+            Failure::Network
+        );
+        assert!(!cache.join("engine").exists());
+        let end = Reply::new(
+            10,
+            "416 Range Not Satisfiable\r\nContent-Range: bytes */10",
+            b"",
+        );
+        let result = install(cache, end);
+        if tail == b"456789" {
+            assert_eq!(fs::read(result.unwrap().join("engine")).unwrap(), FILE);
+        } else {
+            assert_eq!(result.unwrap_err().failure(), Failure::Checksum);
+            assert!(!cache.join("engine").exists());
         }
     }
 }

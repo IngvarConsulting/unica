@@ -165,6 +165,11 @@ impl HttpDownloader {
 
         // Ответ может быть полным в пределах своего диапазона, но не
         // содержать весь хвост файла. Только готовая копия уходит на SHA-256.
+        // Для 206 с размером * конец диапазона не подтверждает конец файла.
+        // Следующая попытка продолжит с saved или получит 416 перед сверкой суммы.
+        if range_end.is_some() && total.is_none() {
+            return Err(incomplete_download(url, saved, total, "unknown full size"));
+        }
         if range_end.is_some_and(|end| saved < end) || total.is_some_and(|size| saved < size) {
             return Err(incomplete_download(url, saved, total, "missing bytes"));
         }
