@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createMcpToolDefinition, resolveReconnectPolicy } from '@deepseek-ai/dsh-mcp-client';
+import { createMcpToolDefinition } from '@deepseek-ai/dsh-mcp-client';
 import { serverCommand, serverEnvironment } from './launch.mjs';
 import { withUnicaRenderer } from './output.mjs';
 import { Client } from '@modelcontextprotocol/client';
@@ -88,7 +88,7 @@ async function connect(ctx, hostSignal, onReady) {
 
 export async function apply(ctx) {
   const lifetime = new AbortController();
-  const policy = resolveReconnectPolicy(undefined, 'Unica');
+  const policy = { enabled: true, initialDelayMs: 500, maxDelayMs: 30_000, maxAttempts: 10 };
   let instructions = '';
   ctx.inject(['systemPrompt'], inner => inner.systemPrompt.section({
     name: 'mcp:unica',
