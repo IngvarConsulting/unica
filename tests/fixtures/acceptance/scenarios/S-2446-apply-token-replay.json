@@ -1,0 +1,315 @@
+{
+  "id": "S-2446-apply-token-replay",
+  "issue": 2446,
+  "area": "Применение изменений",
+  "task": "Повторить исполненный план сразу и после другой записи в справочник. Сверить прежний ответ и текущий комментарий, затем проверить отказ при первом исполнении устаревшего плана.",
+  "workspace": "tests/fixtures/acceptance/workspace-owner-filling",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {"at": "main:Catalog.Items"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/at", "eq": "main:Catalog.Items"}
+      ],
+      "captures": {
+        "initial": {"file": "src/Catalogs/Items.xml", "kind": "sha256"},
+        "owners": {"file": "src/Catalogs/Owners.xml", "kind": "sha256"},
+        "configuration": {"file": "src/Configuration.xml", "kind": "sha256"}
+      },
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items.xml",
+          "kind": "xml",
+          "select": "./{*}Catalog/{*}Properties/{*}Comment",
+          "eq": [""]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at": "main:Catalog.Items", "ops": [{"op": "props.set", "args": {"values": {"Comment": "Первый"}}}]},
+      "expect": ["ok"],
+      "captures": {"tokenA": {"pointer": "/data/executionToken"}, "hashA": {"pointer": "/data/planHash"}},
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/planHash", "contains": "sha256:"}
+      ],
+      "fileAssertions": [{"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.initial"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$capture.tokenA"},
+      "expect": ["ok"],
+      "captures": {
+        "fileA": {"file": "src/Catalogs/Items.xml", "kind": "sha256"},
+        "answerA": {"pointer": ""},
+        "revA": {"pointer": "/rev"}
+      },
+      "assertions": [
+        {"pointer": "/ok", "eq": true},
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/planHash", "eq": "$capture.hashA"},
+        {"pointer": "/changed", "eq": [{"at": "main:Catalog.Items", "event": "MetadataChanged"}]},
+        {"pointer": "/rev", "notEq": ""},
+        {"pointer": "/rev", "notEq": null}
+      ],
+      "fileAssertions": [
+        {"path": "src/Catalogs/Items.xml", "kind": "sha256", "notEq": "$capture.initial"},
+        {
+          "path": "src/Catalogs/Items.xml",
+          "kind": "xml",
+          "select": "./{*}Catalog/{*}Properties/{*}Comment",
+          "eq": ["Первый"]
+        },
+        {"path": "src/Catalogs/Owners.xml", "kind": "sha256", "eq": "$capture.owners"},
+        {"path": "src/Configuration.xml", "kind": "sha256", "eq": "$capture.configuration"}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "main:Catalog.Items"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/props/Comment", "eq": "Первый"}
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items.xml",
+          "kind": "xml",
+          "select": "./{*}Catalog/{*}Properties/{*}Comment",
+          "eq": ["Первый"]
+        },
+        {"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.fileA"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$capture.tokenA"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "", "eq": "$capture.answerA"}
+      ],
+      "fileAssertions": [
+        {"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.fileA"},
+        {"path": "src/Catalogs/Owners.xml", "kind": "sha256", "eq": "$capture.owners"},
+        {"path": "src/Configuration.xml", "kind": "sha256", "eq": "$capture.configuration"}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "main:Catalog.Items"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/props/Comment", "eq": "Первый"}
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items.xml",
+          "kind": "xml",
+          "select": "./{*}Catalog/{*}Properties/{*}Comment",
+          "eq": ["Первый"]
+        },
+        {"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.fileA"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at": "main:Catalog.Items", "ops": [{"op": "props.set", "args": {"values": {"Comment": "Второй"}}}]},
+      "expect": ["ok"],
+      "captures": {"tokenB": {"pointer": "/data/executionToken"}, "hashB": {"pointer": "/data/planHash"}},
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/planHash", "contains": "sha256:"},
+        {"pointer": "/data/planHash", "notEq": "$capture.hashA"}
+      ],
+      "fileAssertions": [{"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.fileA"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$capture.tokenB"},
+      "expect": ["ok"],
+      "captures": {"fileB": {"file": "src/Catalogs/Items.xml", "kind": "sha256"}},
+      "assertions": [
+        {"pointer": "/ok", "eq": true},
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/planHash", "eq": "$capture.hashB"},
+        {"pointer": "/changed", "eq": [{"at": "main:Catalog.Items", "event": "MetadataChanged"}]},
+        {"pointer": "/rev", "notEq": ""},
+        {"pointer": "/rev", "notEq": null},
+        {"pointer": "/rev", "notEq": "$capture.revA"}
+      ],
+      "fileAssertions": [
+        {"path": "src/Catalogs/Items.xml", "kind": "sha256", "notEq": "$capture.fileA"},
+        {
+          "path": "src/Catalogs/Items.xml",
+          "kind": "xml",
+          "select": "./{*}Catalog/{*}Properties/{*}Comment",
+          "eq": ["Второй"]
+        },
+        {"path": "src/Catalogs/Owners.xml", "kind": "sha256", "eq": "$capture.owners"},
+        {"path": "src/Configuration.xml", "kind": "sha256", "eq": "$capture.configuration"}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "main:Catalog.Items"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/props/Comment", "eq": "Второй"}
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items.xml",
+          "kind": "xml",
+          "select": "./{*}Catalog/{*}Properties/{*}Comment",
+          "eq": ["Второй"]
+        },
+        {"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.fileB"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at": "main:Catalog.Items", "ops": [{"op": "props.set", "args": {"values": {"Comment": "Третий"}}}]},
+      "expect": ["ok"],
+      "captures": {
+        "tokenC": {"pointer": "/data/executionToken"},
+        "hashC": {"pointer": "/data/planHash"},
+        "revC": {"pointer": "/rev"}
+      },
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/planHash", "contains": "sha256:"},
+        {"pointer": "/rev", "notEq": ""},
+        {"pointer": "/rev", "notEq": null}
+      ],
+      "fileAssertions": [{"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.fileB"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$capture.tokenA"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "", "eq": "$capture.answerA"}
+      ],
+      "fileAssertions": [
+        {"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.fileB"},
+        {"path": "src/Catalogs/Owners.xml", "kind": "sha256", "eq": "$capture.owners"},
+        {"path": "src/Configuration.xml", "kind": "sha256", "eq": "$capture.configuration"}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "main:Catalog.Items"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/props/Comment", "eq": "Второй"}
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items.xml",
+          "kind": "xml",
+          "select": "./{*}Catalog/{*}Properties/{*}Comment",
+          "eq": ["Второй"]
+        },
+        {"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.fileB"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at": "main:Catalog.Items", "ops": [{"op": "props.set", "args": {"values": {"Comment": "Третий"}}}]},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/rev", "eq": "$capture.revC"},
+        {"pointer": "/data/planHash", "eq": "$capture.hashC"}
+      ],
+      "fileAssertions": [{"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.fileB"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"at": "main:Catalog.Items", "ops": [{"op": "props.set", "args": {"values": {"Comment": "Четвёртый"}}}]},
+      "expect": ["ok"],
+      "captures": {"tokenD": {"pointer": "/data/executionToken"}, "hashD": {"pointer": "/data/planHash"}},
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/planHash", "contains": "sha256:"}
+      ],
+      "fileAssertions": [{"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.fileB"}]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$capture.tokenD"},
+      "expect": ["ok"],
+      "captures": {"fileD": {"file": "src/Catalogs/Items.xml", "kind": "sha256"}},
+      "assertions": [
+        {"pointer": "/ok", "eq": true},
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/planHash", "eq": "$capture.hashD"},
+        {"pointer": "/changed", "eq": [{"at": "main:Catalog.Items", "event": "MetadataChanged"}]}
+      ],
+      "fileAssertions": [
+        {"path": "src/Catalogs/Items.xml", "kind": "sha256", "notEq": "$capture.fileB"},
+        {
+          "path": "src/Catalogs/Items.xml",
+          "kind": "xml",
+          "select": "./{*}Catalog/{*}Properties/{*}Comment",
+          "eq": ["Четвёртый"]
+        },
+        {"path": "src/Catalogs/Owners.xml", "kind": "sha256", "eq": "$capture.owners"},
+        {"path": "src/Configuration.xml", "kind": "sha256", "eq": "$capture.configuration"}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "main:Catalog.Items"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/props/Comment", "eq": "Четвёртый"}
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items.xml",
+          "kind": "xml",
+          "select": "./{*}Catalog/{*}Properties/{*}Comment",
+          "eq": ["Четвёртый"]
+        },
+        {"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.fileD"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$capture.tokenC"},
+      "expect": ["refused"],
+      "refusal": "stale_revision: retained apply preimage changed: Catalogs/Items.xml; input `Catalogs/Items.xml`: source write target; the plan retains its original state to prevent overwriting",
+      "assertions": [
+        {"pointer": "/ok", "eq": false},
+        {"pointer": "/diagnostics/0/code", "eq": "stale_revision"}
+      ],
+      "fileAssertions": [
+        {"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.fileD"},
+        {"path": "src/Catalogs/Owners.xml", "kind": "sha256", "eq": "$capture.owners"},
+        {"path": "src/Configuration.xml", "kind": "sha256", "eq": "$capture.configuration"}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "main:Catalog.Items"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/props/Comment", "eq": "Четвёртый"}
+      ],
+      "fileAssertions": [
+        {
+          "path": "src/Catalogs/Items.xml",
+          "kind": "xml",
+          "select": "./{*}Catalog/{*}Properties/{*}Comment",
+          "eq": ["Четвёртый"]
+        },
+        {"path": "src/Catalogs/Items.xml", "kind": "sha256", "eq": "$capture.fileD"},
+        {"path": "src/Catalogs/Owners.xml", "kind": "sha256", "eq": "$capture.owners"},
+        {"path": "src/Configuration.xml", "kind": "sha256", "eq": "$capture.configuration"}
+      ]
+    }
+  ]
+}
