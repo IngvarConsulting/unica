@@ -126,7 +126,7 @@ use unica_metadata::{
     MetaDiagnostic, MetaDiagnosticCode, MetaEditOperation, MetaPublicationAction,
     MetaPublicationPlanEntry, MetaPublicationResource,
 };
-use unica_source_contract::discovery::ProjectDiscoveryRead;
+use unica_source_contract::discovery::{FollowMode, ProjectDiscoveryRead};
 use unica_source_designer::read::{path_exists, path_is_dir, read_string, read_utf8_sig_snapshot};
 
 use std::path::Path;
@@ -166,15 +166,28 @@ pub fn plan_help_resource_after_descriptor_edit<G>(
             "addHelp may appear at most once per call",
         ));
     }
+
     let owner_dir = descriptor_path.with_extension("");
     let ext_dir = owner_dir.join("Ext");
-    if !path_is_dir(reader, &ext_dir) {
-        return Err(failure(
-            owner,
-            MetaDiagnosticCode::TargetNotFound,
-            "owner payload directory has no Ext facet directory",
-        ));
+    // У объекта без модулей может быть только дескриптор. Недостающие
+    // каталоги создаст транзакция при публикации обоих файлов справки.
+    for directory in [&owner_dir, &ext_dir] {
+        match reader.inspect_input(directory, FollowMode::NoFollow) {
+            Ok(metadata) if metadata.is_dir() && !metadata.is_link_or_reparse() => continue,
+            // Если Ext доступен через ссылку, отказ с указанием исправить
+            // исходники выдаст штатная проверка пути записи в staged.create.
+            Ok(metadata) if metadata.is_link_or_reparse() && path_is_dir(reader, &ext_dir) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            _ => {
+                return Err(failure(
+                    owner,
+                    MetaDiagnosticCode::TargetNotFound,
+                    "owner payload directory has no Ext facet directory",
+                ));
+            }
+        }
     }
+
     let help_xml_path = ext_dir.join("Help.xml");
     let help_html_path = ext_dir.join("Help").join(format!("{lang}.html"));
     for existing in [&help_xml_path, &help_html_path] {

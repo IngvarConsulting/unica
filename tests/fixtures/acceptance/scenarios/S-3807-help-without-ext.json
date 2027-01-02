@@ -1,0 +1,110 @@
+{
+  "id": "S-3807-help-without-ext",
+  "issue": 3807,
+  "area": "Метаданные",
+  "task": "Создай для перечисления Flags встроенную справку на русском языке.",
+  "journey": {
+    "client": "agent",
+    "request": "Создай для перечисления Flags встроенную справку на русском языке.",
+    "outcome": "Для перечисления Flags создана русская страница справки.",
+    "last": 5
+  },
+  "workspace": "tests/fixtures/acceptance/workspace-metadata-values",
+  "wire": [
+    {
+      "tool": "unica.search",
+      "args": {"corpus": "names", "query": "Flags"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/matches/0/at", "eq": "main:Enum.Flags"}
+      ],
+      "captures": {
+        "owner": {"pointer": "/data/matches/0/at"}
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.owner"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/can", "contains": {"op": "help.create", "args": "values"}}
+      ],
+      "captures": {
+        "title": {"pointer": "/data/title"},
+        "descriptor": {"file": "src/Enums/Flags.xml", "kind": "sha256"},
+        "config": {"file": "src/Configuration.xml", "kind": "sha256"}
+      },
+      "fileAssertions": [
+        {"path": "src/Enums/Flags", "kind": "exists", "eq": false}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.owner",
+        "ops": [{"op": "help.create", "args": {"values": {"lang": "ru"}}}]
+      },
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "preview"},
+        {"pointer": "/data/executable", "eq": true}
+      ],
+      "captures": {
+        "plan": {"pointer": "/data/planHash"}
+      },
+      "fileAssertions": [
+        {"path": "src/Enums/Flags", "kind": "exists", "eq": false},
+        {"path": "src/Enums/Flags.xml", "kind": "sha256", "eq": "$capture.descriptor"},
+        {"path": "src/Configuration.xml", "kind": "sha256", "eq": "$capture.config"}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {"executionToken": "$executionToken"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/mode", "eq": "published"},
+        {"pointer": "/data/planHash", "eq": "$capture.plan"},
+        {"pointer": "/changed/0/at", "eq": "$capture.owner"}
+      ],
+      "captures": {
+        "help": {"file": "src/Enums/Flags/Ext/Help.xml", "kind": "sha256"},
+        "page": {"file": "src/Enums/Flags/Ext/Help/ru.html", "kind": "sha256"}
+      },
+      "fileAssertions": [
+        {"path": "src/Enums/Flags/Ext/Help.xml", "kind": "xml", "select": "./{http://v8.1c.ru/8.3/xcf/extrnprops}Page", "eq": ["ru"]},
+        {"path": "src/Enums/Flags/Ext/Help/ru.html", "kind": "sha256", "notEq": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+        {"path": "src/Enums/Flags.xml", "kind": "sha256", "eq": "$capture.descriptor"},
+        {"path": "src/Configuration.xml", "kind": "sha256", "eq": "$capture.config"}
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {"at": "$capture.owner"},
+      "expect": ["ok"],
+      "assertions": [
+        {"pointer": "/data/at", "eq": "$capture.owner"},
+        {"pointer": "/data/title", "eq": "$capture.title"},
+        {"pointer": "/data/branches", "contains": {"at": "main:Enum.Flags.EnumValue", "count": 1}}
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.owner",
+        "ops": [{"op": "help.create", "args": {"values": {"lang": "ru"}}}]
+      },
+      "expect": ["refused"],
+      "refusal": "invalid_state: embedded help already exists; addHelp is create-only",
+      "assertions": [
+        {"pointer": "/diagnostics/0/code", "eq": "invalid_state"}
+      ],
+      "fileAssertions": [
+        {"path": "src/Enums/Flags/Ext/Help.xml", "kind": "sha256", "eq": "$capture.help"},
+        {"path": "src/Enums/Flags/Ext/Help/ru.html", "kind": "sha256", "eq": "$capture.page"},
+        {"path": "src/Enums/Flags.xml", "kind": "sha256", "eq": "$capture.descriptor"},
+        {"path": "src/Configuration.xml", "kind": "sha256", "eq": "$capture.config"}
+      ]
+    }
+  ]
+}
