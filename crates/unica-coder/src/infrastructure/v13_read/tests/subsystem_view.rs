@@ -55,6 +55,62 @@ fn command_visibility_says_when_roles_override_it() {
     assert_eq!(plain["roleOverrides"], 0);
 }
 
+/// rule: INV.SOURCE.SUBSYSTEM-REGISTRATION
+/// rule: INV.SOURCE.RELATIONS-ANSWER-IN-ONE-BRANCH
+#[test]
+fn subsystem_addresses_from_content_open_across_split_xml_names() {
+    let split = " Ord<!--split-->ers ";
+    for (registration, name) in [(split, "Orders"), ("Orders", split)] {
+        let fixture = RealReaderFixture::new();
+        write(
+            &fixture.source.join("Subsystems/Sales.xml"),
+            &subsystem_descriptor("Sales", &[], &[registration]),
+        );
+        write(
+            &fixture
+                .source
+                .join("Subsystems/Sales/Subsystems/Orders.xml"),
+            &subsystem_descriptor(name, &["Document.Order"], &[]),
+        );
+        let service = fixture.view_service();
+        let content =
+            view_items(&service.view(ViewRequest::new("main:Subsystem.Sales.Relation").unwrap()));
+        assert_eq!(content.len(), 1);
+        let at = content[0]["subsystems"][0].as_str().unwrap();
+        assert_eq!(at, "main:Subsystem.Sales.Subsystem.Orders");
+        let children =
+            view_items(&service.view(ViewRequest::new("main:Subsystem.Sales.Subsystem").unwrap()));
+        assert_eq!(children.len(), 1, "registration: {registration}");
+        assert_eq!(children[0]["at"], at);
+        let nested = service.view(ViewRequest::new(at).unwrap());
+        assert!(nested.ok, "{:?}", refusal_codes(&nested));
+        assert_eq!(nested.data.unwrap()["at"], at);
+    }
+}
+
+/// rule: INV.SOURCE.SUBSYSTEM-REGISTRATION
+#[test]
+fn nested_markup_does_not_authorize_a_subsystem_address() {
+    let invalid = "Ord<Other/>ers";
+    for (registration, name) in [(invalid, "Orders"), ("Orders", invalid)] {
+        let fixture = RealReaderFixture::new();
+        write(
+            &fixture.source.join("Subsystems/Sales.xml"),
+            &subsystem_descriptor("Sales", &[], &[registration]),
+        );
+        write(
+            &fixture
+                .source
+                .join("Subsystems/Sales/Subsystems/Orders.xml"),
+            &subsystem_descriptor(name, &["Document.Order"], &[]),
+        );
+        let service = fixture.view_service();
+        let nested =
+            service.view(ViewRequest::new("main:Subsystem.Sales.Subsystem.Orders").unwrap());
+        assert!(!nested.ok);
+    }
+}
+
 /// Порядок команд, групп и дочерних подсистем — три из пяти секций
 /// командного интерфейса. Две из них наружу не выходили вовсе, а писать то,
 /// чего инструмент не показывает, нельзя: предпросмотр правки нечем
@@ -364,8 +420,8 @@ fn a_subsystem_shows_its_content_and_reads_registered_children_at_depth() {
     assert_eq!(
         view_items(&service.view(ViewRequest::new("main:Subsystem.Sales.Relation").unwrap())),
         vec![
-            json!({"relation": "content", "at": "main:Catalog.Items", "kind": "Catalog"}),
-            json!({"relation": "content", "at": "main:Document.Order", "kind": "Document"}),
+            json!({"relation": "content", "at": "main:Catalog.Items", "kind": "Catalog", "subsystems": ["main:Subsystem.Sales", "main:Subsystem.Sales.Subsystem.Orders.Subsystem.Returns"]}),
+            json!({"relation": "content", "at": "main:Document.Order", "kind": "Document", "subsystems": ["main:Subsystem.Sales", "main:Subsystem.Sales.Subsystem.Orders"]}),
         ]
     );
     let children =
@@ -383,7 +439,7 @@ fn a_subsystem_shows_its_content_and_reads_registered_children_at_depth() {
     assert_eq!(data["title"], "Orders");
     assert_eq!(
         view_branch_count(&nested, &format!("{nested_at}.Relation")),
-        Some(1)
+        Some(2)
     );
     assert_eq!(
         view_branch_count(&nested, &format!("{nested_at}.Subsystem")),
@@ -396,7 +452,10 @@ fn a_subsystem_shows_its_content_and_reads_registered_children_at_depth() {
     let content = service.view(ViewRequest::new(&format!("{nested_at}.Relation")).unwrap());
     assert_eq!(
         view_items(&content),
-        vec![json!({"relation": "content", "at": "main:Document.Order", "kind": "Document"})]
+        vec![
+            json!({"relation": "content", "at": "main:Document.Order", "kind": "Document", "subsystems": [nested_at]}),
+            json!({"relation": "content", "at": "main:Catalog.Items", "kind": "Catalog", "subsystems": [format!("{nested_at}.Subsystem.Returns")]})
+        ]
     );
     let limits = content.data.as_ref().unwrap()["limits"].to_string();
     assert!(
@@ -502,6 +561,11 @@ fn subsystem_text_properties_preserve_presence_and_damage_at_every_depth() {
         ("<Comment/><Explanation><item xmlns=\"urn:foreign\"><lang>ru</lang><content>x</content></item></Explanation>", Some(""), None, true),
     ] {
         let fixture = RealReaderFixture::new();
+        // The text-property cases require a readable registered tree.
+        write(
+            &fixture.source.join("Subsystems/Sales/Subsystems/Orders/Subsystems/Returns.xml"),
+            &subsystem_descriptor("Returns", &[], &[]),
+        );
         let paths = ["Subsystems/Sales.xml", "Subsystems/Sales/Subsystems/Orders.xml"];
         for (path, name, child) in [(paths[0], "Sales", "Orders"), (paths[1], "Orders", "Returns")] {
             let xml = subsystem_descriptor(name, &["Catalog.Items"], &[child])

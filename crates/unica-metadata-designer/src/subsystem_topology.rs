@@ -227,6 +227,16 @@ fn content_items(
     content: Node<'_, '_>,
     logical_path: &str,
 ) -> Result<Vec<ContentReference>, SubsystemTopologyError> {
+    content_strings(content, logical_path)?
+        .iter()
+        .map(|raw| parse_content_reference(raw, logical_path))
+        .collect()
+}
+
+fn content_strings(
+    content: Node<'_, '_>,
+    logical_path: &str,
+) -> Result<Vec<String>, SubsystemTopologyError> {
     reject_non_whitespace_direct_text(content, logical_path, "Content")?;
     content
         .children()
@@ -260,9 +270,47 @@ fn content_items(
                     "registered subsystem `{logical_path}` has an empty Content item"
                 )));
             }
-            parse_content_reference(value, logical_path)
+            Ok(value.to_string())
         })
         .collect()
+}
+
+/// Read a single registered node for a scoped Relation request. Preserve
+/// dangling references for the caller's limits instead of losing valid rows.
+pub(crate) fn direct_content(
+    bytes: &[u8],
+    expected_name: &str,
+    at: &str,
+) -> Result<DirectSubsystemContent, SubsystemTopologyError> {
+    let document = parse_document(bytes, at)?;
+    let subsystem = single_object(&document, "Subsystem", at)?;
+    let properties = single_child(subsystem, "Properties", at)?;
+    if single_text_child(properties, "Name", at)? != expected_name {
+        return Err(SubsystemTopologyError::new(format!(
+            "subsystem name mismatch at {at}"
+        )));
+    }
+    let references = if properties
+        .children()
+        .any(|node| node.is_element() && node.tag_name().name() == "Content")
+    {
+        Some(content_strings(
+            single_child(properties, "Content", at)?,
+            at,
+        )?)
+    } else {
+        None
+    };
+    let children = registered_children(single_child(subsystem, "ChildObjects", at)?, at)?;
+    reject_duplicate_names(&children, &[at.to_owned()])?;
+    for child in &children {
+        SubsystemAddress::from_names([child.as_str()])
+            .map_err(|error| SubsystemTopologyError::new(error.to_string()))?;
+    }
+    Ok(DirectSubsystemContent {
+        references,
+        children,
+    })
 }
 
 fn build_registered_nodes(

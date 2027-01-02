@@ -2,7 +2,8 @@
 use crate::subsystem::{EffectiveSubsystemRole, SubsystemAddress};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use unica_address::source_target::MetadataAddress;
+use unica_address::address::{NodeKind, QualifiedAddress};
+use unica_address::source_target::{MetadataAddress, TargetKind};
 use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubsystemTopology {
@@ -49,6 +50,79 @@ impl ContentReference {
 pub struct MetadataObjectIdentity {
     pub address: MetadataAddress,
     pub uuid: Uuid,
+}
+
+/// Only direct declarations are edges for descent. A missing list of
+/// references differs from a declared, empty one.
+pub struct DirectSubsystemContent {
+    pub references: Option<Vec<String>>,
+    pub children: Vec<String>,
+}
+
+/// A canonical logical path, or the original reference when it has no
+/// object kind. Keep the validation result through to projection.
+#[derive(serde::Serialize)]
+pub struct SubtreeTarget {
+    reference: String,
+    kind: Option<&'static str>,
+    subsystems: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct SubtreeContent {
+    pub targets: Vec<SubtreeTarget>,
+    pub missing: Vec<String>,
+    positions: HashMap<String, usize>,
+}
+
+/// Only an object can be a member. A collection, a module terminal and
+/// a structural branch can all be valid view addresses without being objects.
+pub fn content_target(source_set: &str, reference: &str) -> Option<(String, &'static str)> {
+    let at = QualifiedAddress::parse(&format!("{source_set}:{reference}")).ok()?;
+    let parts = at.segments();
+    if parts.is_empty() || parts.iter().any(|part| part.name().is_none()) {
+        return None;
+    }
+    let path = at.logical_path();
+    if parts.iter().all(|part| part.kind() == NodeKind::Subsystem)
+        || MetadataAddress::parse_logical(&path)
+            .is_ok_and(|object| object.target_kind() == TargetKind::MetadataObject)
+    {
+        Some((path, parts.last()?.kind().as_str()))
+    } else {
+        None
+    }
+}
+
+impl SubtreeContent {
+    /// Append in registration order. Calls for one subsystem are contiguous,
+    /// so only the last source can be a repeated direct inclusion.
+    pub fn include(&mut self, source_set: &str, source: String, references: Option<Vec<String>>) {
+        let Some(references) = references else {
+            self.missing.push(source);
+            return;
+        };
+        for reference in references {
+            // Merge kind aliases before counting and paging. Unaddressable
+            // values retain their original spelling for the diagnostic.
+            let (reference, kind) = match content_target(source_set, &reference) {
+                Some((path, kind)) => (path, Some(kind)),
+                None => (reference, None),
+            };
+            let position = self.positions.entry(reference.clone()).or_insert_with(|| {
+                self.targets.push(SubtreeTarget {
+                    reference,
+                    kind,
+                    subsystems: Vec::new(),
+                });
+                self.targets.len() - 1
+            });
+            let sources = &mut self.targets[*position].subsystems;
+            if sources.last() != Some(&source) {
+                sources.push(source.clone());
+            }
+        }
+    }
 }
 
 impl SubsystemTopology {

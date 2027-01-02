@@ -1,0 +1,296 @@
+{
+  "id": "S-2162-recursive-subsystem-content",
+  "issue": 2162,
+  "area": "Навигация по исходникам",
+  "task": "Прочитать состав подсистемы с потомками и проверить удаление одного прямого включения.",
+  "workspace": "tests/fixtures/acceptance/workspace-recursive-subsystems",
+  "wire": [
+    {
+      "tool": "unica.view",
+      "args": {},
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "root": {
+          "pointer": "/next/0/args/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.root"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "subsystems": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.subsystems"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "selected": {
+          "pointer": "/data/items/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.selected"
+      },
+      "expect": [
+        "ok"
+      ],
+      "captures": {
+        "relations": {
+          "pointer": "/data/branches/0/at"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ОбщегоНазначения",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы",
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность",
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
+            },
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ОбновлениеИнформационнойБазыБСП",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы"
+              ]
+            },
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ТолькоВложенный",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
+            }
+          ]
+        }
+      ],
+      "captures": {
+        "child": {
+          "pointer": "/data/items/0/subsystems/1"
+        }
+      }
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ОбщегоНазначения",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность",
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
+            },
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ТолькоВложенный",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "at": "$capture.child",
+        "ops": [
+          {
+            "op": "content.remove",
+            "args": {
+              "items": [
+                {
+                  "object": "CommonModule.ОбщегоНазначения"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "preview"
+        }
+      ]
+    },
+    {
+      "tool": "unica.apply",
+      "args": {
+        "executionToken": "$executionToken"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/mode",
+          "eq": "published"
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "$capture.relations"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ОбщегоНазначения",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы",
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
+            },
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ОбновлениеИнформационнойБазыБСП",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы"
+              ]
+            },
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ТолькоВложенный",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ОбщегоНазначения",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
+            },
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ТолькоВложенный",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "unica.view",
+      "args": {
+        "at": "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested.Relation"
+      },
+      "expect": [
+        "ok"
+      ],
+      "assertions": [
+        {
+          "pointer": "/data/items",
+          "eq": [
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ОбщегоНазначения",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
+            },
+            {
+              "relation": "content",
+              "at": "main:CommonModule.ТолькоВложенный",
+              "kind": "CommonModule",
+              "subsystems": [
+                "main:Subsystem.СтандартныеПодсистемы.Subsystem.БазоваяФункциональность.Subsystem.Nested"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "journey": {
+    "client": "agent",
+    "request": "Покажи общие модули в «Стандартных подсистемах» вместе с подчинёнными и укажи, куда каждый модуль входит напрямую.",
+    "outcome": "В поддереве три модуля. ОбщегоНазначения включён на трёх уровнях, ОбновлениеИнформационнойБазыБСП только в корне, ТолькоВложенный только в Nested.",
+    "last": 5
+  }
+}
