@@ -16,6 +16,9 @@ from unittest.mock import patch
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/ci"))
+from ci_shell import shell_path  # noqa: E402
+
 METADATA = ROOT / ".github/workflows/pr-metadata.yml"
 GUARD = ROOT / ".github/workflows/issue-milestone-guard.yml"
 CI = ROOT / ".github/workflows/ci.yml"
@@ -115,7 +118,7 @@ class WorkflowShapeTests(unittest.TestCase):
                 root = Path(directory)
                 (root / "output").touch()
                 script = f"gh() {{ ({answer}); }}\n" + kept["run"].replace("\r\n", "\n")
-                completed = subprocess.run(["bash", "-e", "-c", script], cwd=root, capture_output=True, text=True, encoding="utf-8",
+                completed = subprocess.run([shell_path("bash"), "-e", "-c", script], cwd=root, capture_output=True, text=True, encoding="utf-8",
                                            env={**os.environ, "GITHUB_OUTPUT": "output", "GITHUB_REPOSITORY": "o/r", "HEAD_SHA": "a"})
                 self.assertEqual(completed.returncode, 0, completed.stderr)
                 self.assertEqual((root / "output").read_text(encoding="utf-8"), expected)
@@ -153,7 +156,7 @@ class GuardTests(unittest.TestCase):
             gh.write_text('#!/usr/bin/env bash\necho "$*" >> calls.txt\n', encoding="utf-8", newline="\n")
             gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
             variables = {**os.environ, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "ISSUE_NUMBER": "5"}
-            completed = subprocess.run(["bash", "-c", self.job["steps"][0]["run"].replace("\r\n", "\n")], cwd=root, env=variables,
+            completed = subprocess.run([shell_path("bash"), "-c", self.job["steps"][0]["run"].replace("\r\n", "\n")], cwd=root, env=variables,
                                        capture_output=True, text=True, encoding="utf-8")
             self.assertEqual(completed.returncode, 0, completed.stderr)
             calls = (root / "calls.txt").read_text(encoding="utf-8").splitlines()
@@ -180,7 +183,7 @@ class CheckStepTests(unittest.TestCase):
                 "WORKING_MILESTONE": working,
                 "FAKE_PARENT": "parent.json", "FAKE_RESPONSE": "response.json", "FAKE_ARGS": "args.txt", **env,
             }
-            completed = subprocess.run(["bash", "-c", script.replace("\r\n", "\n")], cwd=root, env=variables,
+            completed = subprocess.run([shell_path("bash"), "-c", script.replace("\r\n", "\n")], cwd=root, env=variables,
                                        capture_output=True, text=True, encoding="utf-8")
             read = lambda name: (root / name).read_text(encoding="utf-8") if (root / name).exists() else ""
             return completed, read("args.txt"), read("output.txt")
@@ -334,7 +337,7 @@ class OwnerReviewTests(unittest.TestCase):
         self.step = next(step for step in load(METADATA)["jobs"]["metadata"]["steps"] if step["name"] == "Одобрение владельца")
 
     def run_check(self, author: str, files, reviews=(), **variables):
-        bash = shutil.which("bash")
+        bash = shutil.which(shell_path("bash"))
         if bash is None:
             self.skipTest("bash is not available")
         # The step calls `python3`; this interpreter stands in for it on every host.

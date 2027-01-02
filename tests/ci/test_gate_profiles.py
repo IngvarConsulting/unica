@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import sys
 import tomllib
 import unittest
 from pathlib import Path
@@ -18,6 +19,9 @@ from tree_sitter import Language, Parser
 import tree_sitter_rust
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
+from ci_shell import shell_path  # noqa: E402
+
 NEXTEST_ACTION = REPO_ROOT / ".github" / "actions" / "install-nextest" / "action.yml"
 GATES = ("pr", "queue", "main", "release")
 # Library modules whose named tests may enter the large tier, keyed by
@@ -386,7 +390,7 @@ class GateProfileCompositionTests(unittest.TestCase):
         import tempfile
         import yaml
 
-        bash = shutil.which("bash")
+        bash = shutil.which(shell_path("bash"))
         if bash is None:
             self.skipTest("bash is not available")
         probes = [step["run"] for step in yaml.safe_load(NEXTEST_ACTION.read_text(encoding="utf-8"))["runs"]["steps"]

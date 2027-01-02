@@ -17,6 +17,11 @@ import subprocess
 import sys
 import time
 
+if __package__:
+    from .ci_shell import shell_path
+else:
+    from ci_shell import shell_path
+
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / ".build" / "background"
 
@@ -35,7 +40,7 @@ def start(name: str, command: list[str], *, state: Path = STATE, cwd: Path = ROO
     wrapper = ('"$@" > "$UNICA_BG_LOG" 2>&1; code=$?; '
                'printf "%s" "$code" > "$UNICA_BG_EXIT.tmp" && mv "$UNICA_BG_EXIT.tmp" "$UNICA_BG_EXIT"')
     environment = {**os.environ, "UNICA_BG_LOG": str(log), "UNICA_BG_EXIT": str(exit_file)}
-    subprocess.Popen(["bash", "-c", wrapper, "background-step", *command], cwd=cwd, env=environment,
+    subprocess.Popen([shell_path("bash"), "-c", wrapper, "background-step", *command], cwd=cwd, env=environment,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
     started.write_text(" ".join(command) + "\n", encoding="utf-8")
