@@ -66,14 +66,32 @@ fn run() {
         return;
     }
 
-    if std::env::args().any(|arg| arg == "--help" || arg == "-h") {
+    let mut show_help = false;
+    let mut show_version = false;
+    for arg in args.iter().skip(1) {
+        match arg.as_str() {
+            "--help" | "-h" => show_help = true,
+            "--version" | "-V" => show_version = true,
+            option if option.starts_with('-') => {
+                eprintln!("unica: unknown option `{option}`. See --help.");
+                exit(2);
+            }
+            _ => {}
+        }
+    }
+
+    if show_help || show_version {
         println!("unica {}", env!("CARGO_PKG_VERSION"));
-        println!("stdio MCP orchestrator for Unica workflows");
-        println!("Supported MCP methods: initialize, tools/list, tools/call");
-        println!("Agent MCP over stdio: unica [mcp]");
-        println!("Editor LSP over stdio: unica lsp");
-        println!("Debugger DAP over stdio: unica dap [--debug-server-url http://<host>:<port>]");
-        println!("Local capacity observations: --capacity-report");
+        if show_help {
+            println!("stdio MCP orchestrator for Unica workflows");
+            println!("Supported MCP methods: initialize, tools/list, tools/call");
+            println!("Agent MCP over stdio: unica [mcp]");
+            println!("Editor LSP over stdio: unica lsp");
+            println!(
+                "Debugger DAP over stdio: unica dap [--debug-server-url http://<host>:<port>]"
+            );
+            println!("Local capacity observations: --capacity-report");
+        }
         return;
     }
 
