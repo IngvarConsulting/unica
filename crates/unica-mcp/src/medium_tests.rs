@@ -3927,11 +3927,19 @@ fn compatibility_final_projection_preserves_exchange_failure_stage_and_generatio
     assert!(!public.to_string().contains(record.token()));
     assert!(!public.to_string().contains(record.instance_id()));
 }
+
 /// rule: CTR.WIRE.COMPATIBILITY-TASK-TOOLS
+/// rule: INV.WIRE.TASK-RESPONSE-ERRORS
+/// rule: INV.WIRE.V13-REFUSAL-CHANNEL
 #[tokio::test]
 async fn compatibility_recovers_same_task_after_partial_malformed_and_late_frames() {
     use std::io::Write as _;
-    for defect in ["partial", "malformed", "late"] {
+
+    for (defect, first_wait_ms, recovery_wait_ms, code, outcome) in [
+        ("partial", 100, 2_000, "task_transport_failed", "retry"),
+        ("malformed", 100, 2_000, "task_protocol_failed", "deadEnd"),
+        ("late", 7_000, 100, "task_transport_failed", "retry"),
+    ] {
         let task_id = unica_execution_contract::invocation::TaskId::new();
         let complete = daemon_frame_bytes(&daemon_task_frame_value(task_id));
         let malformed = malformed_daemon_task_frames(task_id)
@@ -3975,22 +3983,24 @@ async fn compatibility_recovers_same_task_after_partial_malformed_and_late_frame
             "/workspace".into(),
         ));
         client.initialize().await;
-        for (id, wait_ms) in [(1, 100), (2, 2000)] {
-            // The recovery read gets room enough not to race the scripted
-            // listener under load.
-            client.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"unica.task.result","arguments":{"taskId":task_id.to_string(),"waitMs":wait_ms}}})).await;
+
+        // After deadEnd the second read only checks that the result survived.
+        for (id, wait_ms) in [(1, first_wait_ms), (2, recovery_wait_ms)] {
+            client
+                .send(json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": {
+                        "name": "unica.task.result",
+                        "arguments": {"taskId": task_id.to_string(), "waitMs": wait_ms}
+                    }
+                }))
+                .await;
             let response = client.receive().await;
             let value = &response["result"]["structuredContent"];
             if id == 1 {
-                assert_eq!(
-                    value["diagnostics"][0]["code"],
-                    if defect == "malformed" {
-                        "task_protocol_failed"
-                    } else {
-                        "task_transport_failed"
-                    },
-                    "{defect}: {response}"
-                );
+                let diagnostic = &value["diagnostics"][0];
+                assert_eq!(diagnostic["code"], code, "{defect}: {response}");
+                assert_eq!(diagnostic["outcome"], outcome, "{defect}: {response}");
                 assert!(
                     !response.to_string().contains(RESULT_MARKER),
                     "rejected frame leaked"
@@ -4000,11 +4010,6 @@ async fn compatibility_recovers_same_task_after_partial_malformed_and_late_frame
                     !response.to_string().contains("taskObservation"),
                     "{response}"
                 );
-                // A scripted listener finishes the late frame before accepting
-                // another peer; the second call receives its own original budget.
-                if defect == "late" {
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                }
             } else {
                 assert_eq!(value["ok"], true, "{defect}: {response}");
                 assert!(
