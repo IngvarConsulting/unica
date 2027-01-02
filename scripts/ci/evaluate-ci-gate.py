@@ -48,6 +48,7 @@ PACKAGE_JOBS = (
 )
 ASSESSMENT_JOB = "release-assessment"
 P0_PROOF_JOB = "p0-release-proof"
+SCAN_JOB = "release-scan"
 PUBLISH_JOBS = (
     "publish-release-assets",
     "smoke-thin-plugin",
@@ -64,7 +65,7 @@ WINDOWS_LINT = "lint-rust-windows"
 # run is judged by `Delivery CI` after it, over the same table.
 ALPHA_JOB = "alpha-tag"
 ALPHA_TAG = re.compile(r"v\d+\.\d+\.\d+-alpha\.\d+")
-DELIVERY_ONLY = (*PACKAGE_JOBS, ASSESSMENT_JOB, P0_PROOF_JOB, "probe-thin-bootstrap", *PUBLISH_JOBS)
+DELIVERY_ONLY = (*PACKAGE_JOBS, ASSESSMENT_JOB, P0_PROOF_JOB, SCAN_JOB, "probe-thin-bootstrap", *PUBLISH_JOBS)
 
 # Шаги pull request и прогрева кэша ушли из `release.yml`; оценщик ещё знает их
 # события, и отсутствие такого шага там — пропуск, а не потеря.
@@ -307,6 +308,7 @@ def expected_results(
     expected[P0_PROOF_JOB] = (
         "success" if values["assessment_required"] and is_manual else "skipped"
     )
+    expected[SCAN_JOB] = "success" if package_pipeline else "skipped"
     # Проба ждёт отказа скачивания: у выпущенного alpha ассеты есть, его проверяет дым.
     is_alpha = is_manual and ALPHA_TAG.fullmatch(alpha_tag) is not None
     if alpha_tag and not is_alpha:

@@ -39,6 +39,7 @@ ALWAYS_SUCCESS = {"classify-changes": "success", "guards": "success", "test-pyth
 PACKAGE_SUCCESS = {
     "build-tools": "success",
     "package-thin": "success",
+    "release-scan": "success",
 }
 ASSESSMENT_SUCCESS = {"release-assessment": "success"}
 P0_SUCCESS = {"p0-release-proof": "success"}
@@ -69,6 +70,7 @@ def source_results() -> dict[str, str]:
         "p0-release-proof": "skipped",
         "probe-thin-bootstrap": "skipped",
         "release-assessment": "skipped",
+        "release-scan": "skipped",
         **PUBLISH_SKIPPED,
     }
 
@@ -449,6 +451,7 @@ class EvaluateCiGateTests(unittest.TestCase):
                 "package-thin",
                 "probe-thin-bootstrap",
                 "release-assessment",
+                "release-scan",
                 "p0-release-proof",
                 "warm-rust-cache",
                 "lint-rust-windows",
