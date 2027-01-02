@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from scripts.ci import donor_parity_contract as contract
+from tests.ci.symlink_fixture import symlink_or_skip
 
 
 COMMIT = "1" * 40
@@ -184,14 +185,10 @@ class DonorParityContractTests(unittest.TestCase):
         self.assertIn("unmanifested snapshot file", joined)
         self.assertIn("provenance commit mismatch", joined)
 
-    def test_baseline_rejects_traversal_duplicate_and_symlink(self) -> None:
-        fixture = self.fixture()
-        manifest = fixture.manifest()
+    def assert_rejects_invalid_paths(self, fixture: DonorParityFixture, manifest: dict) -> list[str]:
         duplicate = dict(manifest["files"][0])
         manifest["files"].append(duplicate)
         manifest["files"][0]["upstreamPath"] = "../escape.py"
-        symlink = fixture.snapshot_root / "linked.py"
-        symlink.symlink_to(fixture.script)
 
         errors = contract.validate_baseline(
             fixture.snapshot_root, manifest, fixture.provenance()
@@ -200,7 +197,18 @@ class DonorParityContractTests(unittest.TestCase):
         joined = "\n".join(errors)
         self.assertIn("unsafe repository-relative path", joined)
         self.assertIn("duplicate localPath", joined)
-        self.assertIn("symlink", joined)
+        return errors
+
+    def test_baseline_rejects_traversal_and_duplicate_without_symlink(self) -> None:
+        fixture = self.fixture()
+        self.assert_rejects_invalid_paths(fixture, fixture.manifest())
+
+    def test_baseline_rejects_traversal_duplicate_and_symlink(self) -> None:
+        fixture = self.fixture()
+        manifest = fixture.manifest()
+        symlink_or_skip(fixture.snapshot_root / "linked.py", fixture.script)
+        errors = self.assert_rejects_invalid_paths(fixture, manifest)
+        self.assertIn("snapshot symlink is forbidden: linked.py", errors)
 
     def test_changed_case_script_fixture_or_setup_changes_content_digest(self) -> None:
         for attribute in ("case_file", "script", "fixture_file", "setup_script"):
